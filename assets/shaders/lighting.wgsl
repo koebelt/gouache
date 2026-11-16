@@ -121,7 +121,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     // Warm sun / cool shade: ambient reaching surfaces the sun does not light is cooled (stylised, Tiny Glade).
     let sunlit = shadow * smoothstep(0.0, 0.25, ndl);
     indirect *= mix(frame.shade_tint.rgb, vec3(1.0), sunlit);
-    var color = albedo * (direct + back + indirect * occl);
+    let fill = fill_light(frame, n) * occl;
+    var color = albedo * (direct + back + indirect * occl + fill);
 
     // Aerial perspective + diorama edge fade into a soft painted backdrop (MASTER_SPEC Phase 1).
     if (frame.debug.x == 0u) {

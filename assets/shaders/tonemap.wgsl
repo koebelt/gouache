@@ -34,11 +34,14 @@ fn agx_eotf(c: vec3<f32>) -> vec3<f32> {
 }
 
 fn grade(c: vec3<f32>) -> vec3<f32> {
-    // Look: contrast around mid grey + saturation (params2.y, params2.z).
+    // Look: saturation (params2.z) + contrast pivoting on mid grey in log space (params2.y): shade gets
+    // darker and light brighter by the same number of stops, mid grey stays put. Applied to luminance
+    // only so contrast does not also push saturation.
     let l = luminance(c);
-    var g = mix(vec3(l), c, frame.params2.z);
-    g = pow(max(g, vec3(0.0)), vec3(frame.params2.y));
-    return g;
+    let g = mix(vec3(l), c, frame.params2.z);
+    let lg = max(luminance(g), 1e-5);
+    let lc = 0.18 * pow(lg / 0.18, frame.params2.y);
+    return g * (lc / lg);
 }
 
 @compute @workgroup_size(8, 8)

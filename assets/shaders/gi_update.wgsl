@@ -90,7 +90,7 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) l
         let direct = sun_rad / PI * max(dot(n, sun), 0.0) * sun_vis(surf);
         // Multi-bounce feedback: read neighbouring probe irradiance at the hit.
         let indirect = gi_sample(surf, n, n, frame);
-        radiance = alb * (direct + indirect);
+        radiance = alb * (direct + indirect + fill_light(frame, n));
         if (dot(dir, n) > 0.2 && t < frame.vol_origin.w * 2.0) { radiance = vec3(0.0); }
     } else {
         // Sky radiance approximated by its irradiance / pi (smooth, adequate for diffuse).

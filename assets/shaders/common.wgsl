@@ -24,7 +24,20 @@ struct Frame {
     shade_tint: vec4<f32>,      // rgb multiplier on ambient where the sun does not reach
     sky_low: vec4<f32>,         // rgb linear horizon colour of the art-directed sky gradient
     sky_high: vec4<f32>,        // rgb linear zenith colour
+    fill_dir: array<vec4<f32>, 2>,   // xyz toward fill light, w wrap
+    fill_color: array<vec4<f32>, 2>, // rgb linear radiance-scaled colour (already x sun intensity)
 };
+
+// Two unshadowed art-directed fill lights (irradiance / pi, like the other diffuse terms).
+fn fill_light(f: Frame, n: vec3<f32>) -> vec3<f32> {
+    var e = vec3(0.0);
+    for (var i = 0u; i < 2u; i++) {
+        let w = f.fill_dir[i].w;
+        let k = max((dot(n, f.fill_dir[i].xyz) + w) / (1.0 + w), 0.0);
+        e += f.fill_color[i].rgb * k / PI;
+    }
+    return e;
+}
 
 const PI: f32 = 3.14159265359;
 

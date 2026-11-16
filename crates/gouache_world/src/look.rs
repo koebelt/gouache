@@ -29,6 +29,9 @@ pub struct Look {
     pub sky_low: [f32; 3],
     /// Art-directed sky colour at the zenith (sRGB).
     pub sky_high: [f32; 3],
+    /// Two art-directed, unshadowed fill lights layered on top of GI (CLEANROOM LIGHTING_AND_TIME §1, §6),
+    /// e.g. a cool lilac sky-side fill that lifts and cools shade.
+    pub fill_lights: [FillLight; 2],
     /// Multiplier on ambient light where the sun does not reach (cool violet shade).
     pub shade_tint: [f32; 3],
     /// Aerial perspective density (1/m).
@@ -59,6 +62,7 @@ impl Default for Look {
             sky_tint: [1.0, 1.0, 1.0],
             sky_low: [0.98, 0.86, 0.74],
             sky_high: [0.62, 0.72, 0.92],
+            fill_lights: [FillLight::default(), FillLight::default()],
             haze_density: 0.004,
             shade_tint: [1.0, 1.0, 1.0],
             exposure: 1.6,
@@ -70,13 +74,46 @@ impl Default for Look {
     }
 }
 
+/// An unshadowed directional fill light.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FillLight {
+    /// Azimuth the light comes from, degrees clockwise from north (-Z).
+    pub azimuth_deg: f32,
+    /// Elevation (degrees; negative = from below, e.g. ground bounce).
+    pub elevation_deg: f32,
+    /// Colour (sRGB).
+    pub color: [f32; 3],
+    /// Intensity relative to the sun intensity (0 = off).
+    pub intensity: f32,
+    /// Wrap (0 = Lambert, 1 = half-Lambert-like soft wrap around the terminator).
+    pub wrap: f32,
+}
+
+impl Default for FillLight {
+    fn default() -> Self {
+        Self { azimuth_deg: 0.0, elevation_deg: 45.0, color: [1.0, 1.0, 1.0], intensity: 0.0, wrap: 0.5 }
+    }
+}
+
+impl FillLight {
+    /// Unit vector toward the light.
+    pub fn dir(&self) -> [f32; 3] {
+        dir_from(self.azimuth_deg, self.elevation_deg)
+    }
+}
+
+fn dir_from(az_deg: f32, el_deg: f32) -> [f32; 3] {
+    let az = az_deg.to_radians();
+    let el = el_deg.to_radians();
+    let (sa, ca) = (libm::sinf(az), libm::cosf(az));
+    let (se, ce) = (libm::sinf(el), libm::cosf(el));
+    [ce * sa, se, -ce * ca]
+}
+
 impl Look {
     /// Unit vector pointing toward the sun (Y up, north = -Z).
     pub fn sun_dir(&self) -> [f32; 3] {
-        let az = self.sun_azimuth_deg.to_radians();
-        let el = self.sun_elevation_deg.to_radians();
-        let (sa, ca) = (libm::sinf(az), libm::cosf(az));
-        let (se, ce) = (libm::sinf(el), libm::cosf(el));
-        [ce * sa, se, -ce * ca]
+        dir_from(self.sun_azimuth_deg, self.sun_elevation_deg)
     }
 }

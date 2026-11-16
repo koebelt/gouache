@@ -6,7 +6,7 @@
 pub mod look;
 pub mod scene;
 
-pub use look::Look;
+pub use look::{FillLight, Look};
 pub use scene::{Bookmark, CameraSpec, Primitive, SceneDoc, WallSpec};
 
 /// Errors loading documents.

@@ -112,3 +112,16 @@ because shader bodies were out of scope; only SPIR-V metadata could be read. The
 3. Disassembled/decompiled shader text never enters the repo and is never shown to the Implementer.
 4. Installing a SPIR-V tool requires the user's approval first.
 **Status.** Accepted. MASTER_SPEC §0.5 is not edited (per CLAUDE.md); this ADR records the deviation.
+
+## ADR-013 Art-directed sky gradient; contrast pivots on mid grey (accepted)
+**Context.** CLEANROOM LIGHTING_AND_TIME §1-2, 7: Tiny Glade's sky and ambient come from hand-authored keyframe colours
+(sky low/high, sun tint) blended by time of day; only the sun direction is astronomical. Our physical
+Rayleigh/Mie sky gave a grey void at the frame edge and could not be art-directed. Separately, `grade()` applied
+`pow(c, contrast)` to display values, which darkened the whole image rather than adding contrast.
+**Decision.** (1) `Look.sky_low` / `Look.sky_high` (sRGB) define a gradient sky with a warm sun halo; it feeds the
+visible sky, the sky SH ambient and GI ray misses (scale constant `SKY_ART_SCALE` keeps sun/sky balance). (2) Aerial
+haze uses the horizon colour along the view, and sky below/near the horizon *is* the haze colour, so the diorama edge
+fades into a seamless backdrop. (3) Contrast is a log-space pivot on 0.18 applied to luminance. The physical
+atmosphere stays only for sun transmittance (sun colour) until the TOD keyframe sequence replaces it.
+**Next.** A `TodSequence` (≈15 keyframes: sun/moon tint, sky low/high, fog, ground fog, speed bias) blended by time,
+solar-position sun direction, moon swap. Scene looks then become keyframe sets, not single values.

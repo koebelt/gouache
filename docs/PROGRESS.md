@@ -1,6 +1,6 @@
 # Progress
 
-_Last updated: 2026-11-16 (session 1, stopped at G1 for user review)._ Resume: read this, then DECISIONS.md and LOOKDEV.md.
+_Last updated: 2026-11-16 (session 2: clean-room-driven G1 iterations 10-23; G1 still at USER STOP)._ Resume: read this, then DECISIONS.md and LOOKDEV.md.
 
 ## Current phase: PHASE 0 (Foundations + Study) → gate G0
 
@@ -32,7 +32,18 @@ _Last updated: 2026-11-16 (session 1, stopped at G1 for user review)._ Resume: r
   summer mid-height 4-time sweep + night high → docs/STUDY/OBSERVED.md; captures private in docs/reference/captured/.
 - Spec instruction from user: finish 0.4 and 0.5 before going further.
 
+### G1 iterations 10-23 (session 2, after clean-room 0.5 completed)
+- Art-directed sky gradient (sky low/high + sun halo) replaced the physical atmosphere (ADR-013); haze and
+  below-horizon sky share the horizon colour → seamless painted backdrop, grey sky void fixed.
+- Grade bug fixed: contrast now pivots on mid grey in log space (was `pow` on display values).
+- Two art-directed fill lights in Look/Frame/lighting/GI hits (CLEANROOM LIGHTING_AND_TIME).
+- Evidence: docs/shots/g1/side_by_side_iter23.png, report_iter23.md, progress.png. Critic (iter 21): 2/2/3.
+- 23 of 25 iterations used on ref 01: next step is a technique change (ADR-010 GI), not more tuning.
+
 ### Next (after user review)
+0. ADR-010: half-res screen-space GI with SDF fallback + temporal/spatial reuse + edge-aware denoiser; keep probes
+   for off-screen radiance. Then bloom + shadow-fraction exposure, TOD keyframe sequence (ADR-013 Next), GTAO,
+   contact hardening (tighter shadow fit). 0.4 observation is still PARTIAL (seasons, materials, tool sequences).
 1. Critic items: sky void → warm gradient/painted backdrop ring; bloom + highlight roll-off; contact-hardening (SDSM/
    tighter shadow fit + smaller min penumbra near contact); GTAO.
 2. Re-run critic each iteration until regions >= 4 and thresholds pass (max 25 iterations).

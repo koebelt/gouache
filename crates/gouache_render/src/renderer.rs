@@ -488,6 +488,10 @@ impl Renderer {
             haze: [look.haze_density, scene.radius * 0.62, scene.center.x, scene.center.z],
             sky_low: v4(srgb_to_linear(look.sky_low), 0.0),
             sky_high: v4(srgb_to_linear(look.sky_high), 0.0),
+            fill_dir: look.fill_lights.map(|f| v4(Vec3::from(f.dir()), f.wrap)),
+            fill_color: look
+                .fill_lights
+                .map(|f| v4(srgb_to_linear(f.color) * f.intensity * look.sun_intensity, 0.0)),
         };
         ctx.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&u));
         self.prev_vp = vp;

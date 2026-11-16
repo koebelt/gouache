@@ -33,6 +33,8 @@ pub struct FrameUniforms {
     pub(crate) shade_tint: [f32; 4],
     pub(crate) sky_low: [f32; 4],
     pub(crate) sky_high: [f32; 4],
+    pub(crate) fill_dir: [[f32; 4]; 2],
+    pub(crate) fill_color: [[f32; 4]; 2],
 }
 
 /// Debug visualisation modes (lighting.wgsl).

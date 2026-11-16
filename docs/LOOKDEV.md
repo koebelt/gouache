@@ -43,3 +43,48 @@ Believable irregular beveled stones conforming to terrain. Vs ref 02: too brick-
 Gives away: warm (not violet) shadows; flat pink-beige backdrop with hard grey sky wedge; haze reads as fog not light;
 no bloom/highlight roll-off; flat ground; uniformly soft shadows (weak contact hardening). Iter 08-09 address #1.
 Unresolved: grey sky void, bloom, contact hardening, backdrop content.
+
+## G1 continued after clean-room findings (2026-11-16, iterations 10-21)
+Driven by docs/STUDY/CLEANROOM/LIGHTING_AND_TIME.md (art-directed sky keyframes, grading) and the iter-07 critic.
+
+| iter | change | gated-region result |
+|---|---|---|
+| 10 | none (baseline re-run, reproduces iter 09) | shadow_edge ratio 0.56 (ref 0.47); grey sky wedge top-right |
+| 11 | **art-directed sky gradient** (sky low/high + sun halo) replaces the physical atmosphere in visible sky, sky SH, GI misses | sky wedge warm; shade over-filled (ratio 0.69), warm/cool collapsed 0.014 |
+| 12 | sky scale 0.1→0.065; golden-hour sky colours in scene | ratio 0.65, still neutral shade |
+| 13 | bluer zenith (shade sees zenith, backdrop sees horizon) | shadow_edge warm/cool 0.026; backdrop cool |
+| 14 | haze colour from the horizon gradient, not the hemisphere SH | ~no change → backdrop problem is elsewhere |
+| 15 | **below-horizon sky = haze colour** (diag: brown band was sky past the terrain edge at radiance 0.14) | seamless painted backdrop; no void |
+| 16 | GI 1.15→1.0 (remove over-unity hack) | ratio 0.62→0.605: GI is not the cause |
+| 17 | sun 3.8→5.0 (test: lit side too dim?) | worse 0.634: AgX shoulder compresses lit side → grade is the bottleneck |
+| 18 | **grade bug fix**: contrast was `pow(c, k)` on display values (darkens all); now log-space pivot on mid grey, luminance only; sun back to 3.8 | grass palette ΔE 6.5→3.0, L-hist passes |
+| 19-20 | contrast 1.35 / 1.55 under the fixed curve | 1.55: ratios pass, frame too bright (L 0.82 vs 0.65) |
+| 21 | contrast 1.5, exposure 1.8→1.55 | shadow_edge passes palette/ratio/warm-cool; grass passes palette/hue/ratio/warm-cool |
+
+### Top 5 differences after iter 21 (region-referenced)
+1. whole frame / blocks: sunlit faces of pale blocks sit near white with little warmth; ref lit plaster is cream with a
+   soft roll-off. Cause: tonemap/post — no bloom, AgX shoulder + contrast push highlights. Fix: bloom pyramid +
+   shadow-fraction exposure (CLEANROOM §8), consider Tony McMapface-style curve.
+2. whole frame: mean L 0.78 vs ref 0.65 and warm/cool 0.005 vs 0.066. Cause: lighting — the large uniform lit ground
+   dominates; ref has darker canopy/roof masses (content). Partly G3/G4 content; partly missing fill-light model.
+3. backdrop_haze: ours is flat haze (ratio 0.985); ref is orange canopy with lavender gaps. Cause: content (G4 trees,
+   painted backdrop ring). Informative until G4/G6.
+4. shadow_edge: L-hist and chroma/hue histograms off (ours smooth gradient, ref grass/ivy texture). Cause: geometry/
+   content (G3). Colour/value checks now pass.
+5. blocks: shaded faces rose-violet but uniform; ref shade has bounce gradients (warm near ground, cool up high).
+   Cause: GI — DDGI-lite probe grid is too coarse for contact bounce. Fix: ADR-010 half-res screen-space GI.
+
+### Critic (blind, iter 21): identified the WIP, 99% confidence. Scores: backdrop 2/5, shadow 2/5, grass 3/5.
+Gives away: (1) cast shadows dense maroon-brown, ref shade lifted translucent lavender; (2) shaded faces warm mauve,
+not cool lilac; (3) backdrop flat salmon fog with no golden lift; (4) ground one saturated mustard; (5) sunlit faces
+near white; (6) weak contact hardening. Note: metrics passed shadow/light ratio by *darkening* shade; the critic shows
+shade must be lifted and cooled instead → iter 22: two art-directed fill lights (CLEANROOM LIGHTING_AND_TIME §1, §6).
+
+| iter | change | gated-region result |
+|---|---|---|
+| 22 | **two fill lights** (look + frame + lighting + GI hits); scene: cool lilac fill opposite the sun, 0.12× sun | shade lifted/cooler; frame too bright (L 0.81) |
+| 23 | exposure 1.55→1.3 | grass palette 2.7; no clipped faces; shadow_edge ratio 0.59 (ref 0.47) |
+
+Iteration budget: 23 of 25 used on ref 01 (§11.4). Parameter tuning has plateaued; remaining gaps are GI technique
+(no contact bounce gradients in shade) and content (canopy, grass texture). Next: technique change per ADR-010
+(half-res screen-space GI + SDF fallback, ReSTIR-style reuse, denoiser) rather than more look tuning.
