@@ -1,6 +1,6 @@
 # Progress
 
-_Last updated: 2026-11-16 (session 2: clean-room-driven G1 iterations 10-23; G1 still at USER STOP)._ Resume: read this, then DECISIONS.md and LOOKDEV.md.
+_Last updated: 2026-11-17 (session 3: SSGI, TOD, GTAO, perf, editor spike; G1 still at USER STOP)._ Resume: read this, then DECISIONS.md and LOOKDEV.md.
 
 ## Current phase: PHASE 0 (Foundations + Study) → gate G0
 
@@ -44,16 +44,22 @@ _Last updated: 2026-11-16 (session 2: clean-room-driven G1 iterations 10-23; G1 
 - Sun az 115 / el 22 and softer PCSS (user review); DDGI probe relocation; terrain AO from 2-4 m curvature.
 - ADR-010 implemented: half-res SSGI is the default GI (GOUACHE_GI=probes for A/B). Evidence docs/shots/g1/*iter28*.
 - Bloom pyramid (Look.bloom, default 0.05; G1 scene 0.12). Evidence docs/shots/g1/bloom_strengths.png.
+- Session 3 (2026-11-16/17, autonomous): exposure 1.2 + low-sun ground analysis (G3 content); time of day (ADR-013:
+  keyframes, solar sun, moon swap; `shot --tod`; docs/shots/g1/tod_sweep.png); shadow-aware exposure; GTAO (half res);
+  `gouache_cli stability` (§12) + Catmull-Rom TAA history; GPU profiler + `gouache_cli bench` (18.9 → 6.85 ms at 1080p,
+  docs/BENCH.md); editor window spike done (ADR-001 fallback: winit-owned surface + bevy_ecs).
 
 ### Next
-1. Act on the iter-29 critic (see LOOKDEV). Then: TOD keyframe sequence (ADR-013 Next) + shadow-fraction exposure;
-   GTAO replacing SSAO (SSGI already occludes; check double darkening); ReSTIR reuse / variance-guided filter for SSGI.
-2. Moving-camera temporal stability test for SSGI + TAA (§12 shimmer metric) before the editor uses it.
-3. G0 leftovers: GPU timestamps + frame-time overlay; editor window spike (ADR-001); CI once a remote exists.
-4. 0.4 observation still PARTIAL (seasons, material close-ups, tool frame sequences).
-   Done since last list: sky void (ADR-013), bloom, softer contact-hardening shadows, ADR-010 SSGI.
+1. G1 is a USER STOP and not every gated region passes (ground brightness at low sun is G3 grass content; the
+   cast-shadow comparison needs trees). With approval: G2 terrain brushes in the editor (picking, cursor ring,
+   raise/lower/smooth, live heightfield + SDF update), which needs GPU voxelisation/JFA (ADR-003 evolution step 1).
+2. Perf: 6.85 ms at 1080p vs the ≤4 ms working budget (docs/BENCH.md): PCSS blocker min-mip, SSGI march, presets.
+3. Editor: egui dev panel (look/TOD sliders), in-window frame-time overlay, render scale for HiDPI.
+4. SSGI quality: ReSTIR-style reuse, variance-guided filter, sky-visibility volume.
+5. G0 leftovers: CI once a remote exists. 0.4 observation still PARTIAL (seasons, close-ups, tool sequences).
 
 ### Known issues
-- SSAO weak at contacts; shadows not violet enough; sky grey (see LOOKDEV).
+- Low-sun sunlit ground too dark vs walls (needs G3 grass blades); faint warm crease lines on far terrain (SSGI).
+- Editor window colour (non-sRGB present) verified by reasoning + smoke test only, not by eye.
 - No git remote: CI unverified.
 - Tiny Glade GPC 2024 talk (youtube jusWW2pPnA0) has no reachable transcript; content unknown beyond titles.

@@ -3,7 +3,7 @@
 Format: context → decision → consequences. Status: accepted / proposed / superseded.
 Hard decisions from MASTER_SPEC §3 are not repeated here and are not reopened.
 
-## ADR-001 Bevy ↔ renderer integration: own the surface (accepted for headless; editor spike pending)
+## ADR-001 Bevy ↔ renderer integration: own the surface (accepted; spike done 2026-11-17, fallback taken)
 **Context.** §3 requires Bevy for ECS/windowing/input and our own wgpu pipeline (no Bevy PBR). Bevy 0.20.1
 pins its own wgpu; crates.io has wgpu 30.0.2.
 **Decision.** `gouache_render` is a pure-wgpu library (wgpu 30.0.2) taking a `GpuContext`
@@ -16,6 +16,15 @@ and its render graph, and gains little.
 **Consequences.** bevy_egui (which needs bevy_render) is unavailable → dev panels use `egui` + `egui-wgpu`
 directly (pinned to a wgpu-30-compatible release). Risk to verify in the spike: raw-handle access for the
 Bevy window without `bevy_render`. Fallback: plain winit app with `bevy_ecs` + `bevy_app` only.
+**Spike result (2026-11-17).** `bevy_winit` without `bevy_render` does insert `RawHandleWrapper`, but borrowing it as
+a window handle needs `RawHandleWrapper::get_handle()`, which is `unsafe` (banned by CLAUDE.md), and the winit window
+itself is only reachable as a borrow, so there is no safe `Surface<'static>`. **Fallback taken:** `gouache_editor`
+owns the winit 0.30 event loop and `Arc<Window>` (safe `'static` surface), presents the renderer output with a blit
+pass, and uses `bevy_ecs` (`World` + `Schedule`) for state and systems; window input is fed into ECS resources (orbit
+camera system). Bevy's window/input plugins are not used; egui dev panels will use `egui-winit` + `egui-wgpu`.
+winit is built without `wayland-csd-adwaita` (unmaintained font parser, RUSTSEC-2026-0192), so decoration-less Wayland
+compositors show no title bar. Smoke test: `GOUACHE_EDITOR_EXIT_AFTER=N gouache_editor` (auto-orbit, prints timing):
+2560x1440 at ~12 ms/frame on the M5 Pro (vsync).
 
 ## ADR-002 Deferred G-buffer + compute lighting/post
 **Decision.** Thin G-buffer (albedo sRGB8 + baked AO; normal RGBA16F + translucency; Depth32F reversed-Z)
