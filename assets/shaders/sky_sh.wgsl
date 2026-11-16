@@ -17,7 +17,7 @@ fn main(@builtin(local_invocation_index) li: u32) {
     for (var s = 0u; s < per; s++) {
         let idx = li * per + s;
         let d = sphere_dir(r2(idx));
-        let l = sky_radiance(d, sun);
+        let l = sky_gradient(d, sun, frame.sky_low.rgb, frame.sky_high.rgb, frame.sun_color.rgb);
         acc[0] += l * 0.282095;
         acc[1] += l * 0.488603 * d.y;
         acc[2] += l * 0.488603 * d.z;

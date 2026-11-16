@@ -24,6 +24,11 @@ pub struct Look {
     pub ambient_tint: [f32; 3],
     /// Tint on the visible sky/backdrop.
     pub sky_tint: [f32; 3],
+    /// Art-directed sky colour at the horizon (sRGB). Replaces the physical atmosphere (CLEANROOM
+    /// LIGHTING_AND_TIME §2.1: sky low/high keyframe colours).
+    pub sky_low: [f32; 3],
+    /// Art-directed sky colour at the zenith (sRGB).
+    pub sky_high: [f32; 3],
     /// Multiplier on ambient light where the sun does not reach (cool violet shade).
     pub shade_tint: [f32; 3],
     /// Aerial perspective density (1/m).
@@ -52,6 +57,8 @@ impl Default for Look {
             sky_intensity: 1.0,
             ambient_tint: [1.0, 1.0, 1.0],
             sky_tint: [1.0, 1.0, 1.0],
+            sky_low: [0.98, 0.86, 0.74],
+            sky_high: [0.62, 0.72, 0.92],
             haze_density: 0.004,
             shade_tint: [1.0, 1.0, 1.0],
             exposure: 1.6,

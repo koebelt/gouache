@@ -92,3 +92,18 @@ fn sun_transmittance(sun: vec3<f32>) -> vec3<f32> {
     let s = normalize(vec3(sun.x, max(sun.y, 0.01), sun.z));
     return transmittance_to_space(vec3(0.0, EARTH_R + 0.2, 0.0), s);
 }
+
+// Art-directed sky (Tiny Glade style, CLEANROOM LIGHTING_AND_TIME §7): gradient between horizon (`low`) and
+// zenith (`high`) colours by elevation, plus a warm halo around the sun. Scaled to the same units as
+// `sky_radiance` (relative to a unit-irradiance sun) so sky ambient vs sun balance is unchanged.
+const SKY_ART_SCALE: f32 = 0.065;
+
+fn sky_gradient(dir: vec3<f32>, sun: vec3<f32>, low: vec3<f32>, high: vec3<f32>, sun_tint: vec3<f32>) -> vec3<f32> {
+    let up = clamp(dir.y, 0.0, 1.0);
+    var c = mix(low, high, pow(up, 0.5));
+    // Below the horizon: the backdrop keeps the horizon colour, slightly darker (no black void).
+    c *= mix(1.0, 0.75, clamp(-dir.y * 3.0, 0.0, 1.0));
+    let cs = max(dot(dir, sun), 0.0);
+    c += sun_tint * (0.18 * pow(cs, 4.0) + 0.5 * pow(cs, 48.0));
+    return c * SKY_ART_SCALE;
+}

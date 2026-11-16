@@ -486,6 +486,8 @@ impl Renderer {
             sky_tint: [look.sky_tint[0], look.sky_tint[1], look.sky_tint[2], 0.0],
             shade_tint: [look.shade_tint[0], look.shade_tint[1], look.shade_tint[2], 0.0],
             haze: [look.haze_density, scene.radius * 0.62, scene.center.x, scene.center.z],
+            sky_low: v4(srgb_to_linear(look.sky_low), 0.0),
+            sky_high: v4(srgb_to_linear(look.sky_high), 0.0),
         };
         ctx.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&u));
         self.prev_vp = vp;
@@ -729,4 +731,12 @@ impl Renderer {
         }
         out
     }
+}
+
+/// sRGB-encoded colour to linear (look colours are authored in sRGB).
+fn srgb_to_linear(c: [f32; 3]) -> Vec3 {
+    let f = |x: f32| {
+        if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) }
+    };
+    Vec3::new(f(c[0]), f(c[1]), f(c[2]))
 }

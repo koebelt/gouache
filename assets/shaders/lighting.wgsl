@@ -57,6 +57,15 @@ fn sun_shadow(world: vec3<f32>, n: vec3<f32>, noise: f32) -> f32 {
     return lit / 16.0;
 }
 
+// Aerial haze colour along view direction `vdir`: the sky's horizon colour + sun in-scattering
+// (isotropic part + forward Mie lobe), luminous and warm. Also the backdrop the diorama edge fades into.
+fn haze_color(vdir: vec3<f32>, sun: vec3<f32>, sun_rad: vec3<f32>) -> vec3<f32> {
+    let hd = normalize(vec3(vdir.x, 0.12, vdir.z));
+    let horizon = sky_gradient(hd, sun, frame.sky_low.rgb, frame.sky_high.rgb, frame.sun_color.rgb);
+    let glow = 0.35 + pow(max(dot(vdir, sun), 0.0), 6.0) * 0.8;
+    return (horizon * frame.sun_color.w * frame.params.w * 0.6 + sun_rad * glow / PI) * frame.sky_tint.rgb;
+}
+
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let res = vec2<u32>(frame.resolution.xy);
@@ -71,7 +80,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         // Sky (reversed Z: far plane at 0).
         let far = world_from_depth(uv, 1e-7, frame.inv_view_proj);
         let dir = normalize(far - frame.camera_pos.xyz);
-        var c = sky_radiance(dir, sun) * frame.params.w * frame.sun_color.w * frame.sky_tint.rgb;
+        let grad = sky_gradient(dir, sun, frame.sky_low.rgb, frame.sky_high.rgb, frame.sun_color.rgb)
+            * frame.params.w * frame.sun_color.w * frame.sky_tint.rgb;
+        // Painted backdrop: at and below the horizon the sky is the haze colour, so the diorama edge fade
+        // has no seam; it blends up into the gradient sky.
+        var c = mix(haze_color(dir, sun, sun_rad), grad, smoothstep(0.0, 0.3, dir.y));
         let cs = dot(dir, sun);
         let disk = smoothstep(cos(frame.sun_dir.w * 1.6), cos(frame.sun_dir.w), cs);
         c += sun_rad * disk * 40.0;
@@ -115,13 +128,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let to_cam = world - frame.camera_pos.xyz;
         let dist = length(to_cam);
         let vdir = to_cam / max(dist, 1e-3);
-        var shh: array<vec4<f32>, 9>;
-        for (var k = 0u; k < 9u; k++) { shh[k] = sky[k]; }
-        let hd = normalize(vec3(vdir.x, 0.25, vdir.z));
-        // Haze = sky light + sun in-scattering (isotropic part + forward Mie lobe): luminous and warm.
-        let glow = 0.35 + pow(max(dot(vdir, sun), 0.0), 6.0) * 0.8;
-        let haze_col = (sh9_irradiance(shh, hd) * frame.sun_color.w * frame.params.w * 0.6 + sun_rad * glow / PI)
-            * frame.sky_tint.rgb;
+        let haze_col = haze_color(vdir, sun, sun_rad);
         let edge_r = length(world.xz - frame.haze.zw);
         let edge = smoothstep(frame.haze.y * 0.55, frame.haze.y, edge_r);
         let fog = 1.0 - exp(-max(dist - 30.0, 0.0) * frame.haze.x);
