@@ -23,3 +23,13 @@ Evidence: docs/shots/g2/sculpt_script_before_after.png (scene g2_base → g2_scu
 - Brush ring drawn in lighting after the GI radiance store (docs/shots/g2/brush_ring.png).
 - Smoke test (`GOUACHE_EDITOR_EXIT_AFTER=240`): 2560x1440, ~11 ms/frame; a 34-dab stroke costs ~1.1-1.2 ms CPU per
   frame (picking + dabs + rows); undo restores the stroke count. Not yet verified by eye in the window.
+
+## 2026-11-17 — cliffs (terrace brush) and terrain material rules
+- `terrace` brush (step height; flat treads, smooth risers taking 30% of each step; weight capped by falloff like
+  flatten) → raised ridge + terrace pass gives stepped strata/cliff faces.
+- Material rules: drier grass with height, dirt/damp mud collecting in 2-4 m hollows (valley reads as a channel),
+  rock on steep slopes with a noise-perturbed threshold (outcrops, not contour bands).
+- Evidence: docs/shots/g2/sculpt_landforms.png (script: hill + roughen, valley, plateau, terraced ridge).
+- Open for G2: ramp-between-two-points brush, pit/pond carve preset, material paint brush (needs a material layer),
+  animated undo, conform hooks for buildings, a clay (white albedo) view to judge form like TG's clay capture
+  (docs/reference/captured/clay_golden_overview), and the frame is soft/hazy at overview distance.

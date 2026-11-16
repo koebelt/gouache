@@ -135,7 +135,7 @@ impl Heightfield {
         // Painted AO follows hollows (~2-4 m), not per-sample bumps (which read as mottling).
         let r = (2.0 / self.cell).round().max(1.0) as isize;
         let curv = 0.5 * (self.curvature_at(xi, zi, r) + self.curvature_at(xi, zi, 2 * r));
-        let c = terrain_color(spec, wx, wz, slope);
+        let c = terrain_color(spec, wx, wz, slope, curv, self.h[z * self.n + x]);
         // Concave areas collect a little painted-in occlusion.
         let ao = (1.0 - (curv * 2.0).clamp(0.0, 0.35)).clamp(0.0, 1.0);
         Vertex {
@@ -220,14 +220,23 @@ fn mix3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
 }
 
 /// Procedural albedo: soft low-frequency blotches of fresh/dry grass, dirt in patches, rock on slopes.
-fn terrain_color(spec: &TerrainSpec, x: f32, z: f32, slope: f32) -> [f32; 3] {
+/// Material rules (G2): fresh/dry grass blotches, drier on higher ground, dirt patches and dirt/mud collecting in
+/// hollows (2-4 m curvature), rock on steep slopes with a noise-broken threshold so edges never follow contours.
+fn terrain_color(spec: &TerrainSpec, x: f32, z: f32, slope: f32, curv: f32, height: f32) -> [f32; 3] {
     let blotch = fbm2(x * 0.045, z * 0.045, spec.seed ^ 0xabc, 4, 2.0, 0.5) * 0.5 + 0.5;
     let fine = fbm2(x * 0.35, z * 0.35, spec.seed ^ 0x123, 3, 2.0, 0.5) * 0.5 + 0.5;
-    let mut c = mix3(spec.grass, spec.grass_dry, smoothstep(0.35, 0.75, blotch));
+    let dry = (smoothstep(0.35, 0.75, blotch) + smoothstep(1.5, 6.0, height) * 0.5).min(1.0);
+    let mut c = mix3(spec.grass, spec.grass_dry, dry);
     let dirt_mask =
         smoothstep(0.62, 0.78, fbm2(x * 0.03, z * 0.03, spec.seed ^ 0x77, 3, 2.0, 0.5) * 0.5 + 0.5);
     c = mix3(c, spec.dirt, dirt_mask * 0.7);
-    c = mix3(c, spec.rock, smoothstep(0.25, 0.45, slope));
+    // Hollows: dirt washes in, a little darker (damp) at the bottom.
+    let hollow = smoothstep(0.03, 0.12, curv) * (0.6 + 0.4 * fine);
+    let damp = [spec.dirt[0] * 0.8, spec.dirt[1] * 0.78, spec.dirt[2] * 0.8];
+    c = mix3(c, mix3(spec.dirt, damp, smoothstep(0.06, 0.16, curv)), hollow * 0.6);
+    // Rock: threshold perturbed by mid-frequency noise (rock outcrops, not contour bands).
+    let jag = fbm2(x * 0.12, z * 0.12, spec.seed ^ 0x2b, 3, 2.0, 0.5) * 0.08;
+    c = mix3(c, spec.rock, smoothstep(0.22 + jag, 0.38 + jag, slope));
     let v = 0.92 + fine * 0.16;
     [c[0] * v, c[1] * v, c[2] * v]
 }

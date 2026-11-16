@@ -2,7 +2,7 @@
 
 _Last updated: 2026-11-17 (session 3: SSGI, TOD, GTAO, perf, editor spike; G1 still at USER STOP)._ Resume: read this, then DECISIONS.md and LOOKDEV.md.
 
-## Current phase: PHASE 0 (Foundations + Study) → gate G0
+## Current phase: PHASE 1A — G2 terrain & brushes (G1 approved and tagged `g1`, 2026-11-17)
 
 ### Done
 - Workspace (8 crates per §9), toolchain pinned 1.98.1, rustfmt/clippy clean, lints in workspace.
@@ -49,14 +49,21 @@ _Last updated: 2026-11-17 (session 3: SSGI, TOD, GTAO, perf, editor spike; G1 st
   `gouache_cli stability` (§12) + Catmull-Rom TAA history; GPU profiler + `gouache_cli bench` (18.9 → 6.85 ms at 1080p,
   docs/BENCH.md); editor window spike done (ADR-001 fallback: winit-owned surface + bevy_ecs).
 
+### G2 in progress (docs/LOOKDEV_G2.md)
+- Done: deterministic brushes (raise, lower, smooth, flatten/plateau via hardness, roughen, terrace) stored as dab intent
+  in `SceneDoc.terrain_edits`; `gouache_cli sculpt` replays tool-input scripts (scripts/sculpt/); editor live
+  sculpting (picking, brush ring, dirty-row vertex uploads ~1.2 ms/frame CPU, undo/redo, save, async GI volume);
+  0.25 m cells for G2 scenes; focus-relative haze; material rules (hollow dirt, rock outcrops, height drying).
+
 ### Next
-1. G1 is a USER STOP and not every gated region passes (ground brightness at low sun is G3 grass content; the
-   cast-shadow comparison needs trees). With approval: G2 terrain brushes in the editor (picking, cursor ring,
-   raise/lower/smooth, live heightfield + SDF update), which needs GPU voxelisation/JFA (ADR-003 evolution step 1).
-2. Perf: 6.85 ms at 1080p vs the ≤4 ms working budget (docs/BENCH.md): PCSS blocker min-mip, SSGI march, presets.
-3. Editor: egui dev panel (look/TOD sliders), in-window frame-time overlay, render scale for HiDPI.
+1. G2 remaining: ramp brush (two points), pit/pond preset, material paint brush + material layer, animated undo,
+   building conform hooks, clay view for form judging, sharper overview (bloom/haze at 100 m); then the G2 pass
+   (sculpt hill/valley/cliff/plateau in the editor in < 2 min; evidence + critic).
+2. Perf: 6.85 ms at 1080p vs ≤4 ms working budget (docs/BENCH.md); 0.25 m terrain mesh gen 53 ms (full rebuilds only on
+   undo/redo).
+3. Editor: egui dev panel (look/TOD/brush sliders), in-window frame-time overlay, render scale for HiDPI.
 4. SSGI quality: ReSTIR-style reuse, variance-guided filter, sky-visibility volume.
-5. G0 leftovers: CI once a remote exists. 0.4 observation still PARTIAL (seasons, close-ups, tool sequences).
+5. G0 leftovers: CI once a remote exists. 0.4 observation still PARTIAL (terrain-brush sequence would help G2).
 
 ### Known issues
 - Low-sun sunlit ground too dark vs walls (needs G3 grass blades); faint warm crease lines on far terrain (SSGI).

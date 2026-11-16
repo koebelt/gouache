@@ -191,6 +191,52 @@
    ],
    "dwell": 30,
    "hardness": 0.6
+  },
+  {
+   "brush": {
+    "kind": "raise"
+   },
+   "radius": 9,
+   "strength": 0.12,
+   "path": [
+    [
+     -12,
+     -6
+    ],
+    [
+     0,
+     -9
+    ],
+    [
+     12,
+     -14
+    ]
+   ],
+   "repeat": 5,
+   "hardness": 0.3
+  },
+  {
+   "brush": {
+    "kind": "terrace",
+    "step": 1.6
+   },
+   "radius": 12,
+   "strength": 0.6,
+   "path": [
+    [
+     -12,
+     -6
+    ],
+    [
+     0,
+     -9
+    ],
+    [
+     12,
+     -14
+    ]
+   ],
+   "repeat": 2
   }
  ]
 }

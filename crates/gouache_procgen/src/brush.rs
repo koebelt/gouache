@@ -28,6 +28,21 @@ pub enum BrushKind {
         /// Noise seed.
         seed: u32,
     },
+    /// Snap heights to steps: flat treads with steep risers (terraces, cliffs and strata).
+    Terrace {
+        /// Step height (m).
+        step: f32,
+    },
+}
+
+/// Terrace profile: flat treads, smooth steep risers taking `RISER` of each step.
+pub fn terrace(h: f32, step: f32) -> f32 {
+    const RISER: f32 = 0.3;
+    let step = step.max(0.05);
+    let k = (h / step).floor();
+    let f = h / step - k;
+    let t = ((f - (1.0 - RISER)) / RISER).clamp(0.0, 1.0);
+    step * (k + t * t * (3.0 - 2.0 * t))
 }
 
 /// One brush stroke (intent).
@@ -179,6 +194,12 @@ impl Heightfield {
                         *w = (*w + (1.0 - *w) * (stroke.strength * f).clamp(0.0, 1.0)).min(f);
                         state.base[i] + (height - state.base[i]) * *w
                     }
+                    BrushKind::Terrace { step } => {
+                        let w = &mut state.weight[i];
+                        *w = (*w + (1.0 - *w) * (stroke.strength * f).clamp(0.0, 1.0)).min(f);
+                        let b = state.base[i];
+                        b + (terrace(b, step) - b) * *w
+                    }
                     BrushKind::Roughen { seed } => {
                         let k = 1.0 / (r * 0.35).max(self.cell * 2.0);
                         h + stroke.strength * f * fbm2(wx * k, wz * k, seed, 3, 2.0, 0.5)
@@ -303,6 +324,20 @@ mod tests {
         let expect = falloff(6.0, 8.0) * 3.0;
         assert!((hf.sample(6.0, 0.0) - expect).abs() < 0.05, "{} vs {expect}", hf.sample(6.0, 0.0));
         assert!((hf.sample(0.0, 0.0) - 3.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn terrace_has_flat_treads_and_is_monotonic() {
+        let mut prev = f32::MIN;
+        for i in 0..400 {
+            let h = -4.0 + i as f32 * 0.02;
+            let t = terrace(h, 1.0);
+            assert!(t >= prev - 1e-6, "monotonic at {h}");
+            prev = t;
+        }
+        // Treads: most of each step maps to its floor.
+        assert!((terrace(2.3, 1.0) - 2.0).abs() < 1e-6 && (terrace(2.65, 1.0) - 2.0).abs() < 1e-6);
+        assert!((terrace(3.0, 1.0) - 3.0).abs() < 1e-5);
     }
 
     #[test]
