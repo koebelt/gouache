@@ -131,3 +131,12 @@ bounce on the left block reads self-lit; (5) flat peach backdrop; (6) narrow val
 Analysis: (2)(3) follow from the user-chosen sun (az 115, behind camera): both visible faces lit, shadows fall behind
 blocks; ref's shadow pools come mostly from trees/alleys (G4 content). Engine-side next: lower-key exposure/grade
 (1)(6), check SSGI bounce energy on vertical faces (4), painted backdrop ring with value structure (5, G1/G6).
+| 30 | exposure 1.3→1.1 (critic: high-key) | whole frame better (ΔE 3.76, L 0.71 vs 0.65); grass region too dark (L 0.65 vs 0.78) |
+| 31 | exposure 1.2 (compromise) | see report; tension below |
+
+Critic #4 (orange bounce "self-lit"): energy check — bounce ≈ 35% of direct on the yellow +Z face; physically plausible
+and the ref's sunlit yellow house is equally saturated → no GI change.
+**Low-sun ground tension:** walls too bright while flat ground too dark. With the sun behind the camera, a blade canopy
+shows its lit, camera-facing blade sides (ndl ≈ 0.87 vs 0.375 for flat ground at el 22 → ~2.3× brighter); Oren-Nayar
+(σ=1) gives only ~0.98× Lambert here, so a BRDF tweak is not the fix. This is G3 content (grass blades, TG's separate
+grass lighting model) → informative for the grass region until G3; do not fake it on flat terrain.
