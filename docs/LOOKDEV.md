@@ -141,3 +141,8 @@ shows its lit, camera-facing blade sides (ndl ≈ 0.87 vs 0.375 for flat ground 
 (σ=1) gives only ~0.98× Lambert here, so a BRDF tweak is not the fix. This is G3 content (grass blades, TG's separate
 grass lighting model) → informative for the grass region until G3; do not fake it on flat terrain.
 | 32 | **shadow-aware exposure** (mean sunlit fraction → exp2(0.5·(0.5−mean)); CLEANROOM §8), default 0.5 stops | sun-dominated G1 frame −~0.17 stops: whole-frame L 0.730→0.711 (ref 0.646) |
+
+Check: SSAO on vs off under SSGI (docs/shots/g1/ssgi_ssao_on_off.png). Without SSAO the block bases glow: with the
+sun behind the camera the wall/ground corner is lit on both sides, so SSGI (correctly) barely darkens it. The ref keeps a
+stylised contact darkening and TG multiplies GTAO with its GI (CLEANROOM §5-6) → keep AO as a multiplier; upgrade SSAO
+→ GTAO (critic: contact AO weak) rather than remove it.
