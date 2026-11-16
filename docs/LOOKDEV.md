@@ -88,3 +88,16 @@ shade must be lifted and cooled instead → iter 22: two art-directed fill light
 Iteration budget: 23 of 25 used on ref 01 (§11.4). Parameter tuning has plateaued; remaining gaps are GI technique
 (no contact bounce gradients in shade) and content (canopy, grass texture). Next: technique change per ADR-010
 (half-res screen-space GI + SDF fallback, ReSTIR-style reuse, denoiser) rather than more look tuning.
+
+### User feedback after iter 23: sun in the wrong place; shadows should be softer
+- Re-read ref 01: both camera-facing sides of the tower and right house are sunlit, right (+X) faces slightly brighter
+  → sun camera-right and behind (az ~115), not the iter-04 front-left key (az 200). Iter 04 chased a metric.
+- PCSS: blocker search was fixed at 0.6 m and penumbra capped at 1.2 m, so `shadow_softness` could not widen shadows.
+  Search now spans the max penumbra (3 m); min penumbra 6 cm; softness 28 in the G1 scene. Contact hardening kept.
+
+| iter | change | result |
+|---|---|---|
+| 24 | sun az 200→115 (el 35); PCSS search/max penumbra widened, softness 16 | both visible faces lit like ref; shadows fall behind blocks |
+| 25 | softness 28, min penumbra 6 cm | broad soft shadows; shadow_edge `ours_rect` now covers no shadow (ΔE 22) → must be re-pointed once the sun is confirmed |
+
+25/25 iterations used on ref 01. Candidates for the user: docs/shots/g1/sun_candidates.png.

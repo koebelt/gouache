@@ -33,8 +33,9 @@ fn sun_shadow(world: vec3<f32>, n: vec3<f32>, noise: f32) -> f32 {
     let range_m = frame.shadow.y;
     let z = sp.z;
     let rot = noise * 2.0 * PI;
-    // Blocker search within 0.6 m.
-    let search_uv = 0.6 / size;
+    // Blocker search as wide as the largest penumbra, so wide soft shadows find their blockers.
+    let max_pen_m = 3.0;
+    let search_uv = max_pen_m / size;
     var blockers = 0.0;
     var bsum = 0.0;
     for (var i = 0u; i < 12u; i++) {
@@ -47,7 +48,8 @@ fn sun_shadow(world: vec3<f32>, n: vec3<f32>, noise: f32) -> f32 {
     let avg = bsum / blockers;
     let dist_m = (z - avg) * range_m;
     // Penumbra grows with blocker distance (sun angular radius scaled by artistic softness).
-    let pen_m = clamp(dist_m * tan(frame.sun_dir.w) * frame.shadow.z, texel * 3.0, 1.2);
+    // Contact hardening: near the contact point dist_m -> 0 and the penumbra shrinks to a few texels.
+    let pen_m = clamp(dist_m * tan(frame.sun_dir.w) * frame.shadow.z, max(texel * 3.0, 0.06), max_pen_m);
     let filt_uv = pen_m / size;
     var lit = 0.0;
     for (var i = 0u; i < 16u; i++) {
