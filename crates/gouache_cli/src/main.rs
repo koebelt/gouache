@@ -1,5 +1,6 @@
 //! `gouache_cli`: headless tools — shot, contact, match, golden, hash.
 
+mod bench;
 mod imageops;
 mod matcher;
 mod metrics;
@@ -103,6 +104,21 @@ enum Cmd {
         #[arg(long = "rect")]
         rects: Vec<String>,
     },
+    /// GPU benchmark (§12): per-pass timings and p50/p95/p99 GPU frame time.
+    Bench {
+        /// Camera bookmark JSON.
+        #[arg(long)]
+        bookmark: PathBuf,
+        #[arg(long, default_value_t = 120)]
+        frames: u32,
+        #[arg(long, default_value_t = 1920)]
+        width: u32,
+        #[arg(long, default_value_t = 1080)]
+        height: u32,
+        /// Write the markdown report here.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// Temporal stability (§12): slow orbit with the interactive temporal path; reports flicker.
     Stability {
         /// Camera bookmark JSON.
@@ -176,6 +192,9 @@ fn main() -> Result<()> {
                 let c = image::imageops::crop_imm(&img, v[0], v[1], v[2], v[3]).to_image();
                 c.save(out_dir.join(format!("{name}.png")))?;
             }
+        }
+        Cmd::Bench { bookmark, frames, width, height, out } => {
+            bench::run(&bookmark, frames, width, height, out.as_deref())?;
         }
         Cmd::Stability { bookmark, out, frames, deg_per_frame, width, height } => {
             stability::run(&bookmark, &out, frames, deg_per_frame, width, height)?;

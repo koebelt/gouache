@@ -75,14 +75,15 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let spx = clamp(vec2<i32>(s.xy * frame.resolution.xy), vec2(0), res - 1);
         let sd = textureLoad(t_depth, spx, 0);
         if (sd > 0.0) {
-            let sw = world_from_depth((vec2<f32>(spx) + 0.5) * frame.resolution.zw, sd, frame.inv_view_proj);
-            let surf = distance(sw, frame.camera_pos.xyz);
-            let ray = distance(p, frame.camera_pos.xyz);
+            // Infinite reversed-Z: view depth = near / depth; the ray's view depth is its clip w (s.z).
+            let surf = frame.camera_pos.w / sd;
+            let ray = s.z;
             let thickness = 0.25 + t * 0.08;
             if (ray > surf && ray - surf < thickness) {
                 // Reject hits on surfaces facing away from the ray (back side seen through a gap).
                 let sn = textureLoad(t_normal, spx, 0).xyz;
                 if (dot(sn, dir) < 0.2) {
+                    let sw = world_from_depth((vec2<f32>(spx) + 0.5) * frame.resolution.zw, sd, frame.inv_view_proj);
                     let ps = project(sw, frame.prev_view_proj);
                     if (all(ps.xy >= vec2(0.0)) && all(ps.xy <= vec2(1.0))) {
                         radiance = textureSampleLevel(t_prev_radiance, s_lin, ps.xy, 0.0).rgb;

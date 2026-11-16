@@ -15,34 +15,35 @@
 @group(0) @binding(9) var out_hdr: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(10) var t_ssgi: texture_2d<f32>;
 @group(0) @binding(11) var out_radiance: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(12) var t_geo: texture_2d<f32>;
 
-// Joint-bilateral upsample of half-res SSGI: the 4 nearest half-res texels, bilinear x depth-plane x
-// normal weights (texel hp sampled the full-res pixel 2*hp).
-fn ssgi_upsample(px: vec2<i32>, world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
-    let half = vec2<i32>(textureDimensions(t_ssgi));
-    let res = vec2<i32>(frame.resolution.xy);
-    let g = (vec2<f32>(px) - 0.0) * 0.5;
+// Joint-bilateral upsample of a half-res target (SSGI, GTAO): the 4 nearest half-res texels, bilinear x
+// relative view-depth x normal weights, using the shared half-res geometry (xyz normal, w view depth).
+fn upsample_half(t: texture_2d<f32>, px: vec2<i32>, view_z: f32, n: vec3<f32>) -> vec4<f32> {
+    let half = vec2<i32>(textureDimensions(t));
+    let g = vec2<f32>(px) * 0.5;
     let base = vec2<i32>(floor(g));
     let f = g - vec2<f32>(base);
-    let dist = distance(world, frame.camera_pos.xyz);
-    var sum = vec3(0.0);
+    let tol = 0.02 * view_z + 0.02;
+    var sum = vec4(0.0);
     var wsum = 0.0;
     for (var i = 0; i < 4; i++) {
         let o = vec2(i & 1, i >> 1);
         let q = clamp(base + o, vec2(0), half - 1);
-        let qpx = min(q * 2, res - 1);
-        let qd = textureLoad(t_depth, qpx, 0);
-        if (qd <= 0.0) { continue; }
-        let qw = world_from_depth((vec2<f32>(qpx) + 0.5) * frame.resolution.zw, qd, frame.inv_view_proj);
-        let qn = textureLoad(t_normal, qpx, 0).xyz;
+        let qg = textureLoad(t_geo, q, 0);
+        if (qg.w <= 0.0) { continue; }
         let bl = select(1.0 - f, f, vec2<f32>(o) > vec2(0.5));
-        let plane = abs(dot(qw - world, n)) / (0.01 * dist + 0.02);
-        let w = (bl.x * bl.y + 1e-3) * exp(-plane) * pow(max(dot(n, qn), 0.0), 8.0) + 1e-6;
-        sum += textureLoad(t_ssgi, q, 0).rgb * w;
+        let w = (bl.x * bl.y + 1e-3) * exp(-abs(qg.w - view_z) / tol) * pow(max(dot(n, qg.xyz), 0.0), 8.0) + 1e-6;
+        sum += textureLoad(t, q, 0) * w;
         wsum += w;
     }
     return sum / wsum;
 }
+
+// PCSS taps per frame. Taps rotate every frame and TAA accumulates them (TG also accumulates its screen
+// shadows temporally), so a few per frame suffice; 12 + 16 cost ~2.2 ms at 1080p on an M5 Pro.
+const PCSS_BLOCKER_TAPS: u32 = 8u;
+const PCSS_FILTER_TAPS: u32 = 8u;
 
 fn vogel(i: u32, n: u32, rot: f32) -> vec2<f32> {
     let r = sqrt((f32(i) + 0.5) / f32(n));
@@ -68,8 +69,8 @@ fn sun_shadow(world: vec3<f32>, n: vec3<f32>, noise: f32) -> f32 {
     let search_uv = max_pen_m / size;
     var blockers = 0.0;
     var bsum = 0.0;
-    for (var i = 0u; i < 12u; i++) {
-        let o = vogel(i, 12u, rot) * search_uv;
+    for (var i = 0u; i < PCSS_BLOCKER_TAPS; i++) {
+        let o = vogel(i, PCSS_BLOCKER_TAPS, rot) * search_uv;
         let c = clamp(vec2<i32>((uv + o) * dims), vec2(0), vec2<i32>(dims) - 1);
         let d = textureLoad(t_shadow, c, 0);
         if (d < z - 0.0005) { blockers += 1.0; bsum += d; }
@@ -82,11 +83,11 @@ fn sun_shadow(world: vec3<f32>, n: vec3<f32>, noise: f32) -> f32 {
     let pen_m = clamp(dist_m * tan(frame.sun_dir.w) * frame.shadow.z, max(texel * 3.0, 0.15), max_pen_m);
     let filt_uv = pen_m / size;
     var lit = 0.0;
-    for (var i = 0u; i < 16u; i++) {
-        let o = vogel(i, 16u, rot + 1.3) * filt_uv;
+    for (var i = 0u; i < PCSS_FILTER_TAPS; i++) {
+        let o = vogel(i, PCSS_FILTER_TAPS, rot + 1.3) * filt_uv;
         lit += textureSampleCompareLevel(t_shadow, s_shadow, uv + o, z - 0.0003);
     }
-    return lit / 16.0;
+    return lit / f32(PCSS_FILTER_TAPS);
 }
 
 // Aerial haze colour along view direction `vdir`: the sky's horizon colour + sun in-scattering
@@ -128,6 +129,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let a = textureLoad(t_albedo, px, 0);
     let nt = textureLoad(t_normal, px, 0);
     let n = normalize(nt.xyz);
+    let view_z = frame.camera_pos.w / depth;
     let albedo = a.rgb;
     let baked_ao = a.a;
     let translucency = nt.a;
@@ -138,14 +140,15 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let direct = sun_rad / PI * max(ndl, 0.0) * shadow;
     let back = sun_rad / PI * max(-ndl, 0.0) * shadow * translucency * 0.8;
 
-    let ao_s = textureLoad(t_ao, px, 0);
+    // GTAO runs at half resolution (as in TG); bilateral upsample.
+    let ao_s = upsample_half(t_ao, px, view_z, n);
     // ao_strength is an exponent: 0 = off, 1 = physical GTAO, >1 = stylised contact darkening.
     let ssao = pow(max(ao_s.r, 1e-4), frame.params.z);
     let bent = normalize(mix(n, ao_s.gba, 0.5));
     var indirect: vec3<f32>;
     if (frame.params.y > 0.0 && frame.debug.w == 1u) {
         // Screen-space-first GI (ADR-010): already includes occlusion by nearby geometry.
-        indirect = ssgi_upsample(px, world, n) * frame.params.y;
+        indirect = upsample_half(t_ssgi, px, view_z, n).rgb * frame.params.y;
     } else if (frame.params.y > 0.0) {
         indirect = gi_sample(world, n, bent, frame) * frame.params.y;
     } else {

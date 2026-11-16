@@ -154,3 +154,4 @@ orbit 0.0080; SSGI matches the probe path (0.0014 / 0.0022 at 0.25°/frame). Mov
 from bilinear TAA history resampling → **Catmull-Rom history** (5 taps): edges close to the converged still
 (docs/shots/g1/stability/taa_bilinear_vs_catmullrom_vs_still.png). Note: the gradient-energy "sharpness" ratio is
 inflated by noise (1.02-1.06) and does not detect this blur; judge from the crops until an edge-only metric exists.
+| 34-35 | perf only (half-res GTAO, shared half-res geometry, PCSS 8+8): docs/BENCH.md 18.9 → 6.85 ms | visually identical to iter 33 (crop compare); static flicker 0.0015 → 0.0020 |

@@ -1,0 +1,76 @@
+//! `gouache_cli bench` (MASTER_SPEC §12): per-pass GPU timings and p50/p95/p99 GPU frame time on the
+//! interactive temporal path (slow orbit), from pass-boundary timestamp queries.
+
+use std::path::Path;
+
+use anyhow::{Context, Result, bail};
+use glam::{Quat, Vec3};
+use gouache_render::profiler::PASSES;
+use gouache_render::{GiMode, GpuContext, RenderSettings, Renderer};
+use gouache_world::{Bookmark, CameraSpec, SceneDoc, load_json};
+
+fn pct(sorted: &[f64], p: f64) -> f64 {
+    sorted.get(((sorted.len() as f64 - 1.0) * p).round() as usize).copied().unwrap_or(0.0)
+}
+
+/// Run the benchmark; prints a markdown report and optionally writes it to `out`.
+pub fn run(bookmark: &Path, frames: u32, w: u32, h: u32, out: Option<&Path>) -> Result<()> {
+    let bm: Bookmark = load_json(bookmark)?;
+    let doc: SceneDoc = load_json(Path::new(&bm.scene))?;
+    let look = bm.look.clone().unwrap_or_else(|| doc.look.clone());
+    let built = gouache_buildings::scene_build::build(&doc);
+    let vol = gouache_render::volume::build_volume(Some(&built.heightfield), &built.meshes, 0.5, 384);
+    let ctx = GpuContext::headless()?;
+    let info = ctx.info();
+    let gi_mode = match std::env::var("GOUACHE_GI") {
+        Ok(v) => GiMode::parse(&v).with_context(|| format!("GOUACHE_GI must be probes|screen, got {v}"))?,
+        Err(_) => GiMode::default(),
+    };
+    let mut r = Renderer::new(
+        &ctx,
+        RenderSettings { width: w, height: h, gi_mode, profile: true, ..Default::default() },
+    )?;
+    r.set_scene(&ctx, &built.meshes, &vol);
+    let warmup = 16;
+    let mut per_pass = vec![Vec::new(); PASSES.len()];
+    let mut totals = Vec::new();
+    for i in 0..frames + warmup {
+        let target = Vec3::from(bm.camera.target);
+        let eye = Quat::from_rotation_y((0.1 * i as f32).to_radians()) * (Vec3::from(bm.camera.eye) - target)
+            + target;
+        let cam = CameraSpec { eye: eye.to_array(), ..bm.camera.clone() };
+        r.render(&ctx, &cam, &look, false, i as f32 / 60.0);
+        let t = r.gpu_timings(&ctx);
+        if t.is_empty() {
+            bail!("timestamp queries unsupported on {} ({})", info.name, info.backend);
+        }
+        if i >= warmup {
+            totals.push(t.iter().map(|(_, ms)| ms).sum::<f64>());
+            for (k, (_, ms)) in t.iter().enumerate() {
+                per_pass[k].push(*ms);
+            }
+        }
+    }
+    let mut sorted = totals.clone();
+    sorted.sort_by(f64::total_cmp);
+    let mut rep = format!(
+        "# GPU bench: {} ({}) — {}x{}, {frames} frames, GI {gi_mode:?}, scene {}\n\n\
+         GPU frame time: p50 {:.2} ms, p95 {:.2} ms, p99 {:.2} ms\n\n| pass | mean ms |\n|---|---|\n",
+        info.name,
+        info.backend,
+        w,
+        h,
+        doc.name,
+        pct(&sorted, 0.5),
+        pct(&sorted, 0.95),
+        pct(&sorted, 0.99)
+    );
+    for (name, v) in PASSES.iter().zip(&per_pass) {
+        rep += &format!("| {name} | {:.3} |\n", v.iter().sum::<f64>() / v.len().max(1) as f64);
+    }
+    print!("{rep}");
+    if let Some(p) = out {
+        std::fs::write(p, &rep).with_context(|| format!("writing {}", p.display()))?;
+    }
+    Ok(())
+}

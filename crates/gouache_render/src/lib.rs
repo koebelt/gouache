@@ -1,10 +1,12 @@
 //! Gouache renderer: custom wgpu pipeline (no Bevy PBR).
 //!
-//! Frame: sky SH -> sun shadow map -> G-buffer -> GI probe update -> SSAO -> lighting -> TAA -> tonemap.
+//! Frame: sky SH -> sun shadow map -> G-buffer -> GI probes -> GTAO -> SSGI -> lighting -> TAA -> exposure ->
+//! bloom -> tonemap.
 //! Everything after the G-buffer is compute so Metal, Vulkan and DX12 behave identically.
 
 pub mod context;
 pub mod frame;
+pub mod profiler;
 pub mod renderer;
 pub mod shader;
 pub mod volume;

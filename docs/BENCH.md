@@ -1,0 +1,41 @@
+# GPU performance (MASTER_SPEC §3 hardware floor, §12 bench)
+
+Run: `./target/release/gouache_cli bench --bookmark bookmarks/g1_ref01.json [--out file]` (interactive temporal path,
+slow orbit, pass-boundary timestamp queries; `GOUACHE_GI=probes` for the ADR-003 path).
+
+## Budget
+- Floor: Apple M1 8-core GPU / GTX 1660 class, **60 fps @1080p (16.6 ms)** in the editor with typical content.
+- Dev machine is an Apple M5 Pro, roughly 4-5x an M1 GPU in throughput (estimate, not measured) → working budget
+  here: **≤ 4 ms GPU** for the G1 scene at 1080p, so the M1 floor has headroom for G3+ content (grass, trees, water).
+- Quality presets (G10) must degrade: SSGI quarter res, GTAO 2 slices, fewer PCSS taps, probes off.
+
+## Latest (2026-11-16)
+### GPU bench: Apple M5 Pro (Metal) — 1920x1080, 120 frames, GI Screen, scene g1_lighting
+
+GPU frame time: p50 6.85 ms, p95 6.92 ms, p99 7.70 ms
+
+| pass | mean ms |
+|---|---|
+| sky_sh | 0.167 |
+| shadow | 0.164 |
+| gbuffer | 0.245 |
+| gi_probes | 0.519 |
+| gtao | 1.125 |
+| ssgi | 1.964 |
+| lighting | 1.970 |
+| taa | 0.345 |
+| exposure | 0.106 |
+| bloom | 0.130 |
+| tonemap | 0.079 |
+
+## History
+| change | p50 GPU ms |
+|---|---|
+| first bench (full-res GTAO, 16k probes/frame, strided denoiser loads, 12+16 PCSS) | 18.9 |
+| GTAO half res; probes /4 while moving | 10.1 |
+| half-res geometry buffer (n + view z) for the SSGI denoiser | 9.2 |
+| shared half_geo pass; upsamples use it | 7.6 |
+| PCSS 8+8 taps (temporally accumulated) | 6.85 |
+
+**Status: over the 4 ms working budget.** Next: SSGI ~2 ms (screen march + SDF fallback), lighting ~2 ms (PCSS still
+~1.5 ms: try a blocker-depth min/max mip so the search is one tap), GTAO ~1.1 ms.

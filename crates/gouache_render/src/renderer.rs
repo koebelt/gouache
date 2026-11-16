@@ -8,6 +8,7 @@ use gouache_world::{CameraSpec, Look};
 use wgpu::util::DeviceExt;
 
 use crate::frame::{FrameUniforms, ViewMode, camera_view_proj, jitter, sun_view_proj, v4};
+use crate::profiler::{GpuProfiler, slot};
 use crate::volume::{SceneVolume, f32_to_f16};
 use crate::{GpuContext, RenderError, ShaderLibrary};
 
@@ -34,6 +35,8 @@ pub struct RenderSettings {
     pub view: ViewMode,
     /// Primary diffuse GI technique.
     pub gi_mode: GiMode,
+    /// Record per-pass GPU timestamps (read with `Renderer::gpu_timings`; reading stalls).
+    pub profile: bool,
 }
 
 /// Primary diffuse GI technique (ADR-010).
@@ -67,6 +70,7 @@ impl Default for RenderSettings {
             gi_hysteresis: 0.9,
             view: ViewMode::Lit,
             gi_mode: GiMode::default(),
+            profile: false,
         }
     }
 }
@@ -84,6 +88,8 @@ struct Targets {
     gi_hist: [wgpu::TextureView; 2],
     gi_hdepth: [wgpu::TextureView; 2],
     gi_filt: [wgpu::TextureView; 2],
+    /// Half-res packed normal + view depth written by the SSGI trace (denoiser input).
+    gi_geo: wgpu::TextureView,
     /// Bloom pyramid: down[i] is 1/2^(i+1) size; up[i] = down[i] + upsampled up[i+1] (up[5] is down[5]).
     bloom_down: Vec<wgpu::TextureView>,
     bloom_up: Vec<wgpu::TextureView>,
@@ -123,6 +129,7 @@ struct Pipelines {
     bloom_down: wgpu::ComputePipeline,
     bloom_up: wgpu::ComputePipeline,
     exposure_reduce: wgpu::ComputePipeline,
+    half_geo: wgpu::ComputePipeline,
 }
 
 /// Owns all GPU resources for rendering one view.
@@ -141,6 +148,7 @@ pub struct Renderer {
     /// À-trous step sizes (1, 2, 4) as tiny uniform buffers.
     filter_steps: [wgpu::Buffer; 3],
     scene: Option<SceneGpu>,
+    profiler: Option<GpuProfiler>,
     frame_index: u32,
     accum: u32,
     gi_cursor: u32,
@@ -227,7 +235,9 @@ impl Renderer {
                 usage: wgpu::BufferUsages::UNIFORM,
             })
         });
+        let profiler = if settings.profile { GpuProfiler::new(d, &ctx.queue) } else { None };
         Ok(Self {
+            profiler,
             filter_steps,
             settings,
             shaders,
@@ -278,10 +288,11 @@ impl Renderer {
             gi_hist: [half("gi_hist0", HDR), half("gi_hist1", HDR)],
             gi_hdepth: [half("gi_hdepth0", r32), half("gi_hdepth1", r32)],
             gi_filt: [half("gi_filt0", HDR), half("gi_filt1", HDR)],
+            gi_geo: half("gi_geo", HDR),
             depth: view(&tex2d(d, "depth", w, h, DEPTH, rt)),
             albedo: view(&tex2d(d, "albedo", w, h, wgpu::TextureFormat::Rgba8UnormSrgb, rt)),
             normal: view(&tex2d(d, "normal", w, h, HDR, rt)),
-            ao: view(&tex2d(d, "ao", w, h, HDR, st)),
+            ao: half("ao", HDR),
             hdr: view(&tex2d(d, "hdr", w, h, HDR, st)),
             hist: [view(&tex2d(d, "hist0", w, h, HDR, st)), view(&tex2d(d, "hist1", w, h, HDR, st))],
             ldr_view: view(&ldr),
@@ -379,6 +390,7 @@ impl Renderer {
             bloom_down: compute(lib, "bloom_down.wgsl")?,
             bloom_up: compute(lib, "bloom_up.wgsl")?,
             exposure_reduce: compute(lib, "exposure_reduce.wgsl")?,
+            half_geo: compute(lib, "half_geo.wgsl")?,
         })
     }
 
@@ -540,7 +552,9 @@ impl Renderer {
         let (svp, sext, srange) = sun_view_proj(look, scene.center, scene.radius);
         let sun = Vec3::from(look.sun_dir());
         let probe_count = scene.probe_dims[0] * scene.probe_dims[1] * scene.probe_dims[2];
-        let per_frame = self.settings.probes_per_frame.min(probe_count);
+        // Probes now only feed SSGI's SDF-fallback hits: full rate for still shots, a quarter while moving.
+        let budget = if still { self.settings.probes_per_frame } else { self.settings.probes_per_frame / 4 };
+        let per_frame = budget.max(1).min(probe_count);
         // Fast convergence during the first sweeps, then steady hysteresis.
         let sweeps = self.frame_index.saturating_mul(per_frame) / probe_count.max(1);
         let hyst = if sweeps < 2 {
@@ -601,7 +615,7 @@ impl Renderer {
             );
             let mut p = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("sky_sh"),
-                timestamp_writes: None,
+                timestamp_writes: self.profiler.as_ref().map(|p| p.compute(slot::SKY_SH)),
             });
             p.set_pipeline(&self.pipes.sky_sh);
             p.set_bind_group(0, &bg, &[]);
@@ -621,7 +635,7 @@ impl Renderer {
                     }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: None,
+                timestamp_writes: self.profiler.as_ref().map(|p| p.render(slot::SHADOW)),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -662,7 +676,7 @@ impl Renderer {
                     }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: None,
+                timestamp_writes: self.profiler.as_ref().map(|p| p.render(slot::GBUFFER)),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -691,14 +705,24 @@ impl Renderer {
             );
             let mut p = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("gi_update"),
-                timestamp_writes: None,
+                timestamp_writes: self.profiler.as_ref().map(|p| p.compute(slot::GI_PROBES)),
             });
             p.set_pipeline(&self.pipes.gi_update);
             p.set_bind_group(0, &bg, &[]);
             p.dispatch_workgroups(per_frame, 1, 1);
         }
-        // SSAO.
+        // Half-res geometry extraction + GTAO (both half res; timed together in the GTAO slot).
         {
+            let geo = self.bind(
+                d,
+                &self.pipes.half_geo.get_bind_group_layout(0),
+                &[
+                    ub.clone(),
+                    wgpu::BindingResource::TextureView(&t.depth),
+                    wgpu::BindingResource::TextureView(&t.normal),
+                    wgpu::BindingResource::TextureView(&t.gi_geo),
+                ],
+            );
             let bg = self.bind(
                 d,
                 &self.pipes.ssao.get_bind_group_layout(0),
@@ -711,11 +735,14 @@ impl Renderer {
             );
             let mut p = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("ssao"),
-                timestamp_writes: None,
+                timestamp_writes: self.profiler.as_ref().map(|p| p.compute(slot::GTAO)),
             });
+            p.set_pipeline(&self.pipes.half_geo);
+            p.set_bind_group(0, &geo, &[]);
+            p.dispatch_workgroups(w.div_ceil(2).div_ceil(8), h.div_ceil(2).div_ceil(8), 1);
             p.set_pipeline(&self.pipes.ssao);
             p.set_bind_group(0, &bg, &[]);
-            p.dispatch_workgroups(groups.0, groups.1, 1);
+            p.dispatch_workgroups(w.div_ceil(2).div_ceil(8), h.div_ceil(2).div_ceil(8), 1);
         }
         // Screen-space GI (half res): trace -> temporal -> 3x à-trous. Result in gi_filt[1].
         let ssgi_on = self.settings.gi_mode == GiMode::Screen && look.gi_strength > 0.0;
@@ -767,20 +794,13 @@ impl Renderer {
                     self.bind(
                         d,
                         &self.pipes.ssgi_filter.get_bind_group_layout(0),
-                        &[
-                            ub.clone(),
-                            tv(src),
-                            tv(&t.depth),
-                            tv(&t.normal),
-                            tv(dst),
-                            step.as_entire_binding(),
-                        ],
+                        &[tv(src), tv(&t.gi_geo), tv(dst), step.as_entire_binding()],
                     )
                 })
                 .collect();
             let mut p = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("ssgi"),
-                timestamp_writes: None,
+                timestamp_writes: self.profiler.as_ref().map(|p| p.compute(slot::SSGI)),
             });
             p.set_pipeline(&self.pipes.ssgi_trace);
             p.set_bind_group(0, &trace, &[]);
@@ -812,11 +832,12 @@ impl Renderer {
                     wgpu::BindingResource::TextureView(&t.hdr),
                     wgpu::BindingResource::TextureView(&t.gi_filt[1]),
                     wgpu::BindingResource::TextureView(&t.radiance),
+                    wgpu::BindingResource::TextureView(&t.gi_geo),
                 ],
             );
             let mut p = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("lighting"),
-                timestamp_writes: None,
+                timestamp_writes: self.profiler.as_ref().map(|p| p.compute(slot::LIGHTING)),
             });
             p.set_pipeline(&self.pipes.lighting);
             p.set_bind_group(0, &bg, &[]);
@@ -839,7 +860,7 @@ impl Renderer {
             );
             let mut p = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("accumulate"),
-                timestamp_writes: None,
+                timestamp_writes: self.profiler.as_ref().map(|p| p.compute(slot::TAA)),
             });
             p.set_pipeline(&self.pipes.accumulate);
             p.set_bind_group(0, &bg, &[]);
@@ -859,7 +880,7 @@ impl Renderer {
             );
             let mut p = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("exposure_reduce"),
-                timestamp_writes: None,
+                timestamp_writes: self.profiler.as_ref().map(|p| p.compute(slot::EXPOSURE)),
             });
             p.set_pipeline(&self.pipes.exposure_reduce);
             p.set_bind_group(0, &bg, &[]);
@@ -872,7 +893,7 @@ impl Renderer {
             let n = BLOOM_LEVELS as usize;
             let mut p = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("bloom"),
-                timestamp_writes: None,
+                timestamp_writes: self.profiler.as_ref().map(|p| p.compute(slot::BLOOM)),
             });
             p.set_pipeline(&self.pipes.bloom_down);
             for i in 0..n {
@@ -915,16 +936,24 @@ impl Renderer {
             );
             let mut p = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("tonemap"),
-                timestamp_writes: None,
+                timestamp_writes: self.profiler.as_ref().map(|p| p.compute(slot::TONEMAP)),
             });
             p.set_pipeline(&self.pipes.tonemap);
             p.set_bind_group(0, &bg, &[]);
             p.dispatch_workgroups(groups.0, groups.1, 1);
         }
+        if let Some(p) = &self.profiler {
+            p.resolve(&mut enc);
+        }
         ctx.queue.submit([enc.finish()]);
         self.frame_index += 1;
         self.accum += 1;
         self.gi_cursor = (self.gi_cursor + per_frame) % probe_count.max(1);
+    }
+
+    /// Per-pass GPU durations (ms) of the last rendered frame; empty unless `profile` is on and supported.
+    pub fn gpu_timings(&self, ctx: &GpuContext) -> Vec<(&'static str, f64)> {
+        self.profiler.as_ref().map(|p| p.read(&ctx.device)).unwrap_or_default()
     }
 
     /// Copy the LDR output to CPU memory as tightly packed RGBA8.

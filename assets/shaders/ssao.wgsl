@@ -1,7 +1,7 @@
 // Ground-truth-based ambient occlusion (GTAO, Jimenez et al. 2016) + bent normal, in world space with
 // screen-space slices. Per pixel: SLICES slice directions (rotated per frame, accumulated by TAA), STEPS
 // samples per side finding the maximum horizon within a world radius, then the analytic cosine-weighted
-// visibility of the slice against the projected normal. Output: r = AO, gba = bent normal.
+// visibility of the slice against the projected normal. Half resolution. Output: r = AO, gba = bent normal.
 #import "common.wgsl"
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -31,21 +31,24 @@ fn arc(h: f32, n: f32) -> f32 {
 
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let res = vec2<u32>(frame.resolution.xy);
-    if (any(gid.xy >= res)) { return; }
-    let px = vec2<i32>(gid.xy);
+    // Half resolution: texel hp evaluates full-res pixel 2*hp (same convention as SSGI).
+    let half = vec2<u32>(textureDimensions(out_ao));
+    if (any(gid.xy >= half)) { return; }
+    let hp = vec2<i32>(gid.xy);
+    let px = min(hp * 2, vec2<i32>(frame.resolution.xy) - 1);
     let depth = textureLoad(t_depth, px, 0);
-    if (depth <= 0.0) { textureStore(out_ao, px, vec4(1.0, 0.0, 1.0, 0.0)); return; }
-    let uv = (vec2<f32>(gid.xy) + 0.5) * frame.resolution.zw;
+    if (depth <= 0.0) { textureStore(out_ao, hp, vec4(1.0, 0.0, 1.0, 0.0)); return; }
+    let uv = (vec2<f32>(px) + 0.5) * frame.resolution.zw;
     let p = world_from_depth(uv, depth, frame.inv_view_proj);
     let n = normalize(textureLoad(t_normal, px, 0).xyz);
+    let gid2 = vec2<u32>(px);
     let to_cam = frame.camera_pos.xyz - p;
     let dist = length(to_cam);
     let v = to_cam / dist;
     // World radius: ~1.2 m near the camera, growing slowly so distant objects keep contact AO.
     let radius = 1.2 + dist * 0.01;
-    let noise = ign(vec2<f32>(gid.xy) + frame.jitter.z * 5.588238);
-    let jit = hash_f(gid.x * 73856093u ^ gid.y * 19349663u ^ u32(frame.jitter.z) * 83492791u);
+    let noise = ign(vec2<f32>(gid2) + frame.jitter.z * 5.588238);
+    let jit = hash_f(gid2.x * 73856093u ^ gid2.y * 19349663u ^ u32(frame.jitter.z) * 83492791u);
 
     var vis = 0.0;
     var bent = vec3(0.0);
@@ -94,5 +97,5 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let ao = clamp(vis / f32(SLICES), 0.0, 1.0);
     let bn = select(n, normalize(bent), dot(bent, bent) > 1e-8);
-    textureStore(out_ao, px, vec4(ao, bn));
+    textureStore(out_ao, hp, vec4(ao, bn));
 }
