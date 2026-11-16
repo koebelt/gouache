@@ -139,7 +139,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let back = sun_rad / PI * max(-ndl, 0.0) * shadow * translucency * 0.8;
 
     let ao_s = textureLoad(t_ao, px, 0);
-    let ssao = mix(1.0, ao_s.r, frame.params.z);
+    // ao_strength is an exponent: 0 = off, 1 = physical GTAO, >1 = stylised contact darkening.
+    let ssao = pow(max(ao_s.r, 1e-4), frame.params.z);
     let bent = normalize(mix(n, ao_s.gba, 0.5));
     var indirect: vec3<f32>;
     if (frame.params.y > 0.0 && frame.debug.w == 1u) {

@@ -42,7 +42,7 @@ pub struct Look {
     pub exposure: f32,
     /// Diffuse GI strength (0 = sky ambient only).
     pub gi_strength: f32,
-    /// Screen-space AO strength.
+    /// AO exponent on GTAO visibility: 0 = off, 1 = physical, >1 = stylised contact darkening.
     pub ao_strength: f32,
     /// Post contrast (gamma around display values).
     pub contrast: f32,

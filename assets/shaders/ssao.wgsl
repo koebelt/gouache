@@ -1,5 +1,7 @@
-// Screen-space AO + bent normal. Normal-oriented hemisphere samples in world space,
-// projected to screen and compared with the depth buffer. Range-checked, temporally rotated.
+// Ground-truth-based ambient occlusion (GTAO, Jimenez et al. 2016) + bent normal, in world space with
+// screen-space slices. Per pixel: SLICES slice directions (rotated per frame, accumulated by TAA), STEPS
+// samples per side finding the maximum horizon within a world radius, then the analytic cosine-weighted
+// visibility of the slice against the projected normal. Output: r = AO, gba = bent normal.
 #import "common.wgsl"
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -7,10 +9,24 @@
 @group(0) @binding(2) var t_normal: texture_2d<f32>;
 @group(0) @binding(3) var out_ao: texture_storage_2d<rgba16float, write>;
 
-const SAMPLES: u32 = 16u;
+const SLICES: u32 = 3u;
+const STEPS: u32 = 8u;
 
-fn view_depth(world: vec3<f32>) -> f32 {
-    return distance(world, frame.camera_pos.xyz);
+fn project_uv(p: vec3<f32>) -> vec2<f32> {
+    let c = frame.view_proj * vec4(p, 1.0);
+    return vec2(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5);
+}
+
+fn world_at(uv: vec2<f32>) -> vec4<f32> {
+    let px = clamp(vec2<i32>(uv * frame.resolution.xy), vec2(0), vec2<i32>(frame.resolution.xy) - 1);
+    let d = textureLoad(t_depth, px, 0);
+    let suv = (vec2<f32>(px) + 0.5) * frame.resolution.zw;
+    return vec4(world_from_depth(suv, max(d, 1e-7), frame.inv_view_proj), d);
+}
+
+// Integral of cos(theta - n) |sin theta| / 2 from 0 to h (one side of the slice), Jimenez eq. 10.
+fn arc(h: f32, n: f32) -> f32 {
+    return 0.25 * (-cos(2.0 * h - n) + cos(n) + 2.0 * h * sin(n));
 }
 
 @compute @workgroup_size(8, 8)
@@ -23,39 +39,60 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let uv = (vec2<f32>(gid.xy) + 0.5) * frame.resolution.zw;
     let p = world_from_depth(uv, depth, frame.inv_view_proj);
     let n = normalize(textureLoad(t_normal, px, 0).xyz);
-    let dist = view_depth(p);
-    // Radius: 0.9 m near the camera, grows slowly with distance so far objects keep contact AO.
-    let radius = 0.9 + dist * 0.01;
-    let tbn = basis(n);
+    let to_cam = frame.camera_pos.xyz - p;
+    let dist = length(to_cam);
+    let v = to_cam / dist;
+    // World radius: ~1.2 m near the camera, growing slowly so distant objects keep contact AO.
+    let radius = 1.2 + dist * 0.01;
     let noise = ign(vec2<f32>(gid.xy) + frame.jitter.z * 5.588238);
-    var occ = 0.0;
+    let jit = hash_f(gid.x * 73856093u ^ gid.y * 19349663u ^ u32(frame.jitter.z) * 83492791u);
+
+    var vis = 0.0;
     var bent = vec3(0.0);
-    for (var i = 0u; i < SAMPLES; i++) {
-        let u = fract(r2(i) + vec2(noise, hash_f(gid.x * 73856093u ^ gid.y * 19349663u ^ u32(frame.jitter.z))));
-        let rz = sqrt(u.x);
-        let phi = 2.0 * PI * u.y;
-        let l = vec3(sqrt(1.0 - rz * rz) * cos(phi), sqrt(1.0 - rz * rz) * sin(phi), rz);
-        let dir = tbn * l;
-        let scale = mix(0.1, 1.0, (f32(i) + noise) / f32(SAMPLES));
-        let s = p + n * 0.03 + dir * radius * scale * scale;
-        let clip = frame.view_proj * vec4(s, 1.0);
-        let suv = vec2(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
-        var blocked = 0.0;
-        if (all(suv > vec2(0.0)) && all(suv < vec2(1.0))) {
-            let sp = vec2<i32>(suv * frame.resolution.xy);
-            let sd = textureLoad(t_depth, sp, 0);
-            let sw = world_from_depth(suv, sd, frame.inv_view_proj);
-            let scene_d = view_depth(sw);
-            let sample_d = view_depth(s);
-            if (scene_d < sample_d - 0.02) {
-                let range = smoothstep(0.0, 1.0, radius / max(abs(dist - scene_d), 1e-3));
-                blocked = range;
+    for (var s = 0u; s < SLICES; s++) {
+        let phi = (f32(s) + noise) / f32(SLICES) * PI;
+        let d2 = vec2(cos(phi), sin(phi));
+        // World tangent T of this slice: a world point offset along the screen direction, made orthogonal to V.
+        let off = world_from_depth(uv + d2 * frame.resolution.zw * 4.0, depth, frame.inv_view_proj) - p;
+        var t = off - v * dot(off, v);
+        if (dot(t, t) < 1e-10) { continue; }
+        t = normalize(t);
+        let axis = cross(t, v);
+        // Normal projected into the slice plane: its angle n from V toward +T.
+        let np = n - axis * dot(n, axis);
+        let np_len = length(np);
+        if (np_len < 1e-4) { continue; }
+        let ang_n = atan2(dot(np, t), dot(np, v));
+        // Screen step length for the world radius at this depth.
+        let r_uv = length(project_uv(p + t * radius) - uv);
+        var best = array<f32, 2>(-1.0, -1.0);
+        for (var side = 0u; side < 2u; side++) {
+            let sgn = select(-1.0, 1.0, side == 1u);
+            for (var k = 0u; k < STEPS; k++) {
+                let f = (f32(k) + jit) / f32(STEPS);
+                let suv = uv + d2 * sgn * r_uv * max(f * f, 1.5 / max(r_uv * frame.resolution.y, 1.0));
+                if (any(suv < vec2(0.0)) || any(suv > vec2(1.0))) { break; }
+                let sw = world_at(suv);
+                if (sw.w <= 0.0) { continue; }
+                let h = sw.xyz - p;
+                let hl = length(h);
+                if (hl < 1e-4) { continue; }
+                let c = dot(h / hl, v);
+                // Distance falloff: occluders beyond the radius fade back to the unoccluded horizon (-1).
+                let fall = clamp((radius - hl) / (radius * 0.4), 0.0, 1.0);
+                best[side] = max(best[side], mix(-1.0, c, fall));
             }
         }
-        occ += blocked;
-        bent += dir * (1.0 - blocked);
+        // Horizon angles from V: side 0 is -T (negative), side 1 is +T (positive); clamp to the hemisphere.
+        var h0 = -acos(clamp(best[0], -1.0, 1.0));
+        var h1 = acos(clamp(best[1], -1.0, 1.0));
+        h0 = ang_n + max(h0 - ang_n, -0.5 * PI);
+        h1 = ang_n + min(h1 - ang_n, 0.5 * PI);
+        vis += np_len * (arc(h0, ang_n) + arc(h1, ang_n));
+        let hb = 0.5 * (h0 + h1);
+        bent += (v * cos(hb) + t * sin(hb)) * np_len;
     }
-    let ao = 1.0 - occ / f32(SAMPLES);
-    let bn = select(n, normalize(bent), length(bent) > 1e-3);
-    textureStore(out_ao, px, vec4(pow(ao, 2.0), bn));
+    let ao = clamp(vis / f32(SLICES), 0.0, 1.0);
+    let bn = select(n, normalize(bent), dot(bent, bent) > 1e-8);
+    textureStore(out_ao, px, vec4(ao, bn));
 }

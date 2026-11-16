@@ -258,6 +258,7 @@
    }
   ],
   "shadow_softness": 45.0,
-  "bloom": 0.12
+  "bloom": 0.12,
+  "ao_strength": 2.0
  }
 }

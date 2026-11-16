@@ -146,3 +146,4 @@ Check: SSAO on vs off under SSGI (docs/shots/g1/ssgi_ssao_on_off.png). Without S
 sun behind the camera the wall/ground corner is lit on both sides, so SSGI (correctly) barely darkens it. The ref keeps a
 stylised contact darkening and TG multiplies GTAO with its GI (CLEANROOM §5-6) → keep AO as a multiplier; upgrade SSAO
 → GTAO (critic: contact AO weak) rather than remove it.
+| 33 | **GTAO** replaces hemisphere SSAO (3 slices × 8 steps/side, analytic visibility, bent normal); `ao_strength` is now an exponent (G1 scene 2 = stylised) | wider, smoother contact grounding at wall bases and under the rail (docs/shots/g1/ssao_vs_gtao.png) |
