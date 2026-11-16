@@ -24,30 +24,37 @@ cargo deny check                                           # licenses/advisories
 ./target/release/gouache_cli contact --out sheet.png a.png b.png …
 ./target/release/gouache_cli golden --candidate a.png --golden b.png
 ./target/release/gouache_cli hash --scene scenes/g0_blocks.json   # cross-OS determinism
+./target/release/gouache_cli shot --bookmark bookmarks/g1_ref01.json --tod 0.7 --out x.png  # time-of-day keyframes
+./target/release/gouache_cli bench --bookmark bookmarks/g1_ref01.json      # per-pass GPU ms (docs/BENCH.md)
+./target/release/gouache_cli stability --bookmark bookmarks/g1_ref01.json --out dir  # flicker / motion (§12)
+cargo build --release -p gouache_editor && ./target/release/gouache_editor [bookmark.json]  # window
+GOUACHE_EDITOR_EXIT_AFTER=120 ./target/release/gouache_editor              # editor smoke test
 ```
-Shaders hot-reload from `assets/shaders/` (`GOUACHE_SHADERS` overrides the path).
+Shaders hot-reload from `assets/shaders/` (`GOUACHE_SHADERS` overrides the path). `GOUACHE_GI=probes|screen`
+picks the primary GI (default screen, ADR-010).
 
 ## Architecture map
 ```
 crates/gouache_math      f64 WorldPos, TileCoord quadtree, PCG32/hash, Catmull-Rom, MeshData   [no GPU]
 crates/gouache_procgen   gradient noise/fBm, Heightfield + terrain colouring                    [no GPU]
-crates/gouache_world     SceneDoc, Look, Bookmark (JSON intent documents)                        [no GPU]
+crates/gouache_world     SceneDoc, Look (+ resolved()), Bookmark, tod (keyframes, solar sun)        [no GPU]
 crates/gouache_buildings beveled primitives, scene_build (intent -> meshes)                        [no GPU]
 crates/gouache_paint     procedural materials/palettes (stub)
 crates/gouache_render    wgpu renderer: context, shader lib (#import + hot reload), volume (CPU SDF
-                         voxeliser), renderer (frame graph), frame (uniforms/camera)
-crates/gouache_editor    Bevy app (stub until G1/G2)
-crates/gouache_cli       shot / contact / match (metrics.rs, matcher.rs) / golden / hash
-assets/shaders/          WGSL: common, atmosphere, sky_sh, shadow, gbuffer, gi_common, gi_update,
-                         ssao, lighting, accumulate (TAA), tonemap (AgX)
+                         voxeliser), renderer (frame graph), frame (uniforms/camera), profiler (timestamps)
+crates/gouache_editor    winit window + bevy_ecs schedule (orbit camera), blit present (ADR-001 fallback)
+crates/gouache_cli       shot / contact / match (metrics.rs, matcher.rs) / golden / hash / bench / stability
+assets/shaders/          WGSL: common, atmosphere (sky gradient), sky_sh, shadow, gbuffer, half_geo,
+                         gi_common, sdf_common, gi_update (probes), ssao (GTAO), ssgi_trace/temporal/filter,
+                         lighting, accumulate (TAA), exposure_reduce, bloom_down/up, tonemap (AgX), blit
 scenes/  bookmarks/      committed JSON scene docs and camera bookmarks
 docs/reference/          reference images (git-ignored, local only) + <name>.match.json (committed)
 docs/shots/              match iterations (iter_* ignored), side-by-sides referenced from LOOKDEV
 docs/STUDY/              Phase 0 research
 ```
-Frame graph: sky SH → sun shadow map (PCSS) → G-buffer → GI probe update (compute, SDF ray march) →
-SSAO/bent normal → deferred lighting (compute) → temporal accumulation → AgX tonemap. Reversed-Z, Y up,
-north = −Z. `Frame` uniform in `common.wgsl` must mirror `FrameUniforms` in `frame.rs` exactly.
+Frame graph: sky SH → sun shadow map (PCSS) → G-buffer → GI probes (SDF ray march; feed SSGI misses) →
+half-res geometry + GTAO → SSGI (half-res screen march → SDF fallback, temporal, à-trous) → deferred lighting
+→ TAA → shadow-aware exposure → bloom → AgX tonemap. Reversed-Z (view depth = near/depth), Y up, north = −Z. `Frame` uniform in `common.wgsl` must mirror `FrameUniforms` in `frame.rs` exactly.
 
 ## Hard rules
 - Never claim something "looks good" without a saved side-by-side vs a reference; open and look at it.
