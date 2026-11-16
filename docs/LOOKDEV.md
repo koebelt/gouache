@@ -123,3 +123,11 @@ A/B: docs/shots/g1/gi_probes_vs_screen.png (top: indirect only; bottom: lit). Re
 mid-distance terrain (real concave bounce, slightly strong); frame low in contrast with near-white sunlit faces → bloom +
 highlight roll-off next.
 | 29 | **bloom pyramid** (6 levels, 13-tap down / tent up, energy-conserving lerp before exposure; CLEANROOM §8); Look default 0.05, G1 scene 0.12 | soft glow, gentler roll-off on sunlit faces; metrics ~unchanged (docs/shots/g1/bloom_strengths.png) |
+
+### Critic (blind, iter 29; labels swapped): identified the WIP, 99%. Scores: backdrop 2/5, shadow 1/5, grass 3/5.
+Gives away: (1) block tops/lit faces near white, frame high-key with one dark value; (2) almost no readable cast
+shadows on the ground; (3) little lit/shade separation on faces, shade not violet; (4) ground glows evenly, orange
+bounce on the left block reads self-lit; (5) flat peach backdrop; (6) narrow value range.
+Analysis: (2)(3) follow from the user-chosen sun (az 115, behind camera): both visible faces lit, shadows fall behind
+blocks; ref's shadow pools come mostly from trees/alleys (G4 content). Engine-side next: lower-key exposure/grade
+(1)(6), check SSGI bounce energy on vertical faces (4), painted backdrop ring with value structure (5, G1/G6).

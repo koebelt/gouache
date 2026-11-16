@@ -43,15 +43,15 @@ _Last updated: 2026-11-16 (session 2: clean-room-driven G1 iterations 10-23; G1 
 ### Session 2 continued (user: "proceed to the next steps")
 - Sun az 115 / el 22 and softer PCSS (user review); DDGI probe relocation; terrain AO from 2-4 m curvature.
 - ADR-010 implemented: half-res SSGI is the default GI (GOUACHE_GI=probes for A/B). Evidence docs/shots/g1/*iter28*.
+- Bloom pyramid (Look.bloom, default 0.05; G1 scene 0.12). Evidence docs/shots/g1/bloom_strengths.png.
 
 ### Next
-0. (done: ADR-010 first version) Then: half-res screen-space GI with SDF fallback + temporal/spatial reuse + edge-aware denoiser; keep probes
-   for off-screen radiance. Then bloom + shadow-fraction exposure, TOD keyframe sequence (ADR-013 Next), GTAO,
-   contact hardening (tighter shadow fit). 0.4 observation is still PARTIAL (seasons, materials, tool sequences).
-1. Critic items: sky void → warm gradient/painted backdrop ring; bloom + highlight roll-off; contact-hardening (SDSM/
-   tighter shadow fit + smaller min penumbra near contact); GTAO.
-2. Re-run critic each iteration until regions >= 4 and thresholds pass (max 25 iterations).
+1. Act on the iter-29 critic (see LOOKDEV). Then: TOD keyframe sequence (ADR-013 Next) + shadow-fraction exposure;
+   GTAO replacing SSAO (SSGI already occludes; check double darkening); ReSTIR reuse / variance-guided filter for SSGI.
+2. Moving-camera temporal stability test for SSGI + TAA (§12 shimmer metric) before the editor uses it.
 3. G0 leftovers: GPU timestamps + frame-time overlay; editor window spike (ADR-001); CI once a remote exists.
+4. 0.4 observation still PARTIAL (seasons, material close-ups, tool frame sequences).
+   Done since last list: sky void (ADR-013), bloom, softer contact-hardening shadows, ADR-010 SSGI.
 
 ### Known issues
 - SSAO weak at contacts; shadows not violet enough; sky grey (see LOOKDEV).
