@@ -4,6 +4,11 @@
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var t_hdr: texture_2d<f32>;
 @group(0) @binding(2) var out_ldr: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(3) var t_bloom: texture_2d<f32>;
+@group(0) @binding(4) var s_lin: sampler;
+
+// Must match BLOOM_LEVELS in renderer.rs: t_bloom holds the sum of that many pyramid levels.
+const BLOOM_LEVELS: f32 = 6.0;
 
 fn agx_contrast(x: vec3<f32>) -> vec3<f32> {
     let x2 = x * x;
@@ -49,7 +54,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let res = vec2<u32>(frame.resolution.xy);
     if (any(gid.xy >= res)) { return; }
     let px = vec2<i32>(gid.xy);
-    var c = textureLoad(t_hdr, px, 0).rgb * frame.params.x;
+    let uv0 = (vec2<f32>(gid.xy) + 0.5) * frame.resolution.zw;
+    var c = textureLoad(t_hdr, px, 0).rgb;
+    // Energy-conserving bloom (soft highlight roll-off and glow): lerp toward the blur pyramid.
+    let bloom = textureSampleLevel(t_bloom, s_lin, uv0, 0.0).rgb / BLOOM_LEVELS;
+    c = mix(c, bloom, frame.params2.x) * frame.params.x;
     var o = agx_eotf(agx(c));
     o = grade(o);
     let uv = (vec2<f32>(gid.xy) + 0.5) * frame.resolution.zw;

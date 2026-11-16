@@ -122,3 +122,4 @@ camera our shadows fall behind blocks; the ref's courtyard shadow comes from an 
 A/B: docs/shots/g1/gi_probes_vs_screen.png (top: indirect only; bottom: lit). Remaining: faint warm crease lines on
 mid-distance terrain (real concave bounce, slightly strong); frame low in contrast with near-white sunlit faces → bloom +
 highlight roll-off next.
+| 29 | **bloom pyramid** (6 levels, 13-tap down / tent up, energy-conserving lerp before exposure; CLEANROOM §8); Look default 0.05, G1 scene 0.12 | soft glow, gentler roll-off on sunlit faces; metrics ~unchanged (docs/shots/g1/bloom_strengths.png) |

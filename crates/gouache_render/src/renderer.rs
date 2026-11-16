@@ -14,6 +14,8 @@ use crate::{GpuContext, RenderError, ShaderLibrary};
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const SHADOW_RES: u32 = 4096;
+/// Bloom pyramid levels (1/2 .. 1/64 resolution). Must match BLOOM_LEVELS in tonemap.wgsl.
+const BLOOM_LEVELS: u32 = 6;
 
 /// Renderer settings.
 #[derive(Clone, Debug)]
@@ -82,6 +84,10 @@ struct Targets {
     gi_hist: [wgpu::TextureView; 2],
     gi_hdepth: [wgpu::TextureView; 2],
     gi_filt: [wgpu::TextureView; 2],
+    /// Bloom pyramid: down[i] is 1/2^(i+1) size; up[i] = down[i] + upsampled up[i+1] (up[5] is down[5]).
+    bloom_down: Vec<wgpu::TextureView>,
+    bloom_up: Vec<wgpu::TextureView>,
+    bloom_sizes: Vec<(u32, u32)>,
     ldr: wgpu::Texture,
     ldr_view: wgpu::TextureView,
 }
@@ -114,6 +120,8 @@ struct Pipelines {
     ssgi_trace: wgpu::ComputePipeline,
     ssgi_temporal: wgpu::ComputePipeline,
     ssgi_filter: wgpu::ComputePipeline,
+    bloom_down: wgpu::ComputePipeline,
+    bloom_up: wgpu::ComputePipeline,
 }
 
 /// Owns all GPU resources for rendering one view.
@@ -246,7 +254,16 @@ impl Renderer {
         let (hw, hh) = (w.div_ceil(2), h.div_ceil(2));
         let half = |label: &str, f: wgpu::TextureFormat| view(&tex2d(d, label, hw, hh, f, st));
         let r32 = wgpu::TextureFormat::R32Float;
+        let bloom_sizes: Vec<(u32, u32)> =
+            (1..=BLOOM_LEVELS).map(|i| ((w >> i).max(1), (h >> i).max(1))).collect();
+        let bloom_tex = |label: &str, (bw, bh): (u32, u32)| view(&tex2d(d, label, bw, bh, HDR, st));
         Targets {
+            bloom_down: bloom_sizes.iter().map(|&s| bloom_tex("bloom_down", s)).collect(),
+            bloom_up: bloom_sizes[..BLOOM_LEVELS as usize - 1]
+                .iter()
+                .map(|&s| bloom_tex("bloom_up", s))
+                .collect(),
+            bloom_sizes,
             radiance: view(&tex2d(d, "radiance", w, h, HDR, st)),
             gi_raw: half("gi_raw", HDR),
             gi_hist: [half("gi_hist0", HDR), half("gi_hist1", HDR)],
@@ -350,6 +367,8 @@ impl Renderer {
             ssgi_trace: compute(lib, "ssgi_trace.wgsl")?,
             ssgi_temporal: compute(lib, "ssgi_temporal.wgsl")?,
             ssgi_filter: compute(lib, "ssgi_filter.wgsl")?,
+            bloom_down: compute(lib, "bloom_down.wgsl")?,
+            bloom_up: compute(lib, "bloom_up.wgsl")?,
         })
     }
 
@@ -535,7 +554,7 @@ impl Renderer {
             resolution: [w as f32, h as f32, 1.0 / w as f32, 1.0 / h as f32],
             jitter: [j[0], j[1], self.frame_index as f32, hyst],
             params: [look.exposure, look.gi_strength, look.ao_strength, look.sky_intensity],
-            params2: [0.0, look.contrast, look.saturation, time_s],
+            params2: [look.bloom, look.contrast, look.saturation, time_s],
             gi_origin: v4(scene.probe_origin, self.settings.probe_spacing),
             gi_dims: [scene.probe_dims[0], scene.probe_dims[1], scene.probe_dims[2], self.gi_cursor],
             vol_origin: v4(scene.vol_origin, scene.vol_voxel),
@@ -813,6 +832,40 @@ impl Renderer {
             p.set_bind_group(0, &bg, &[]);
             p.dispatch_workgroups(groups.0, groups.1, 1);
         }
+        // Bloom pyramid from the accumulated HDR image.
+        {
+            let tv = wgpu::BindingResource::TextureView;
+            let lin = wgpu::BindingResource::Sampler(&self.s_linear);
+            let n = BLOOM_LEVELS as usize;
+            let mut p = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("bloom"),
+                timestamp_writes: None,
+            });
+            p.set_pipeline(&self.pipes.bloom_down);
+            for i in 0..n {
+                let src = if i == 0 { &t.hist[dst] } else { &t.bloom_down[i - 1] };
+                let bg = self.bind(
+                    d,
+                    &self.pipes.bloom_down.get_bind_group_layout(0),
+                    &[tv(src), lin.clone(), tv(&t.bloom_down[i])],
+                );
+                let (bw, bh) = t.bloom_sizes[i];
+                p.set_bind_group(0, &bg, &[]);
+                p.dispatch_workgroups(bw.div_ceil(8), bh.div_ceil(8), 1);
+            }
+            p.set_pipeline(&self.pipes.bloom_up);
+            for i in (0..n - 1).rev() {
+                let up = if i == n - 2 { &t.bloom_down[n - 1] } else { &t.bloom_up[i + 1] };
+                let bg = self.bind(
+                    d,
+                    &self.pipes.bloom_up.get_bind_group_layout(0),
+                    &[tv(&t.bloom_down[i]), tv(up), lin.clone(), tv(&t.bloom_up[i])],
+                );
+                let (bw, bh) = t.bloom_sizes[i];
+                p.set_bind_group(0, &bg, &[]);
+                p.dispatch_workgroups(bw.div_ceil(8), bh.div_ceil(8), 1);
+            }
+        }
         // Tonemap.
         {
             let bg = self.bind(
@@ -822,6 +875,8 @@ impl Renderer {
                     ub,
                     wgpu::BindingResource::TextureView(&t.hist[dst]),
                     wgpu::BindingResource::TextureView(&t.ldr_view),
+                    wgpu::BindingResource::TextureView(&t.bloom_up[0]),
+                    wgpu::BindingResource::Sampler(&self.s_linear),
                 ],
             );
             let mut p = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {

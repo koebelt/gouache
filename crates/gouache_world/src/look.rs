@@ -46,6 +46,8 @@ pub struct Look {
     pub contrast: f32,
     /// Post saturation.
     pub saturation: f32,
+    /// Bloom: fraction of the image replaced by its blur pyramid (energy conserving; 0 = off).
+    pub bloom: f32,
 }
 
 impl Default for Look {
@@ -70,6 +72,7 @@ impl Default for Look {
             ao_strength: 1.0,
             contrast: 1.0,
             saturation: 1.0,
+            bloom: 0.05,
         }
     }
 }

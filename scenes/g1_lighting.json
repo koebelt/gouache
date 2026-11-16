@@ -257,6 +257,7 @@
     "intensity": 0.0
    }
   ],
-  "shadow_softness": 45.0
+  "shadow_softness": 45.0,
+  "bloom": 0.12
  }
 }
