@@ -15,9 +15,22 @@ pub struct BuiltScene {
     pub meshes: Vec<MeshData>,
 }
 
+/// The scene's terrain: procedural base + replayed sculpting strokes.
+pub fn terrain(doc: &SceneDoc) -> Heightfield {
+    let mut hf = Heightfield::generate(&doc.terrain);
+    for s in &doc.terrain_edits {
+        hf.apply_stroke(s);
+    }
+    hf
+}
+
 /// Build every mesh of a scene deterministically.
 pub fn build(doc: &SceneDoc) -> BuiltScene {
-    let hf = Heightfield::generate(&doc.terrain);
+    build_with(doc, terrain(doc))
+}
+
+/// Build every mesh of a scene over an already-evaluated terrain (the editor keeps one live while sculpting).
+pub fn build_with(doc: &SceneDoc, hf: Heightfield) -> BuiltScene {
     let mut meshes = vec![hf.mesh(&doc.terrain)];
     for p in &doc.primitives {
         match p {

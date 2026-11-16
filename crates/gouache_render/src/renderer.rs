@@ -596,7 +596,12 @@ impl Renderer {
             fill_color: look
                 .fill_lights
                 .map(|f| v4(srgb_to_linear(f.color) * f.intensity * look.sun_intensity, 0.0)),
-            post: [look.sunlit_exposure_stops, 0.0, 0.0, 0.0],
+            post: [
+                look.sunlit_exposure_stops,
+                Vec3::from(cam.eye).distance(Vec3::from(cam.target)),
+                0.0,
+                0.0,
+            ],
         };
         ctx.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&u));
         self.prev_vp = vp;

@@ -1,0 +1,327 @@
+//! Terrain brushes (G2). A stroke is stored as intent: the brush, its parameters and the list of dab
+//! positions (the path resampled at a fixed spacing, plus repeated dabs while the cursor dwells). Replaying the
+//! strokes in order over the procedural base reproduces the terrain bit-for-bit (deterministic: no RNG state,
+//! no HashMap, only `libm`-free elementary float ops and `noise::fbm2`).
+
+use serde::{Deserialize, Serialize};
+
+use crate::Heightfield;
+use crate::noise::fbm2;
+
+/// What a brush does to the heights under it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BrushKind {
+    /// Push the ground up.
+    Raise,
+    /// Push the ground down.
+    Lower,
+    /// Relax towards the local average (removes bumps, keeps the overall shape).
+    Smooth,
+    /// Pull towards a fixed height (picked where the stroke starts).
+    Flatten {
+        /// Target height (m).
+        height: f32,
+    },
+    /// Add fine fBm relief (rocky ground).
+    Roughen {
+        /// Noise seed.
+        seed: u32,
+    },
+}
+
+/// One brush stroke (intent).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BrushStroke {
+    /// Brush.
+    pub brush: BrushKind,
+    /// Radius (m).
+    pub radius: f32,
+    /// Strength per dab at the centre: metres for raise/lower/roughen, blend fraction (0..1) for smooth/flatten.
+    pub strength: f32,
+    /// Dab centres (world x, z), in application order.
+    pub dabs: Vec<[f32; 2]>,
+    /// Flat inner core as a fraction of the radius (0 = fully soft; 0.6 = plateau top with soft rim).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub hardness: f32,
+}
+
+fn is_zero(v: &f32) -> bool {
+    *v == 0.0
+}
+
+/// Dab spacing as a fraction of the radius: dense enough that a stroke is a smooth ridge, not beads.
+pub const DAB_SPACING: f32 = 0.15;
+
+/// Soft falloff: 1 at the centre, 0 at the rim, zero slope at both ends (smootherstep).
+pub fn falloff(d: f32, radius: f32) -> f32 {
+    falloff_hard(d, radius, 0.0)
+}
+
+/// Falloff with a flat core: 1 within `hardness * radius`, then smootherstep to 0 at the rim.
+pub fn falloff_hard(d: f32, radius: f32, hardness: f32) -> f32 {
+    let inner = radius * hardness.clamp(0.0, 0.95);
+    let t = (1.0 - (d - inner) / (radius - inner).max(1e-4)).clamp(0.0, 1.0);
+    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+}
+
+/// Resample a polyline at a fixed arc-length `spacing`, carrying `carry` (distance already travelled since the
+/// last emitted dab) across calls so an interactive stroke built from many short mouse moves produces exactly the
+/// same dabs as one long path. Returns the new dabs and the updated carry.
+pub fn resample_path(points: &[[f32; 2]], spacing: f32, carry: f32) -> (Vec<[f32; 2]>, f32) {
+    let spacing = spacing.max(1e-3);
+    let mut out = Vec::new();
+    let mut travelled = carry;
+    for w in points.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let seg = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
+        if seg <= 0.0 {
+            continue;
+        }
+        let mut s = spacing - travelled;
+        while s <= seg {
+            let t = s / seg;
+            out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+            s += spacing;
+        }
+        travelled = seg - (s - spacing);
+    }
+    (out, travelled)
+}
+
+/// Inclusive grid rectangle (x0, z0, x1, z1) touched by an edit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DirtyRect {
+    /// Min x sample.
+    pub x0: usize,
+    /// Min z sample.
+    pub z0: usize,
+    /// Max x sample.
+    pub x1: usize,
+    /// Max z sample.
+    pub z1: usize,
+}
+
+impl DirtyRect {
+    /// Union of two rectangles.
+    pub fn union(self, o: DirtyRect) -> DirtyRect {
+        DirtyRect {
+            x0: self.x0.min(o.x0),
+            z0: self.z0.min(o.z0),
+            x1: self.x1.max(o.x1),
+            z1: self.z1.max(o.z1),
+        }
+    }
+}
+
+/// Per-stroke state. Flatten blends from the heights at stroke start with a weight that accumulates per dab but
+/// is capped by the falloff profile, so holding the brush still converges at the centre while the shoulders stay
+/// soft (repeated dabs never turn the rim into a cliff).
+#[derive(Clone, Debug)]
+pub struct StrokeState {
+    base: Vec<f32>,
+    weight: Vec<f32>,
+}
+
+impl Heightfield {
+    /// Start a stroke (snapshot for capped brushes).
+    pub fn begin_stroke(&self) -> StrokeState {
+        StrokeState { base: self.h.clone(), weight: vec![0.0; self.h.len()] }
+    }
+
+    /// Grid rectangle covering a disc, clamped to the field; `None` if it misses the field.
+    fn disc_rect(&self, c: [f32; 2], r: f32) -> Option<DirtyRect> {
+        let to_g = |w: f32, o: f32| (w - o) / self.cell;
+        let (gx0, gx1) = (to_g(c[0] - r, self.origin[0]).floor(), to_g(c[0] + r, self.origin[0]).ceil());
+        let (gz0, gz1) = (to_g(c[1] - r, self.origin[1]).floor(), to_g(c[1] + r, self.origin[1]).ceil());
+        let max = (self.n - 1) as f32;
+        if gx1 < 0.0 || gz1 < 0.0 || gx0 > max || gz0 > max {
+            return None;
+        }
+        Some(DirtyRect {
+            x0: gx0.max(0.0) as usize,
+            z0: gz0.max(0.0) as usize,
+            x1: gx1.min(max) as usize,
+            z1: gz1.min(max) as usize,
+        })
+    }
+
+    /// Apply one dab of `stroke`'s brush at `c` (stroke state from [`Heightfield::begin_stroke`]).
+    /// Returns the touched rectangle.
+    pub fn apply_dab(
+        &mut self,
+        state: &mut StrokeState,
+        stroke: &BrushStroke,
+        c: [f32; 2],
+    ) -> Option<DirtyRect> {
+        let r = stroke.radius.max(self.cell);
+        let rect = self.disc_rect(c, r)?;
+        let n = self.n;
+        // Smooth reads the pre-dab heights: a 5x5 box blur scaled to the radius (at least one cell).
+        let blur_step = ((r * 0.2) / self.cell).round().max(1.0) as isize;
+        let before = if matches!(stroke.brush, BrushKind::Smooth) { Some(self.h.clone()) } else { None };
+        for z in rect.z0..=rect.z1 {
+            for x in rect.x0..=rect.x1 {
+                let wx = self.origin[0] + x as f32 * self.cell;
+                let wz = self.origin[1] + z as f32 * self.cell;
+                let d = ((wx - c[0]).powi(2) + (wz - c[1]).powi(2)).sqrt();
+                let f = falloff_hard(d, r, stroke.hardness);
+                if f <= 0.0 {
+                    continue;
+                }
+                let i = z * n + x;
+                let h = self.h[i];
+                self.h[i] = match stroke.brush {
+                    BrushKind::Raise => h + stroke.strength * f,
+                    BrushKind::Lower => h - stroke.strength * f,
+                    BrushKind::Flatten { height } => {
+                        let w = &mut state.weight[i];
+                        *w = (*w + (1.0 - *w) * (stroke.strength * f).clamp(0.0, 1.0)).min(f);
+                        state.base[i] + (height - state.base[i]) * *w
+                    }
+                    BrushKind::Roughen { seed } => {
+                        let k = 1.0 / (r * 0.35).max(self.cell * 2.0);
+                        h + stroke.strength * f * fbm2(wx * k, wz * k, seed, 3, 2.0, 0.5)
+                    }
+                    BrushKind::Smooth => {
+                        let src = before.as_deref().unwrap_or(&self.h);
+                        let at = |dx: isize, dz: isize| {
+                            let cx = (x as isize + dx).clamp(0, n as isize - 1) as usize;
+                            let cz = (z as isize + dz).clamp(0, n as isize - 1) as usize;
+                            src[cz * n + cx]
+                        };
+                        let mut sum = 0.0;
+                        for dz in -2..=2 {
+                            for dx in -2..=2 {
+                                sum += at(dx * blur_step, dz * blur_step);
+                            }
+                        }
+                        h + (sum / 25.0 - h) * (stroke.strength * f).clamp(0.0, 1.0)
+                    }
+                };
+            }
+        }
+        Some(rect)
+    }
+
+    /// Apply every dab of a stroke. Returns the union of touched rectangles.
+    pub fn apply_stroke(&mut self, stroke: &BrushStroke) -> Option<DirtyRect> {
+        let mut state = self.begin_stroke();
+        let mut dirty: Option<DirtyRect> = None;
+        for &c in &stroke.dabs {
+            if let Some(r) = self.apply_dab(&mut state, stroke, c) {
+                dirty = Some(dirty.map_or(r, |d| d.union(r)));
+            }
+        }
+        dirty
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::TerrainSpec;
+
+    fn flat() -> Heightfield {
+        Heightfield { n: 81, cell: 0.5, origin: [-20.0, -20.0], h: vec![0.0; 81 * 81] }
+    }
+
+    fn stroke(brush: BrushKind, dabs: Vec<[f32; 2]>) -> BrushStroke {
+        BrushStroke { brush, radius: 4.0, strength: 0.2, dabs, hardness: 0.0 }
+    }
+
+    #[test]
+    fn resample_is_independent_of_event_chunking() {
+        let path = [[0.0, 0.0], [3.0, 0.0], [3.0, 4.0], [10.0, 4.0]];
+        let (whole, _) = resample_path(&path, 0.6, 0.0);
+        // Same path fed as many short segments with carry, like mouse events.
+        let mut chunked = Vec::new();
+        let mut carry = 0.0;
+        for w in path.windows(2) {
+            let (d, c) = resample_path(w, 0.6, carry);
+            chunked.extend(d);
+            carry = c;
+        }
+        assert_eq!(whole.len(), chunked.len());
+        for (a, b) in whole.iter().zip(&chunked) {
+            assert!((a[0] - b[0]).abs() < 1e-4 && (a[1] - b[1]).abs() < 1e-4);
+        }
+        // Spacing is uniform along the path (total length 14).
+        assert_eq!(whole.len(), (14.0f32 / 0.6) as usize);
+    }
+
+    #[test]
+    fn raise_is_soft_and_bounded() {
+        let mut hf = flat();
+        hf.apply_stroke(&stroke(BrushKind::Raise, vec![[0.0, 0.0]])).unwrap();
+        assert!((hf.sample(0.0, 0.0) - 0.2).abs() < 1e-5);
+        assert!(hf.sample(4.5, 0.0).abs() < 1e-6, "outside the radius untouched");
+        let mid = hf.sample(2.0, 0.0);
+        assert!(mid > 0.0 && mid < 0.2, "soft falloff {mid}");
+    }
+
+    #[test]
+    fn lower_undoes_raise_and_smooth_reduces_relief() {
+        let mut hf = flat();
+        hf.apply_stroke(&stroke(BrushKind::Raise, vec![[0.0, 0.0]; 5])).unwrap();
+        let peak = hf.sample(0.0, 0.0);
+        hf.apply_stroke(&stroke(BrushKind::Smooth, vec![[0.0, 0.0]; 3])).unwrap();
+        assert!(hf.sample(0.0, 0.0) < peak, "smooth lowers a peak");
+        let mut hf2 = flat();
+        hf2.apply_stroke(&stroke(BrushKind::Raise, vec![[1.0, 1.0]; 3])).unwrap();
+        hf2.apply_stroke(&stroke(BrushKind::Lower, vec![[1.0, 1.0]; 3])).unwrap();
+        assert!(hf2.h.iter().all(|v| v.abs() < 1e-5));
+    }
+
+    #[test]
+    fn flatten_converges_to_target() {
+        let spec = TerrainSpec { size_m: 40.0, cell_m: 0.5, flat_radius_m: 0.0, ..Default::default() };
+        let mut hf = Heightfield::generate(&spec);
+        let s = BrushStroke {
+            brush: BrushKind::Flatten { height: 1.5 },
+            radius: 5.0,
+            strength: 0.5,
+            dabs: vec![[0.0, 0.0]; 40],
+            hardness: 0.0,
+        };
+        hf.apply_stroke(&s).unwrap();
+        assert!((hf.sample(0.0, 0.0) - 1.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn flatten_never_makes_a_rim_cliff() {
+        let mut hf = flat();
+        let s = BrushStroke {
+            brush: BrushKind::Flatten { height: 3.0 },
+            radius: 8.0,
+            strength: 0.5,
+            dabs: vec![[0.0, 0.0]; 200],
+            hardness: 0.0,
+        };
+        hf.apply_stroke(&s).unwrap();
+        // Weight is capped by the falloff: height at 0.75 R stays at falloff(0.75 R) * 3, not 3.
+        let expect = falloff(6.0, 8.0) * 3.0;
+        assert!((hf.sample(6.0, 0.0) - expect).abs() < 0.05, "{} vs {expect}", hf.sample(6.0, 0.0));
+        assert!((hf.sample(0.0, 0.0) - 3.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn replay_is_bit_identical_and_misses_are_harmless() {
+        let spec = TerrainSpec { size_m: 40.0, ..Default::default() };
+        let strokes = [
+            stroke(BrushKind::Roughen { seed: 7 }, vec![[2.0, 3.0], [3.0, 3.0]]),
+            stroke(BrushKind::Raise, vec![[-5.0, 0.0], [-4.0, 0.5]]),
+            stroke(BrushKind::Raise, vec![[500.0, 500.0]]), // off the field
+        ];
+        let run = || {
+            let mut hf = Heightfield::generate(&spec);
+            for s in &strokes {
+                hf.apply_stroke(s);
+            }
+            hf.h
+        };
+        let (a, b) = (run(), run());
+        assert!(a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()));
+        assert!(a.iter().all(|v| v.is_finite()));
+    }
+}

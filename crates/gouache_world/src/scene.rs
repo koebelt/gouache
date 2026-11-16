@@ -1,6 +1,6 @@
 //! Scene documents (JSON) and camera bookmarks.
 
-use gouache_procgen::TerrainSpec;
+use gouache_procgen::{BrushStroke, TerrainSpec};
 use serde::{Deserialize, Serialize};
 
 use crate::Look;
@@ -111,6 +111,9 @@ pub struct SceneDoc {
     /// Terrain base parameters.
     #[serde(default)]
     pub terrain: TerrainSpec,
+    /// Sculpting strokes replayed in order over the procedural base (G2; intent, not heights).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub terrain_edits: Vec<BrushStroke>,
     /// Placed primitives.
     #[serde(default)]
     pub primitives: Vec<Primitive>,

@@ -4,6 +4,7 @@ mod bench;
 mod imageops;
 mod matcher;
 mod metrics;
+mod sculpt;
 mod stability;
 
 use std::path::{Path, PathBuf};
@@ -119,6 +120,25 @@ enum Cmd {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Replay a terrain-brush script into a scene, write the scene and render it (G2).
+    Sculpt {
+        /// Camera bookmark JSON (names the input scene).
+        #[arg(long)]
+        bookmark: PathBuf,
+        /// Script JSON: {"strokes":[{"brush":{"kind":"raise"},"radius":8,"strength":0.05,"path":[[x,z],..]}]}.
+        #[arg(long)]
+        script: PathBuf,
+        /// Output scene JSON (input scene + appended terrain_edits).
+        #[arg(long)]
+        out_scene: PathBuf,
+        /// Output PNG.
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long, default_value_t = 1920)]
+        width: u32,
+        #[arg(long, default_value_t = 1080)]
+        height: u32,
+    },
     /// Temporal stability (§12): slow orbit with the interactive temporal path; reports flicker.
     Stability {
         /// Camera bookmark JSON.
@@ -195,6 +215,9 @@ fn main() -> Result<()> {
         }
         Cmd::Bench { bookmark, frames, width, height, out } => {
             bench::run(&bookmark, frames, width, height, out.as_deref())?;
+        }
+        Cmd::Sculpt { bookmark, script, out_scene, out, width, height } => {
+            sculpt::run(&bookmark, &script, &out_scene, &out, width, height)?;
         }
         Cmd::Stability { bookmark, out, frames, deg_per_frame, width, height } => {
             stability::run(&bookmark, &out, frames, deg_per_frame, width, height)?;

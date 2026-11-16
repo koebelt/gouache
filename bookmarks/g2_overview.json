@@ -1,0 +1,17 @@
+{
+ "name": "g2_overview",
+ "scene": "scenes/g2_base.json",
+ "camera": {
+  "eye": [
+   62.0,
+   52.0,
+   62.0
+  ],
+  "target": [
+   0.0,
+   1.0,
+   0.0
+  ],
+  "fov_y_deg": 38.0
+ }
+}

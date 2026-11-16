@@ -19,12 +19,13 @@
 
 // Joint-bilateral upsample of a half-res target (SSGI, GTAO): the 4 nearest half-res texels, bilinear x
 // relative view-depth x normal weights, using the shared half-res geometry (xyz normal, w view depth).
-fn upsample_half(t: texture_2d<f32>, px: vec2<i32>, view_z: f32, n: vec3<f32>) -> vec4<f32> {
+fn upsample_half(t: texture_2d<f32>, px: vec2<i32>, view_z: f32, n: vec3<f32>, grazing: f32) -> vec4<f32> {
     let half = vec2<i32>(textureDimensions(t));
     let g = vec2<f32>(px) * 0.5;
     let base = vec2<i32>(floor(g));
     let f = g - vec2<f32>(base);
-    let tol = 0.02 * view_z + 0.02;
+    // Screen-space depth changes faster on surfaces seen edge-on: widen the tolerance by 1 / (n.v).
+    let tol = (0.02 * view_z + 0.02) * grazing;
     var sum = vec4(0.0);
     var wsum = 0.0;
     for (var i = 0; i < 4; i++) {
@@ -130,6 +131,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let nt = textureLoad(t_normal, px, 0);
     let n = normalize(nt.xyz);
     let view_z = frame.camera_pos.w / depth;
+    let grazing = 1.0 / max(dot(n, normalize(frame.camera_pos.xyz - world)), 0.12);
     let albedo = a.rgb;
     let baked_ao = a.a;
     let translucency = nt.a;
@@ -141,14 +143,14 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let back = sun_rad / PI * max(-ndl, 0.0) * shadow * translucency * 0.8;
 
     // GTAO runs at half resolution (as in TG); bilateral upsample.
-    let ao_s = upsample_half(t_ao, px, view_z, n);
+    let ao_s = upsample_half(t_ao, px, view_z, n, grazing);
     // ao_strength is an exponent: 0 = off, 1 = physical GTAO, >1 = stylised contact darkening.
     let ssao = pow(max(ao_s.r, 1e-4), frame.params.z);
     let bent = normalize(mix(n, ao_s.gba, 0.5));
     var indirect: vec3<f32>;
     if (frame.params.y > 0.0 && frame.debug.w == 1u) {
         // Screen-space-first GI (ADR-010): already includes occlusion by nearby geometry.
-        indirect = upsample_half(t_ssgi, px, view_z, n).rgb * frame.params.y;
+        indirect = upsample_half(t_ssgi, px, view_z, n, grazing).rgb * frame.params.y;
     } else if (frame.params.y > 0.0) {
         indirect = gi_sample(world, n, bent, frame) * frame.params.y;
     } else {
@@ -175,7 +177,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let haze_col = haze_color(vdir, sun, sun_rad);
         let edge_r = length(world.xz - frame.haze.zw);
         let edge = smoothstep(frame.haze.y * 0.55, frame.haze.y, edge_r);
-        let fog = 1.0 - exp(-max(dist - 30.0, 0.0) * frame.haze.x);
+        // Aerial perspective starts behind the camera's focus (diorama: the subject stays clear at any zoom).
+        let haze_start = max(30.0, frame.post.y * 0.6);
+        let fog = 1.0 - exp(-max(dist - haze_start, 0.0) * frame.haze.x);
         color = mix(color, haze_col, clamp(max(fog, edge * 0.85), 0.0, 1.0));
     }
 

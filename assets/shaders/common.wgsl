@@ -26,7 +26,7 @@ struct Frame {
     sky_high: vec4<f32>,        // rgb linear zenith colour
     fill_dir: array<vec4<f32>, 2>,   // xyz toward fill light, w wrap
     fill_color: array<vec4<f32>, 2>, // rgb linear radiance-scaled colour (already x sun intensity)
-    post: vec4<f32>,            // x sunlit-exposure stops
+    post: vec4<f32>,            // x sunlit-exposure stops, y camera focus distance (m)
 };
 
 // Two unshadowed art-directed fill lights (irradiance / pi, like the other diffuse terms).
