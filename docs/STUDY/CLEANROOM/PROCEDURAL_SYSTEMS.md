@@ -102,6 +102,9 @@ via `intel_tex_2`/ISPC. Foliage is preprocessed per theme by `foliage-pipe` (use
 `gltf` and `grass2-shader`). Clutter icons are rendered offline with dedicated shaders.
 
 ---
+See BUILDING_SYSTEM.md (pass 3+) for the detailed building pipeline and NATURE_SYSTEMS.md (pass 9)
+for terrain, paths, water, gardens, grass, trees, ivy, auto-clutter and critters.
+
 # Pass 2: from binary module paths and shader resource metadata
 [CS] = CONFIRMED-STATIC (a module or resource with that role exists), [I] = INFERRED.
 

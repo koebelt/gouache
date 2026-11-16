@@ -61,3 +61,5 @@ north = −Z. `Frame` uniform in `common.wgsl` must mirror `FrameUniforms` in `f
 - USER STOP gates: G1, G6, G9 — stop and wait for review. Other gates: report and continue.
 - Commit at every green checkpoint; tag gates (`g0`, `g1`, …); keep `docs/PROGRESS.md` resumable.
 - Clean-room rule (0.5): no decompiler output, binary strings or analysis databases in the repo, ever.
+  Analyst-written `[SKETCH]` pseudocode is allowed in docs/STUDY/CLEANROOM/ under the limits of ADR-011.
+  The Analyst may read shipped shaders statically (ADR-012); shader text never enters the repo.

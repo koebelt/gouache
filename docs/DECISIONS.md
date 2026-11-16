@@ -82,3 +82,33 @@ GTAO guidance. Our G1 iterations show the same DDGI weaknesses (flat, leaky cont
 spatiotemporal denoiser; keep the probe grid as the radiance source for off-screen hits. Also adopt: shadow TAA
 (variance clip in shadow space), contact shadows, artist-directed sky gradients instead of the physical atmosphere.
 **Status.** Proposed; scheduled after the user's G1 review since it changes the lighting under review.
+
+## ADR-011 Clean-room output may include Analyst-written algorithm sketches (amends MASTER_SPEC §0.5)
+**Context.** Prose-only findings (docs/STUDY/CLEANROOM/) are too vague for some algorithms (e.g. wall-path
+segmentation, wall-height modes). The user approved (2026-11-16) allowing pseudocode, limited to sketches the
+Analyst writes fresh; raw decompiler output stays forbidden to keep the clean-room separation defensible.
+**Decision.** CLEANROOM docs may contain short pseudocode sketches when all of these hold:
+1. Written by the Analyst from their understanding, in their own structure and naming; never pasted, lightly
+   edited or line-by-line translated from decompiler output.
+2. No addresses, decompiler variable names, symbol-mangled names, magic constants, thresholds, table data or
+   shader code. Tunables appear as named parameters with at most a rough range ("a few metres").
+3. Describes the algorithm's steps and data flow, not the original control flow (no copied branch/loop shape,
+   error paths or bounds checks); each sketch is under ~25 lines and tagged `[SKETCH]` with the evidence tag.
+4. Raw decompiler output, binary strings and analysis databases remain outside the repo
+   (`~/gouache_re_workspace/`), and the Implementer still never reads them.
+**Status.** Accepted. MASTER_SPEC §0.5 is not edited (per CLAUDE.md); this ADR records the deviation.
+
+## ADR-012 Analyst may read shipped shaders (amends MASTER_SPEC §0.5 and ADR-011)
+**Context.** Pass 6 left GPU-side behaviour (roof-tile motion, plaster displacement, etc.) as `[I]`
+because shader bodies were out of scope; only SPIR-V metadata could be read. The user approved
+(2026-11-16) letting the Analyst read shader code, with the same output limits as CPU decompilation.
+**Decision.** The Analyst may statically read the shaders shipped in the local install
+(`compiled-shaders/`): unpack `.precomp` blobs and disassemble/decompile SPIR-V (e.g. `spirv-dis`,
+`spirv-cross`), working only in `~/gouache_re_workspace/`. Unchanged limits:
+1. Nothing shader-derived is committed except Analyst-written prose and ADR-011 `[SKETCH]` pseudocode
+   (own structure and names, no constants, thresholds, lookup tables, instruction sequences or
+   GLSL/HLSL/WGSL text, under ~25 lines).
+2. No GPU frame capture, runtime hooking or extraction from the running game (still forbidden).
+3. Disassembled/decompiled shader text never enters the repo and is never shown to the Implementer.
+4. Installing a SPIR-V tool requires the user's approval first.
+**Status.** Accepted. MASTER_SPEC §0.5 is not edited (per CLAUDE.md); this ADR records the deviation.
