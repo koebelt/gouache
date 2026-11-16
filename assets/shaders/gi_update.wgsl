@@ -56,7 +56,19 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) l
     let total = dims.x * dims.y * dims.z;
     let pid = (frame.gi_dims.w + wg.x) % total;
     let c = vec3<u32>(pid % dims.x, (pid / dims.x) % dims.y, pid / (dims.x * dims.y));
-    let origin = probe_pos(c, frame);
+    // Probe relocation (DDGI-style): a grid probe that lands inside or just above the rolling terrain sees
+    // mostly ground and gives contour-shaped blotches. Trace from a point pushed out of geometry along the
+    // SDF gradient (bounded to most of a cell); lookups still use the grid position.
+    let grid_p = probe_pos(c, frame);
+    let clear = frame.gi_origin.w * 0.4;
+    var origin = grid_p;
+    for (var k = 0; k < 4; k++) {
+        let dk = sdf(origin);
+        if (dk >= clear) { break; }
+        origin += sdf_normal(origin) * (clear - dk);
+    }
+    let moved = origin - grid_p;
+    origin = grid_p + moved * min(1.0, frame.gi_origin.w * 0.9 / max(length(moved), 1e-4));
 
     // Randomly rotated spherical Fibonacci directions.
     let fi = f32(li) + 0.5;

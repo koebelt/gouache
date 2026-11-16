@@ -203,7 +203,7 @@
  ],
  "look": {
   "sun_azimuth_deg": 115.0,
-  "sun_elevation_deg": 35.0,
+  "sun_elevation_deg": 22.0,
   "sun_tint": [
    1.0,
    0.84,
@@ -257,6 +257,6 @@
     "intensity": 0.0
    }
   ],
-  "shadow_softness": 28.0
+  "shadow_softness": 45.0
  }
 }

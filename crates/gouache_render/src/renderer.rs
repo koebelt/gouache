@@ -459,6 +459,10 @@ impl Renderer {
         let sweeps = self.frame_index.saturating_mul(per_frame) / probe_count.max(1);
         let hyst = if sweeps < 2 {
             0.0
+        } else if still {
+            // Still camera (headless shot / idle editor): the lighting is static, so converge to the true
+            // average of all sweeps instead of an exponential window that keeps per-probe noise forever.
+            (1.0 - 1.0 / (sweeps - 1) as f32).min(0.995)
         } else if sweeps < 8 {
             0.6
         } else {

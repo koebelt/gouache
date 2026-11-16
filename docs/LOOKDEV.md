@@ -101,3 +101,15 @@ Iteration budget: 23 of 25 used on ref 01 (§11.4). Parameter tuning has plateau
 | 25 | softness 28, min penumbra 6 cm | broad soft shadows; shadow_edge `ours_rect` now covers no shadow (ΔE 22) → must be re-pointed once the sun is confirmed |
 
 25/25 iterations used on ref 01. Candidates for the user: docs/shots/g1/sun_candidates.png.
+
+### User choice: sun az 115 el 22, shadows softer still
+| iter | change | result |
+|---|---|---|
+| 26 | sun el 22; softness 45, min penumbra 15 cm, max 4 m | soft wide shadows; **ground mottled** with brown cloud-like blotches |
+| 27 | diag: shadow mask clean, blotches in the indirect term. (a) still-camera probes converge to a true average (ruled out noise: no change); (b) **DDGI probe relocation** (trace from a point pushed out of terrain along the SDF gradient) | near-field mottling gone, faint on far hills; docs/shots/g1/gi_probe_relocation.png |
+
+Open after iter 27: (1) at el 22 flat ground gets little direct sun, so it reads dull ochre vs ref's bright golden grass
+while sun-facing walls sit near white; ref grass likely gets translucency/sheen (G3) and its walls a softer roll-off
+(bloom/tonemap). (2) shadow_edge `ours_rect` has no cast shadow on open grass to point at: with the sun behind the
+camera our shadows fall behind blocks; the ref's courtyard shadow comes from an off-frame tree (content, G4).
+(3) far-hill GI blotches: probe grid limits → ADR-010.
