@@ -160,7 +160,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     var color = albedo * (direct + back + indirect * occl + fill);
 
     // Lit surface radiance for next frame's screen-space GI hits (before haze and debug views).
-    textureStore(out_radiance, px, vec4(color, 1.0));
+    // a = sunlit factor, reduced to a frame mean for shadow-aware exposure.
+    textureStore(out_radiance, px, vec4(color, sunlit));
 
     // Aerial perspective + diorama edge fade into a soft painted backdrop (MASTER_SPEC Phase 1).
     if (frame.debug.x == 0u) {

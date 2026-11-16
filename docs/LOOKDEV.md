@@ -140,3 +140,4 @@ and the ref's sunlit yellow house is equally saturated → no GI change.
 shows its lit, camera-facing blade sides (ndl ≈ 0.87 vs 0.375 for flat ground at el 22 → ~2.3× brighter); Oren-Nayar
 (σ=1) gives only ~0.98× Lambert here, so a BRDF tweak is not the fix. This is G3 content (grass blades, TG's separate
 grass lighting model) → informative for the grass region until G3; do not fake it on flat terrain.
+| 32 | **shadow-aware exposure** (mean sunlit fraction → exp2(0.5·(0.5−mean)); CLEANROOM §8), default 0.5 stops | sun-dominated G1 frame −~0.17 stops: whole-frame L 0.730→0.711 (ref 0.646) |

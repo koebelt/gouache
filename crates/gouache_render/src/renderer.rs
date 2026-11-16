@@ -122,6 +122,7 @@ struct Pipelines {
     ssgi_filter: wgpu::ComputePipeline,
     bloom_down: wgpu::ComputePipeline,
     bloom_up: wgpu::ComputePipeline,
+    exposure_reduce: wgpu::ComputePipeline,
 }
 
 /// Owns all GPU resources for rendering one view.
@@ -132,6 +133,8 @@ pub struct Renderer {
     targets: Targets,
     uniforms: wgpu::Buffer,
     sky_buf: wgpu::Buffer,
+    /// Smoothed mean sunlit fraction (x) for shadow-aware exposure.
+    exposure_buf: wgpu::Buffer,
     shadow_view: wgpu::TextureView,
     s_linear: wgpu::Sampler,
     s_shadow: wgpu::Sampler,
@@ -188,6 +191,11 @@ impl Renderer {
             usage: wgpu::BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
+        let exposure_buf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("exposure"),
+            contents: bytemuck::cast_slice(&[-1.0f32, 0.0, 0.0, 0.0]),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
         let shadow = tex2d(
             d,
             "shadow",
@@ -227,6 +235,7 @@ impl Renderer {
             targets,
             uniforms,
             sky_buf,
+            exposure_buf,
             shadow_view: view(&shadow),
             s_linear,
             s_shadow,
@@ -369,6 +378,7 @@ impl Renderer {
             ssgi_filter: compute(lib, "ssgi_filter.wgsl")?,
             bloom_down: compute(lib, "bloom_down.wgsl")?,
             bloom_up: compute(lib, "bloom_up.wgsl")?,
+            exposure_reduce: compute(lib, "exposure_reduce.wgsl")?,
         })
     }
 
@@ -572,6 +582,7 @@ impl Renderer {
             fill_color: look
                 .fill_lights
                 .map(|f| v4(srgb_to_linear(f.color) * f.intensity * look.sun_intensity, 0.0)),
+            post: [look.sunlit_exposure_stops, 0.0, 0.0, 0.0],
         };
         ctx.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&u));
         self.prev_vp = vp;
@@ -834,6 +845,26 @@ impl Renderer {
             p.set_bind_group(0, &bg, &[]);
             p.dispatch_workgroups(groups.0, groups.1, 1);
         }
+        // Shadow-aware exposure: mean sunlit fraction of the frame.
+        {
+            let bg = self.bind(
+                d,
+                &self.pipes.exposure_reduce.get_bind_group_layout(0),
+                &[
+                    ub.clone(),
+                    wgpu::BindingResource::TextureView(&t.radiance),
+                    wgpu::BindingResource::TextureView(&t.depth),
+                    self.exposure_buf.as_entire_binding(),
+                ],
+            );
+            let mut p = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("exposure_reduce"),
+                timestamp_writes: None,
+            });
+            p.set_pipeline(&self.pipes.exposure_reduce);
+            p.set_bind_group(0, &bg, &[]);
+            p.dispatch_workgroups(1, 1, 1);
+        }
         // Bloom pyramid from the accumulated HDR image.
         {
             let tv = wgpu::BindingResource::TextureView;
@@ -879,6 +910,7 @@ impl Renderer {
                     wgpu::BindingResource::TextureView(&t.ldr_view),
                     wgpu::BindingResource::TextureView(&t.bloom_up[0]),
                     wgpu::BindingResource::Sampler(&self.s_linear),
+                    self.exposure_buf.as_entire_binding(),
                 ],
             );
             let mut p = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {

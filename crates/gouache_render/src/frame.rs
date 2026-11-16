@@ -35,6 +35,8 @@ pub struct FrameUniforms {
     pub(crate) sky_high: [f32; 4],
     pub(crate) fill_dir: [[f32; 4]; 2],
     pub(crate) fill_color: [[f32; 4]; 2],
+    /// x = sunlit-exposure stops, yzw unused.
+    pub(crate) post: [f32; 4],
 }
 
 /// Debug visualisation modes (lighting.wgsl).

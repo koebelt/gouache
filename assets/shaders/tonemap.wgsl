@@ -6,6 +6,7 @@
 @group(0) @binding(2) var out_ldr: texture_storage_2d<rgba8unorm, write>;
 @group(0) @binding(3) var t_bloom: texture_2d<f32>;
 @group(0) @binding(4) var s_lin: sampler;
+@group(0) @binding(5) var<storage, read> exposure: array<vec4<f32>, 1>;
 
 // Must match BLOOM_LEVELS in renderer.rs: t_bloom holds the sum of that many pyramid levels.
 const BLOOM_LEVELS: f32 = 6.0;
@@ -58,7 +59,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     var c = textureLoad(t_hdr, px, 0).rgb;
     // Energy-conserving bloom (soft highlight roll-off and glow): lerp toward the blur pyramid.
     let bloom = textureSampleLevel(t_bloom, s_lin, uv0, 0.0).rgb / BLOOM_LEVELS;
-    c = mix(c, bloom, frame.params2.x) * frame.params.x;
+    // Shadow-aware exposure (CLEANROOM §8): sun-dominated frames pulled down, shaded frames lifted.
+    let sunlit = clamp(exposure[0].x, 0.0, 1.0);
+    let ev = exp2(frame.post.x * (0.5 - sunlit));
+    c = mix(c, bloom, frame.params2.x) * frame.params.x * ev;
     var o = agx_eotf(agx(c));
     o = grade(o);
     let uv = (vec2<f32>(gid.xy) + 0.5) * frame.resolution.zw;

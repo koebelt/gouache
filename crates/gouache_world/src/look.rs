@@ -50,6 +50,9 @@ pub struct Look {
     pub saturation: f32,
     /// Bloom: fraction of the image replaced by its blur pyramid (energy conserving; 0 = off).
     pub bloom: f32,
+    /// Shadow-aware exposure: stops added per unit of (0.5 - mean sunlit fraction of the frame). Sun-dominated
+    /// frames are pulled down, shaded frames lifted (CLEANROOM LIGHTING_AND_TIME §8). 0 = off.
+    pub sunlit_exposure_stops: f32,
     /// Time of day. When set, `resolved()` derives sun direction/tint/intensity, sky colours and haze from
     /// the keyframe sequence and the solar position, overriding those fields.
     pub time: Option<TimeOfDay>,
@@ -78,6 +81,7 @@ impl Default for Look {
             contrast: 1.0,
             saturation: 1.0,
             bloom: 0.05,
+            sunlit_exposure_stops: 0.5,
             time: None,
         }
     }
