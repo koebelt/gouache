@@ -3,6 +3,7 @@
 mod imageops;
 mod matcher;
 mod metrics;
+mod stability;
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -102,6 +103,24 @@ enum Cmd {
         #[arg(long = "rect")]
         rects: Vec<String>,
     },
+    /// Temporal stability (§12): slow orbit with the interactive temporal path; reports flicker.
+    Stability {
+        /// Camera bookmark JSON.
+        #[arg(long)]
+        bookmark: PathBuf,
+        /// Output directory (report.md + sample frames).
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long, default_value_t = 60)]
+        frames: u32,
+        /// Orbit speed (degrees per frame).
+        #[arg(long, default_value_t = 0.25)]
+        deg_per_frame: f32,
+        #[arg(long, default_value_t = 960)]
+        width: u32,
+        #[arg(long, default_value_t = 540)]
+        height: u32,
+    },
     /// Print deterministic content hashes of a scene's generated meshes.
     Hash {
         /// Scene JSON.
@@ -157,6 +176,9 @@ fn main() -> Result<()> {
                 let c = image::imageops::crop_imm(&img, v[0], v[1], v[2], v[3]).to_image();
                 c.save(out_dir.join(format!("{name}.png")))?;
             }
+        }
+        Cmd::Stability { bookmark, out, frames, deg_per_frame, width, height } => {
+            stability::run(&bookmark, &out, frames, deg_per_frame, width, height)?;
         }
         Cmd::Hash { scene } => {
             let doc: SceneDoc = load_json(&scene)?;

@@ -147,3 +147,10 @@ sun behind the camera the wall/ground corner is lit on both sides, so SSGI (corr
 stylised contact darkening and TG multiplies GTAO with its GI (CLEANROOM §5-6) → keep AO as a multiplier; upgrade SSAO
 → GTAO (critic: contact AO weak) rather than remove it.
 | 33 | **GTAO** replaces hemisphere SSAO (3 slices × 8 steps/side, analytic visibility, bent normal); `ao_strength` is now an exponent (G1 scene 2 = stylised) | wider, smoother contact grounding at wall bases and under the rail (docs/shots/g1/ssao_vs_gtao.png) |
+
+## Temporal stability (§12) — `gouache_cli stability` (2026-11-16)
+Interactive (non-still) temporal path, 60 frames: static camera flicker 0.0015 mean abs ΔY/frame (≈0.4/255), 1°/frame
+orbit 0.0080; SSGI matches the probe path (0.0014 / 0.0022 at 0.25°/frame). Moving frames were slightly soft at edges
+from bilinear TAA history resampling → **Catmull-Rom history** (5 taps): edges close to the converged still
+(docs/shots/g1/stability/taa_bilinear_vs_catmullrom_vs_still.png). Note: the gradient-energy "sharpness" ratio is
+inflated by noise (1.02-1.06) and does not detect this blur; judge from the crops until an edge-only metric exists.

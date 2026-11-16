@@ -18,6 +18,31 @@ fn from_ycocg(c: vec3<f32>) -> vec3<f32> {
     return vec3(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z);
 }
 
+// Catmull-Rom history sample with 5 bilinear taps (corners dropped): keeps the history sharp under motion,
+// where repeated bilinear resampling would soften it a little every frame.
+fn sample_catmull_rom(uv: vec2<f32>) -> vec3<f32> {
+    let size = frame.resolution.xy;
+    let pos = uv * size;
+    let c = floor(pos - 0.5) + 0.5;
+    let f = pos - c;
+    let w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    let w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    let w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    let w3 = f * f * (-0.5 + 0.5 * f);
+    let w12 = w1 + w2;
+    let o12 = w2 / w12;
+    let t0 = (c - 1.0) / size;
+    let t3 = (c + 2.0) / size;
+    let t12 = (c + o12) / size;
+    var r = textureSampleLevel(t_hist, s_lin, vec2(t12.x, t0.y), 0.0).rgb * (w12.x * w0.y);
+    r += textureSampleLevel(t_hist, s_lin, vec2(t0.x, t12.y), 0.0).rgb * (w0.x * w12.y);
+    r += textureSampleLevel(t_hist, s_lin, vec2(t12.x, t12.y), 0.0).rgb * (w12.x * w12.y);
+    r += textureSampleLevel(t_hist, s_lin, vec2(t3.x, t12.y), 0.0).rgb * (w3.x * w12.y);
+    r += textureSampleLevel(t_hist, s_lin, vec2(t12.x, t3.y), 0.0).rgb * (w12.x * w3.y);
+    let wsum = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
+    return max(r / wsum, vec3(0.0));
+}
+
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let res = vec2<u32>(frame.resolution.xy);
@@ -34,7 +59,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let puv = vec2(pc.x / pc.w * 0.5 + 0.5, 0.5 - pc.y / pc.w * 0.5);
     let still_cam = frame.debug.z == 1u;
     // Still camera: no reprojection (re-sampling every frame would blur cumulatively).
-    let hist = select(textureSampleLevel(t_hist, s_lin, puv, 0.0).rgb, textureLoad(t_hist, px, 0).rgb, still_cam);
+    let hist = select(sample_catmull_rom(puv), textureLoad(t_hist, px, 0).rgb, still_cam);
 
     // Neighbourhood clamp (variance clipping).
     var m1 = vec3(0.0);
