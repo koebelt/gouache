@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::tod::TimeOfDay;
+
 /// All tunable lighting/grading parameters.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -48,6 +50,9 @@ pub struct Look {
     pub saturation: f32,
     /// Bloom: fraction of the image replaced by its blur pyramid (energy conserving; 0 = off).
     pub bloom: f32,
+    /// Time of day. When set, `resolved()` derives sun direction/tint/intensity, sky colours and haze from
+    /// the keyframe sequence and the solar position, overriding those fields.
+    pub time: Option<TimeOfDay>,
 }
 
 impl Default for Look {
@@ -73,6 +78,7 @@ impl Default for Look {
             contrast: 1.0,
             saturation: 1.0,
             bloom: 0.05,
+            time: None,
         }
     }
 }
@@ -115,6 +121,28 @@ fn dir_from(az_deg: f32, el_deg: f32) -> [f32; 3] {
 }
 
 impl Look {
+    /// The concrete look for rendering: applies `time` (keyframes + sun/moon) if present.
+    pub fn resolved(&self) -> Look {
+        let Some(time) = &self.time else { return self.clone() };
+        let snap = time.snapshot();
+        let light = time.primary_light(&snap);
+        // The fade lives in the tint, not in sun_intensity: sky and ambient are scaled by sun_intensity and
+        // must stay lit through the sun/moon handover (their darkness comes from the keyframe colours).
+        let k = light.intensity;
+        Look {
+            sun_azimuth_deg: light.azimuth_deg,
+            sun_elevation_deg: light.elevation_deg,
+            sun_tint: light.tint.map(|c| c * k),
+            sky_low: snap.sky_low,
+            sky_high: snap.sky_high,
+            haze_density: snap.haze_density,
+            exposure: self.exposure * libm::exp2f(snap.exposure_stops),
+            // Fill lights are art-directed bounce relative to the primary light: they follow it at night.
+            fill_lights: self.fill_lights.map(|f| FillLight { intensity: f.intensity * k, ..f }),
+            ..self.clone()
+        }
+    }
+
     /// Unit vector pointing toward the sun (Y up, north = -Z).
     pub fn sun_dir(&self) -> [f32; 3] {
         dir_from(self.sun_azimuth_deg, self.sun_elevation_deg)

@@ -511,6 +511,8 @@ impl Renderer {
     /// Render one frame. `still` enables unbounded accumulation (headless shots, idle editor).
     pub fn render(&mut self, ctx: &GpuContext, cam: &CameraSpec, look: &Look, still: bool, time_s: f32) {
         let Some(scene) = &self.scene else { return };
+        // Time of day (keyframes + sun/moon) resolves to concrete sun and sky values here.
+        let look = &look.resolved();
         let (w, h) = self.size();
         if self.last_cam.as_ref() != Some(cam) {
             if !still {

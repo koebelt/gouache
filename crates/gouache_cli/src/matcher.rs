@@ -336,6 +336,7 @@ pub fn run(reference: &str, frames: u32, ours: Option<&Path>, iter: Option<u32>)
                 h,
                 frames,
                 ViewMode::Lit,
+                None,
             )?;
             let rgba = image::RgbaImage::from_raw(w, h, px).context("render size")?;
             image::DynamicImage::ImageRgba8(rgba).to_rgb8()

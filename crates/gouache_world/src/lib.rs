@@ -5,9 +5,11 @@
 
 pub mod look;
 pub mod scene;
+pub mod tod;
 
 pub use look::{FillLight, Look};
 pub use scene::{Bookmark, CameraSpec, Primitive, SceneDoc, WallSpec};
+pub use tod::{TimeOfDay, TodKey, TodSequence, solar_position};
 
 /// Errors loading documents.
 #[derive(Debug, thiserror::Error)]

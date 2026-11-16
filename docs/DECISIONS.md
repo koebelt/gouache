@@ -132,5 +132,9 @@ visible sky, the sky SH ambient and GI ray misses (scale constant `SKY_ART_SCALE
 haze uses the horizon colour along the view, and sky below/near the horizon *is* the haze colour, so the diorama edge
 fades into a seamless backdrop. (3) Contrast is a log-space pivot on 0.18 applied to luminance. The physical
 atmosphere stays only for sun transmittance (sun colour) until the TOD keyframe sequence replaces it.
-**Next.** A `TodSequence` (≈15 keyframes: sun/moon tint, sky low/high, fog, ground fog, speed bias) blended by time,
-solar-position sun direction, moon swap. Scene looks then become keyframe sets, not single values.
+**TOD (implemented 2026-11-16).** `gouache_world::tod`: `TodSequence` keyframes (sun/moon tint, sky low/high, haze,
+speed bias, exposure stops; our own art values, blended in linear light with smoothstep), `solar_position` (declination +
+hour angle, unit-tested against equinox/solstice), moon swap at sun elevation −4° with both lights faded to zero at the
+handover. `Look.time: Option<TimeOfDay>` + `Look::resolved()`; the renderer resolves per frame. The primary-light fade is
+applied to the tint (not `sun_intensity`) so sky/ambient stay lit through twilight; fill lights follow the primary light.
+Not yet: ground fog, per-theme grading, moon disc/stars. Evidence: docs/shots/g1/tod_sweep.png (`shot --tod t`).

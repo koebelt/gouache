@@ -45,6 +45,9 @@ enum Cmd {
         /// Look override JSON (merged over scene look).
         #[arg(long)]
         look: Option<PathBuf>,
+        /// Time of day in [0, 1): enables the keyframe sequence + solar sun (keeps the look's other values).
+        #[arg(long)]
+        tod: Option<f32>,
     },
     /// Grid several PNGs into one contact sheet.
     Contact {
@@ -111,7 +114,7 @@ fn main() -> Result<()> {
     tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env()).init();
     let cli = Cli::parse();
     match cli.cmd {
-        Cmd::Shot { bookmark, scene, out, width, height, frames, view, look } => {
+        Cmd::Shot { bookmark, scene, out, width, height, frames, view, look, tod } => {
             let bm: Bookmark = load_json(&bookmark)?;
             let scene_path = scene.unwrap_or_else(|| PathBuf::from(&bm.scene));
             let view = ViewMode::parse(&view).with_context(|| format!("unknown view {view}"))?;
@@ -125,6 +128,7 @@ fn main() -> Result<()> {
                 height,
                 frames,
                 view,
+                tod,
             )?;
             save_png(&out, &img, width, height)?;
             println!("wrote {}", out.display());
@@ -176,10 +180,14 @@ pub(crate) fn render_shot(
     height: u32,
     frames: u32,
     view: ViewMode,
+    tod: Option<f32>,
 ) -> Result<Vec<u8>> {
     let t0 = Instant::now();
     let doc: SceneDoc = load_json(scene_path)?;
-    let look = look_override.or(bookmark_look).unwrap_or_else(|| doc.look.clone());
+    let mut look = look_override.or(bookmark_look).unwrap_or_else(|| doc.look.clone());
+    if let Some(t) = tod {
+        look.time.get_or_insert_with(Default::default).tod = t;
+    }
     let built = gouache_buildings::scene_build::build(&doc);
     for m in &built.meshes {
         m.validate().context("generated mesh invalid")?;
