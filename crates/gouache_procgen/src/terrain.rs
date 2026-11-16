@@ -119,29 +119,69 @@ impl Heightfield {
         (self.at(x + r, z) + self.at(x - r, z) + self.at(x, z + r) + self.at(x, z - r) - 4.0 * c) / (d * d)
     }
 
+    /// Stencil reach (cells) of a vertex's derived attributes (curvature AO): a height edit at sample s
+    /// changes vertices up to this many cells away. Dirty rectangles must be grown by it before re-meshing.
+    pub fn vertex_reach(&self) -> usize {
+        2 * (2.0 / self.cell).round().max(1.0) as usize + 1
+    }
+
+    /// The render vertex at grid sample (x, z). `mesh()` is made of exactly these, so partial updates match.
+    pub fn vertex(&self, spec: &TerrainSpec, x: usize, z: usize) -> Vertex {
+        let (xi, zi) = (x as isize, z as isize);
+        let wx = self.origin[0] + x as f32 * self.cell;
+        let wz = self.origin[1] + z as f32 * self.cell;
+        let nrm = self.normal(xi, zi);
+        let slope = 1.0 - nrm.y;
+        // Painted AO follows hollows (~2-4 m), not per-sample bumps (which read as mottling).
+        let r = (2.0 / self.cell).round().max(1.0) as isize;
+        let curv = 0.5 * (self.curvature_at(xi, zi, r) + self.curvature_at(xi, zi, 2 * r));
+        let c = terrain_color(spec, wx, wz, slope);
+        // Concave areas collect a little painted-in occlusion.
+        let ao = (1.0 - (curv * 2.0).clamp(0.0, 0.35)).clamp(0.0, 1.0);
+        Vertex {
+            pos: [wx, self.h[z * self.n + x], wz],
+            normal: nrm.to_array(),
+            color: [unorm8(c[0]), unorm8(c[1]), unorm8(c[2]), unorm8(ao)],
+            params: [230, 40, 1, 0],
+        }
+    }
+
+    /// First hit of a ray with the terrain surface (world space), by marching half-cell steps and bisecting the
+    /// crossing. `None` if the ray leaves the field or exceeds `max_t` without hitting.
+    pub fn raycast(&self, origin: Vec3, dir: Vec3, max_t: f32) -> Option<Vec3> {
+        let dir = dir.normalize_or_zero();
+        if dir == Vec3::ZERO {
+            return None;
+        }
+        let step = self.cell * 0.5;
+        let above = |p: Vec3| p.y - self.sample(p.x, p.z);
+        let (mut t0, mut t) = (0.0, step);
+        let mut prev = above(origin);
+        while t <= max_t {
+            let p = origin + dir * t;
+            let d = above(p);
+            if d <= 0.0 && prev > 0.0 {
+                let (mut a, mut b) = (t0, t);
+                for _ in 0..20 {
+                    let m = 0.5 * (a + b);
+                    if above(origin + dir * m) > 0.0 { a = m } else { b = m }
+                }
+                return Some(origin + dir * b);
+            }
+            prev = d;
+            t0 = t;
+            t += step;
+        }
+        None
+    }
+
     /// Build the render mesh with procedural vertex colouring.
     pub fn mesh(&self, spec: &TerrainSpec) -> MeshData {
         let n = self.n;
         let mut m = MeshData { vertices: Vec::with_capacity(n * n), indices: Vec::new() };
         for z in 0..n {
             for x in 0..n {
-                let (xi, zi) = (x as isize, z as isize);
-                let wx = self.origin[0] + x as f32 * self.cell;
-                let wz = self.origin[1] + z as f32 * self.cell;
-                let nrm = self.normal(xi, zi);
-                let slope = 1.0 - nrm.y;
-                // Painted AO follows hollows (~2-4 m), not per-sample bumps (which read as mottling).
-                let r = (2.0 / self.cell).round().max(1.0) as isize;
-                let curv = 0.5 * (self.curvature_at(xi, zi, r) + self.curvature_at(xi, zi, 2 * r));
-                let c = terrain_color(spec, wx, wz, slope);
-                // Concave areas collect a little painted-in occlusion.
-                let ao = (1.0 - (curv * 2.0).clamp(0.0, 0.35)).clamp(0.0, 1.0);
-                m.vertices.push(Vertex {
-                    pos: [wx, self.h[z * n + x], wz],
-                    normal: nrm.to_array(),
-                    color: [unorm8(c[0]), unorm8(c[1]), unorm8(c[2]), unorm8(ao)],
-                    params: [230, 40, 1, 0],
-                });
+                m.vertices.push(self.vertex(spec, x, z));
             }
         }
         for z in 0..n - 1 {
@@ -195,6 +235,15 @@ fn terrain_color(spec: &TerrainSpec, x: f32, z: f32, slope: f32) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn raycast_hits_surface() {
+        let spec = TerrainSpec { size_m: 40.0, cell_m: 0.5, ..Default::default() };
+        let hf = Heightfield::generate(&spec);
+        let hit = hf.raycast(Vec3::new(3.0, 50.0, -2.0), Vec3::new(0.1, -1.0, 0.05), 200.0).unwrap();
+        assert!((hit.y - hf.sample(hit.x, hit.z)).abs() < 1e-3);
+        assert!(hf.raycast(Vec3::new(0.0, 50.0, 0.0), Vec3::Y, 200.0).is_none());
+    }
 
     #[test]
     fn mesh_valid_and_deterministic() {

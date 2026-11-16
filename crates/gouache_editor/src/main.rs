@@ -1,10 +1,14 @@
-//! Gouache editor (Phase 0 spike, ADR-001): a winit window presenting the Gouache renderer, with a
-//! `bevy_ecs` world + schedule driving an orbit camera from window input.
+//! Gouache editor: a winit window presenting the Gouache renderer (ADR-001), a `bevy_ecs` world + schedule for the
+//! orbit camera, and live terrain sculpting (G2).
 //!
-//! Usage: `gouache_editor [bookmark.json]` (default `bookmarks/g1_ref01.json`).
-//! Left drag: orbit · right/middle drag: pan · wheel: zoom · R: reload shaders now.
+//! Usage: `gouache_editor [bookmark.json]` (default `bookmarks/g2_overview.json`).
+//! Left drag: sculpt (Shift inverts raise/lower) · right drag or Alt+left: orbit · middle drag: pan · wheel: zoom
+//! Keys: 1 raise · 2 lower · 3 smooth · 4 flatten/plateau · 5 roughen · [ ] or Shift+wheel: radius
+//! Cmd/Ctrl+Z undo · Cmd/Ctrl+Shift+Z redo · Cmd/Ctrl+S save the scene · R reload shaders.
 //! When the camera stops, frames accumulate (converged GI/AA) and redraws pause after `IDLE_FRAMES`.
-//! Smoke test: `GOUACHE_EDITOR_EXIT_AFTER=N` orbits automatically for N frames, prints timing and exits.
+//! Smoke test: `GOUACHE_EDITOR_EXIT_AFTER=N` orbits, sculpts a stroke, undoes it, prints timing and exits.
+
+mod sculpt;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -15,8 +19,9 @@ use bevy::ecs::prelude::{ResMut, Resource, Schedule, World};
 use glam::{Vec2, Vec3};
 use gouache_render::{GpuContext, RenderSettings, Renderer, ShaderLibrary};
 use gouache_world::{Bookmark, CameraSpec, Look, SceneDoc, load_json};
+use sculpt::{Sculptor, Tool};
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{ElementState, Modifiers, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
@@ -61,6 +66,8 @@ impl OrbitCamera {
 struct InputState {
     orbit_drag: bool,
     pan_drag: bool,
+    sculpt_drag: bool,
+    shift: bool,
     cursor: Option<Vec2>,
     delta: Vec2,
     scroll: f32,
@@ -118,6 +125,12 @@ struct Running {
     /// Smoke-test mode: remaining frames before exit (auto-orbit).
     exit_after: Option<u32>,
     frames: u32,
+    sculptor: Sculptor,
+    scene_path: PathBuf,
+    /// Seconds since the previous frame (dwell dabs).
+    dt: f32,
+    sculpt_ms: f32,
+    modifiers: Modifiers,
 }
 
 struct EditorApp {
@@ -192,7 +205,8 @@ impl EditorApp {
         };
         surface.configure(&ctx.device, &config);
 
-        let built = gouache_buildings::scene_build::build(&doc);
+        let hf = gouache_buildings::scene_build::terrain(&doc);
+        let built = gouache_buildings::scene_build::build_with(&doc, hf.clone());
         let vol = gouache_render::volume::build_volume(Some(&built.heightfield), &built.meshes, 0.5, 384);
         let mut renderer = Renderer::new(&ctx, RenderSettings { width: w, height: h, ..Default::default() })?;
         renderer.set_scene(&ctx, &built.meshes, &vol);
@@ -224,6 +238,11 @@ impl EditorApp {
             cpu_ms: 0.0,
             exit_after: std::env::var("GOUACHE_EDITOR_EXIT_AFTER").ok().and_then(|v| v.parse().ok()),
             frames: 0,
+            sculptor: Sculptor::new(doc, hf),
+            scene_path: PathBuf::from(&bm.scene),
+            dt: 0.0,
+            sculpt_ms: 0.0,
+            modifiers: Modifiers::default(),
         })
     }
 }
@@ -234,24 +253,117 @@ impl Running {
         self.window.request_redraw();
     }
 
-    /// Returns false when the smoke test is done.
-    fn frame(&mut self) -> Result<bool> {
-        if self.exit_after.is_some() {
-            // Auto-orbit as if the user dragged the mouse.
-            let mut input = self.world.resource_mut::<InputState>();
+    /// Smoke test script: orbit for the first half, then a sculpt stroke across the view, then undo it.
+    fn smoke_input(&mut self, n: u32) {
+        let (w, h) = (self.config.width as f32, self.config.height as f32);
+        let mut input = self.world.resource_mut::<InputState>();
+        if self.frames < n / 2 {
             input.orbit_drag = true;
             input.delta += Vec2::new(4.0, 0.0);
+        } else {
+            input.orbit_drag = false;
+            let t = (self.frames - n / 2) as f32 / (n / 2).max(1) as f32;
+            input.sculpt_drag = t < 0.9;
+            input.cursor = Some(Vec2::new(w * (0.3 + 0.4 * t), h * 0.6));
+        }
+    }
+
+    /// World ray through a window pixel.
+    fn cursor_ray(&self, cam: &CameraSpec, cursor: Vec2) -> (Vec3, Vec3) {
+        let (w, h) = (self.config.width as f32, self.config.height as f32);
+        let vp = gouache_render::frame::camera_view_proj(cam, w / h, 0.05);
+        let inv = vp.inverse();
+        let ndc = Vec2::new(cursor.x / w * 2.0 - 1.0, 1.0 - cursor.y / h * 2.0);
+        // Reversed-Z: z = 1 is the near plane; z = 0.5 is farther along the same ray.
+        let near = inv.project_point3(ndc.extend(1.0));
+        let far = inv.project_point3(ndc.extend(0.5));
+        (near, (far - near).normalize_or_zero())
+    }
+
+    /// Picking, brush ring, stroke dabs and vertex uploads. Returns whether terrain changed this frame.
+    fn sculpt(&mut self, cam: &CameraSpec) -> bool {
+        let t0 = Instant::now();
+        let (cursor, dragging, invert) = {
+            let i = self.world.resource::<InputState>();
+            (i.cursor, i.sculpt_drag, i.shift)
+        };
+        let hit = cursor.and_then(|c| {
+            let (o, d) = self.cursor_ray(cam, c);
+            self.sculptor.hf.raycast(o, d, 600.0)
+        });
+        self.renderer.set_brush(hit.map(|p| [p.x, p.z, self.sculptor.radius]));
+        let mut rows = Vec::new();
+        let mut changed = false;
+        match (dragging, hit) {
+            (true, Some(p)) => {
+                let p = Vec2::new(p.x, p.z);
+                rows = if self.sculptor.is_active() {
+                    self.sculptor.drag(p, self.dt)
+                } else {
+                    self.sculptor.begin(p, invert)
+                };
+                changed = true;
+            }
+            (false, _) if self.sculptor.is_active() => {
+                self.sculptor.end();
+                self.renderer.reset_history();
+                changed = true;
+            }
+            _ => {}
+        }
+        for (first, verts) in &rows {
+            self.renderer.update_vertices(&self.ctx, *first, verts);
+        }
+        if let Some(rb) = self.sculptor.poll_rebuild() {
+            match rb.meshes {
+                Some(m) => self.renderer.set_scene(&self.ctx, &m, &rb.volume),
+                None => self.renderer.set_volume(&self.ctx, &rb.volume),
+            }
+            changed = true;
+        }
+        if !rows.is_empty() {
+            self.sculpt_ms = self.sculpt_ms * 0.8 + t0.elapsed().as_secs_f32() * 1000.0 * 0.2;
+        }
+        changed
+    }
+
+    fn undo_redo(&mut self, redo: bool) {
+        let verts = if redo { self.sculptor.redo() } else { self.sculptor.undo() };
+        if let Some(v) = verts {
+            self.renderer.update_vertices(&self.ctx, 0, &v);
+            self.renderer.reset_history();
+            self.wake();
+        }
+    }
+
+    fn save(&self) -> Result<()> {
+        let json = serde_json::to_string_pretty(&self.sculptor.doc)?;
+        std::fs::write(&self.scene_path, json)
+            .with_context(|| format!("saving {}", self.scene_path.display()))?;
+        println!("saved {} ({} strokes)", self.scene_path.display(), self.sculptor.doc.terrain_edits.len());
+        Ok(())
+    }
+
+    /// Returns false when the smoke test is done.
+    fn frame(&mut self) -> Result<bool> {
+        if self.exit_after == Some(0) {
+            return Ok(false);
+        }
+        if let Some(n) = self.exit_after {
+            self.smoke_input(n);
         }
         if self.renderer.hot_reload(&self.ctx)? {
             self.still_frames = 0;
         }
         self.schedule.run(&mut self.world);
         let moved = self.world.resource::<CameraMoved>().0;
-        if moved {
+        let cam = self.world.resource::<OrbitCamera>().spec();
+        let sculpting = self.sculpt(&cam);
+        if moved || sculpting {
             self.still_frames = 0;
         }
-        let cam = self.world.resource::<OrbitCamera>().spec();
-        let still = !moved;
+        // Edits render on the moving (clamped TAA) path; the history restarts when the stroke ends.
+        let still = !moved && !self.sculptor.is_active();
         self.renderer.render(&self.ctx, &cam, &self.look, still, self.t0.elapsed().as_secs_f32());
 
         let frame = match self.surface.get_current_texture() {
@@ -307,9 +419,9 @@ impl Running {
         self.ctx.queue.present(frame);
 
         let now = Instant::now();
-        let dt = (now - self.last_frame).as_secs_f32() * 1000.0;
+        self.dt = (now - self.last_frame).as_secs_f32();
         self.last_frame = now;
-        self.cpu_ms = self.cpu_ms * 0.9 + dt * 0.1;
+        self.cpu_ms = self.cpu_ms * 0.9 + self.dt * 1000.0 * 0.1;
         self.still_frames += 1;
         if self.still_frames % 30 == 1 || self.still_frames == IDLE_FRAMES {
             let state = if self.still_frames >= IDLE_FRAMES {
@@ -319,19 +431,29 @@ impl Running {
             } else {
                 "converging"
             };
-            self.window.set_title(&format!("Gouache — {:.1} ms/frame ({state})", self.cpu_ms));
+            self.window.set_title(&format!(
+                "Gouache — {:?} r={:.1} m — {:.1} ms/frame ({state})",
+                self.sculptor.tool, self.sculptor.radius, self.cpu_ms
+            ));
         }
         self.frames += 1;
         if let Some(n) = self.exit_after {
             if self.frames >= n {
+                let strokes = self.sculptor.doc.terrain_edits.len();
+                let dabs = self.sculptor.doc.terrain_edits.last().map_or(0, |s| s.dabs.len());
+                self.undo_redo(false);
                 println!(
-                    "editor smoke test: {} frames at {}x{}, {:.2} ms/frame (CPU wall, vsync), {:.1} s total",
+                    "editor smoke test: {} frames at {}x{}, {:.2} ms/frame (CPU wall, vsync), {:.1} s total; \
+                     sculpt {strokes} stroke(s), last {dabs} dabs, {:.2} ms/frame sculpt CPU; after undo {} stroke(s)",
                     self.frames,
                     self.config.width,
                     self.config.height,
                     self.cpu_ms,
-                    self.t0.elapsed().as_secs_f32()
+                    self.t0.elapsed().as_secs_f32(),
+                    self.sculpt_ms,
+                    self.sculptor.doc.terrain_edits.len()
                 );
+                self.exit_after = Some(0);
                 return Ok(false);
             }
             self.window.request_redraw();
@@ -381,12 +503,18 @@ impl ApplicationHandler for EditorApp {
                     Err(e) => eprintln!("frame error: {e:#}"),
                 }
             }
+            WindowEvent::ModifiersChanged(m) => r.modifiers = m,
             WindowEvent::MouseInput { state, button, .. } => {
                 let pressed = state == ElementState::Pressed;
+                let alt = r.modifiers.state().alt_key();
+                let shift = r.modifiers.state().shift_key();
                 let mut input = r.world.resource_mut::<InputState>();
+                input.shift = shift;
                 match button {
-                    MouseButton::Left => input.orbit_drag = pressed,
-                    MouseButton::Right | MouseButton::Middle => input.pan_drag = pressed,
+                    MouseButton::Left if alt || !pressed && input.orbit_drag => input.orbit_drag = pressed,
+                    MouseButton::Left => input.sculpt_drag = pressed,
+                    MouseButton::Right => input.orbit_drag = pressed,
+                    MouseButton::Middle => input.pan_drag = pressed,
                     _ => {}
                 }
                 r.wake();
@@ -398,27 +526,51 @@ impl ApplicationHandler for EditorApp {
                     input.delta += p - prev;
                 }
                 input.cursor = Some(p);
-                if input.orbit_drag || input.pan_drag {
-                    r.wake();
-                }
+                // Redraw on any motion: the brush ring follows the cursor.
+                r.wake();
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let s = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
                 };
-                r.world.resource_mut::<InputState>().scroll += s;
+                if r.modifiers.state().shift_key() {
+                    r.sculptor.radius = (r.sculptor.radius * (1.0 + s * 0.1)).clamp(1.0, 40.0);
+                } else {
+                    r.world.resource_mut::<InputState>().scroll += s;
+                }
                 r.wake();
             }
             WindowEvent::KeyboardInput { event, .. }
-                if event.state == ElementState::Pressed
-                    && event.physical_key == PhysicalKey::Code(KeyCode::KeyR) =>
+                if event.state == ElementState::Pressed && !event.repeat =>
             {
-                r.shaders.reset();
-                match build_blit(&r.ctx.device, &mut r.shaders, r.config.format) {
-                    Ok(b) => r.blit = b,
-                    Err(e) => eprintln!("blit reload failed: {e:#}"),
+                let cmd = r.modifiers.state().super_key() || r.modifiers.state().control_key();
+                let shift = r.modifiers.state().shift_key();
+                let PhysicalKey::Code(code) = event.physical_key else { return };
+                match code {
+                    KeyCode::KeyZ if cmd => r.undo_redo(shift),
+                    KeyCode::KeyS if cmd => {
+                        if let Err(e) = r.save() {
+                            eprintln!("{e:#}");
+                        }
+                    }
+                    KeyCode::Digit1 => r.sculptor.tool = Tool::Raise,
+                    KeyCode::Digit2 => r.sculptor.tool = Tool::Lower,
+                    KeyCode::Digit3 => r.sculptor.tool = Tool::Smooth,
+                    KeyCode::Digit4 => r.sculptor.tool = Tool::Flatten,
+                    KeyCode::Digit5 => r.sculptor.tool = Tool::Roughen,
+                    KeyCode::BracketLeft => r.sculptor.radius = (r.sculptor.radius / 1.15).max(1.0),
+                    KeyCode::BracketRight => r.sculptor.radius = (r.sculptor.radius * 1.15).min(40.0),
+                    KeyCode::KeyR => {
+                        r.shaders.reset();
+                        match build_blit(&r.ctx.device, &mut r.shaders, r.config.format) {
+                            Ok(b) => r.blit = b,
+                            Err(e) => eprintln!("blit reload failed: {e:#}"),
+                        }
+                    }
+                    _ => {}
                 }
+                r.still_frames = 0;
                 r.wake();
             }
             _ => {}
@@ -428,7 +580,7 @@ impl ApplicationHandler for EditorApp {
 
 fn main() -> Result<()> {
     let bookmark =
-        std::env::args().nth(1).map_or_else(|| PathBuf::from("bookmarks/g1_ref01.json"), PathBuf::from);
+        std::env::args().nth(1).map_or_else(|| PathBuf::from("bookmarks/g2_overview.json"), PathBuf::from);
     let event_loop = EventLoop::new().context("creating event loop")?;
     event_loop.set_control_flow(ControlFlow::Wait);
     let mut app = EditorApp { bookmark, running: None, error: None };

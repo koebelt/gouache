@@ -13,3 +13,13 @@ Evidence: docs/shots/g2/sculpt_script_before_after.png (scene g2_base → g2_scu
    (docs/shots/g2/rim_0.5m_vs_0.25m.png). Upsample tolerance is now also scaled by 1/(n·v) for grazing surfaces.
 5. Open: whole frame soft/hazy at overview distance (bloom 0.12 + edge fade); valley floor reads only by shading
    (no material change yet: dirt/mud in hollows would help); no cliff/terrace/ramp brushes yet.
+
+## 2026-11-17 — live sculpting in the editor
+- Left-drag sculpts (picking: CPU heightfield ray march + bisection), Shift inverts raise/lower, keys 1-5 tools,
+  [ ] / Shift+wheel radius, Cmd/Ctrl+Z / Shift+Z undo/redo (replay), Cmd/Ctrl+S saves strokes into the scene.
+- Dirty rectangles (grown by the vertex stencil reach) regenerate vertex rows identical to `mesh()` and are written
+  in place (`Renderer::update_vertices`); edits render on the clamped-TAA path, history restarts at stroke end; the
+  GI volume is rebuilt on a worker thread after each stroke (`Renderer::set_volume`).
+- Brush ring drawn in lighting after the GI radiance store (docs/shots/g2/brush_ring.png).
+- Smoke test (`GOUACHE_EDITOR_EXIT_AFTER=240`): 2560x1440, ~11 ms/frame; a 34-dab stroke costs ~1.1-1.2 ms CPU per
+  frame (picking + dabs + rows); undo restores the stroke count. Not yet verified by eye in the window.

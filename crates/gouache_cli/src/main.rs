@@ -268,6 +268,13 @@ pub(crate) fn render_shot(
     };
     let mut r = Renderer::new(&ctx, RenderSettings { width, height, view, gi_mode, ..Default::default() })?;
     r.set_scene(&ctx, &built.meshes, &vol);
+    // GOUACHE_BRUSH="x,z,radius" draws the editor's brush ring (documentation shots).
+    if let Ok(b) = std::env::var("GOUACHE_BRUSH") {
+        let v: Vec<f32> =
+            b.split(',').map(str::parse).collect::<Result<_, _>>().context("GOUACHE_BRUSH=x,z,r")?;
+        anyhow::ensure!(v.len() == 3, "GOUACHE_BRUSH needs x,z,r");
+        r.set_brush(Some([v[0], v[1], v[2]]));
+    }
     for i in 0..frames.max(1) {
         r.render(&ctx, camera, &look, true, i as f32 / 60.0);
     }

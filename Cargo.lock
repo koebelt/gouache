@@ -1167,8 +1167,11 @@ dependencies = [
  "bevy",
  "glam 0.34.3",
  "gouache_buildings",
+ "gouache_math",
+ "gouache_procgen",
  "gouache_render",
  "gouache_world",
+ "serde_json",
  "wgpu",
  "winit",
 ]

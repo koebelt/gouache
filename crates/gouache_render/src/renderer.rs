@@ -104,6 +104,11 @@ struct SceneGpu {
     index_count: u32,
     center: Vec3,
     radius: f32,
+    gi: GiVolume,
+}
+
+/// Scene SDF/albedo volume + the probe grid spanning it (replaced as a unit when the scene changes).
+struct GiVolume {
     probes: wgpu::Buffer,
     probe_dims: [u32; 3],
     probe_origin: Vec3,
@@ -149,6 +154,7 @@ pub struct Renderer {
     filter_steps: [wgpu::Buffer; 3],
     scene: Option<SceneGpu>,
     profiler: Option<GpuProfiler>,
+    brush: Option<[f32; 3]>,
     frame_index: u32,
     accum: u32,
     gi_cursor: u32,
@@ -237,6 +243,7 @@ impl Renderer {
         });
         let profiler = if settings.profile { GpuProfiler::new(d, &ctx.queue) } else { None };
         Ok(Self {
+            brush: None,
             profiler,
             filter_steps,
             settings,
@@ -428,24 +435,9 @@ impl Renderer {
         &self.targets.ldr_view
     }
 
-    /// Upload scene meshes and the GI volume.
-    pub fn set_scene(&mut self, ctx: &GpuContext, meshes: &[MeshData], vol: &SceneVolume) {
+    /// Upload a GI volume and allocate its probe grid.
+    fn build_volume_gpu(&self, ctx: &GpuContext, vol: &SceneVolume) -> GiVolume {
         let d = &ctx.device;
-        let mut all = MeshData::default();
-        for m in meshes {
-            all.append(m);
-        }
-        let (lo, hi) = all.aabb().unwrap_or((Vec3::ZERO, Vec3::ONE));
-        let vbuf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("vertices"),
-            contents: bytemuck::cast_slice(&all.vertices),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
-        let ibuf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("indices"),
-            contents: bytemuck::cast_slice(&all.indices),
-            usage: wgpu::BufferUsages::INDEX,
-        });
         // Probe grid spans the volume.
         let sp = self.settings.probe_spacing;
         let ext = Vec3::new(vol.dims[0] as f32, vol.dims[1] as f32, vol.dims[2] as f32) * vol.voxel;
@@ -492,12 +484,7 @@ impl Renderer {
         let sdf = vol_tex("sdf", wgpu::TextureFormat::R16Float, bytemuck::cast_slice(&sdf16), 2);
         let alb =
             vol_tex("vol_albedo", wgpu::TextureFormat::Rgba8Unorm, bytemuck::cast_slice(&vol.albedo), 4);
-        self.scene = Some(SceneGpu {
-            vbuf,
-            ibuf,
-            index_count: all.indices.len() as u32,
-            center: (lo + hi) * 0.5,
-            radius: (hi - lo).length() * 0.5,
+        GiVolume {
             probes,
             probe_dims: pd,
             probe_origin: vol.origin,
@@ -506,6 +493,60 @@ impl Renderer {
             vol_dims: vol.dims,
             sdf_view: view(&sdf),
             alb_view: view(&alb),
+        }
+    }
+
+    /// Replace the GI volume (e.g. after terrain sculpting) without re-uploading meshes. Restarts GI history.
+    pub fn set_volume(&mut self, ctx: &GpuContext, vol: &SceneVolume) {
+        let gv = self.build_volume_gpu(ctx, vol);
+        if let Some(scene) = &mut self.scene {
+            scene.gi = gv;
+        }
+        self.accum = 0;
+        self.gi_cursor = 0;
+    }
+
+    /// Overwrite vertices in place starting at `first` (index into the merged vertex buffer; the first mesh
+    /// passed to `set_scene` starts at 0). Does not reset history: render the edit frames with `still = false`
+    /// (TAA clamps the change) and call `reset_history` once the edit ends.
+    pub fn update_vertices(&mut self, ctx: &GpuContext, first: u32, vertices: &[Vertex]) {
+        if let Some(scene) = &self.scene {
+            let offset = u64::from(first) * std::mem::size_of::<Vertex>() as u64;
+            ctx.queue.write_buffer(&scene.vbuf, offset, bytemuck::cast_slice(vertices));
+        }
+    }
+
+    /// Brush cursor ring drawn on surfaces: (world x, z, radius), or `None` to hide it.
+    pub fn set_brush(&mut self, brush: Option<[f32; 3]>) {
+        self.brush = brush;
+    }
+
+    /// Upload scene meshes and the GI volume.
+    pub fn set_scene(&mut self, ctx: &GpuContext, meshes: &[MeshData], vol: &SceneVolume) {
+        let d = &ctx.device;
+        let mut all = MeshData::default();
+        for m in meshes {
+            all.append(m);
+        }
+        let (lo, hi) = all.aabb().unwrap_or((Vec3::ZERO, Vec3::ONE));
+        let vbuf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("vertices"),
+            contents: bytemuck::cast_slice(&all.vertices),
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        });
+        let ibuf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("indices"),
+            contents: bytemuck::cast_slice(&all.indices),
+            usage: wgpu::BufferUsages::INDEX,
+        });
+        let gv = self.build_volume_gpu(ctx, vol);
+        self.scene = Some(SceneGpu {
+            vbuf,
+            ibuf,
+            index_count: all.indices.len() as u32,
+            center: (lo + hi) * 0.5,
+            radius: (hi - lo).length() * 0.5,
+            gi: gv,
         });
         self.accum = 0;
         self.gi_cursor = 0;
@@ -551,7 +592,7 @@ impl Renderer {
         let inv = (jmat * vp).inverse();
         let (svp, sext, srange) = sun_view_proj(look, scene.center, scene.radius);
         let sun = Vec3::from(look.sun_dir());
-        let probe_count = scene.probe_dims[0] * scene.probe_dims[1] * scene.probe_dims[2];
+        let probe_count = scene.gi.probe_dims[0] * scene.gi.probe_dims[1] * scene.gi.probe_dims[2];
         // Probes now only feed SSGI's SDF-fallback hits: full rate for still shots, a quarter while moving.
         let budget = if still { self.settings.probes_per_frame } else { self.settings.probes_per_frame / 4 };
         let per_frame = budget.max(1).min(probe_count);
@@ -581,10 +622,10 @@ impl Renderer {
             jitter: [j[0], j[1], self.frame_index as f32, hyst],
             params: [look.exposure, look.gi_strength, look.ao_strength, look.sky_intensity],
             params2: [look.bloom, look.contrast, look.saturation, time_s],
-            gi_origin: v4(scene.probe_origin, self.settings.probe_spacing),
-            gi_dims: [scene.probe_dims[0], scene.probe_dims[1], scene.probe_dims[2], self.gi_cursor],
-            vol_origin: v4(scene.vol_origin, scene.vol_voxel),
-            vol_dims: [scene.vol_dims[0], scene.vol_dims[1], scene.vol_dims[2], per_frame],
+            gi_origin: v4(scene.gi.probe_origin, self.settings.probe_spacing),
+            gi_dims: [scene.gi.probe_dims[0], scene.gi.probe_dims[1], scene.gi.probe_dims[2], self.gi_cursor],
+            vol_origin: v4(scene.gi.vol_origin, scene.gi.vol_voxel),
+            vol_dims: [scene.gi.vol_dims[0], scene.gi.vol_dims[1], scene.gi.vol_dims[2], per_frame],
             debug: [self.settings.view as u32, self.accum, u32::from(still), self.settings.gi_mode as u32],
             ambient_tint: [look.ambient_tint[0], look.ambient_tint[1], look.ambient_tint[2], 0.0],
             sky_tint: [look.sky_tint[0], look.sky_tint[1], look.sky_tint[2], 0.0],
@@ -602,6 +643,7 @@ impl Renderer {
                 0.0,
                 0.0,
             ],
+            brush: self.brush.map_or([0.0; 4], |b| [b[0], b[1], b[2], 1.0]),
         };
         ctx.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&u));
         self.prev_vp = vp;
@@ -699,13 +741,13 @@ impl Renderer {
                 &self.pipes.gi_update.get_bind_group_layout(0),
                 &[
                     ub.clone(),
-                    wgpu::BindingResource::TextureView(&scene.sdf_view),
-                    wgpu::BindingResource::TextureView(&scene.alb_view),
+                    wgpu::BindingResource::TextureView(&scene.gi.sdf_view),
+                    wgpu::BindingResource::TextureView(&scene.gi.alb_view),
                     wgpu::BindingResource::Sampler(&self.s_linear),
                     wgpu::BindingResource::TextureView(&self.shadow_view),
                     wgpu::BindingResource::Sampler(&self.s_shadow),
                     self.sky_buf.as_entire_binding(),
-                    scene.probes.as_entire_binding(),
+                    scene.gi.probes.as_entire_binding(),
                 ],
             );
             let mut p = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -763,13 +805,13 @@ impl Renderer {
                     tv(&t.depth),
                     tv(&t.normal),
                     tv(&t.radiance),
-                    tv(&scene.sdf_view),
-                    tv(&scene.alb_view),
+                    tv(&scene.gi.sdf_view),
+                    tv(&scene.gi.alb_view),
                     wgpu::BindingResource::Sampler(&self.s_linear),
                     tv(&self.shadow_view),
                     wgpu::BindingResource::Sampler(&self.s_shadow),
                     self.sky_buf.as_entire_binding(),
-                    scene.probes.as_entire_binding(),
+                    scene.gi.probes.as_entire_binding(),
                     tv(&t.gi_raw),
                 ],
             );
@@ -833,7 +875,7 @@ impl Renderer {
                     wgpu::BindingResource::Sampler(&self.s_shadow),
                     wgpu::BindingResource::TextureView(&t.ao),
                     self.sky_buf.as_entire_binding(),
-                    scene.probes.as_entire_binding(),
+                    scene.gi.probes.as_entire_binding(),
                     wgpu::BindingResource::TextureView(&t.hdr),
                     wgpu::BindingResource::TextureView(&t.gi_filt[1]),
                     wgpu::BindingResource::TextureView(&t.radiance),

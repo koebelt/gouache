@@ -37,6 +37,8 @@ pub struct FrameUniforms {
     pub(crate) fill_color: [[f32; 4]; 2],
     /// x = sunlit-exposure stops, y = camera focus distance (m), zw unused.
     pub(crate) post: [f32; 4],
+    /// Brush ring: x, z, radius, w = visible.
+    pub(crate) brush: [f32; 4],
 }
 
 /// Debug visualisation modes (lighting.wgsl).
