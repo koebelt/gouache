@@ -10,3 +10,11 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+anyhow.workspace = true
+bevy.workspace = true
+glam.workspace = true
+gouache_buildings.workspace = true
+gouache_render.workspace = true
+gouache_world.workspace = true
+wgpu.workspace = true
+winit.workspace = true
