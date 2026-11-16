@@ -11,7 +11,9 @@ use gouache_world::{Bookmark, CameraSpec, SceneDoc, load_json};
 
 /// Rec.709 luma of display-encoded RGBA8, 0..1.
 fn luma(px: &[u8]) -> Vec<f32> {
-    px.chunks_exact(4)
+    px.as_chunks::<4>()
+        .0
+        .iter()
         .map(|p| (0.2126 * f32::from(p[0]) + 0.7152 * f32::from(p[1]) + 0.0722 * f32::from(p[2])) / 255.0)
         .collect()
 }
