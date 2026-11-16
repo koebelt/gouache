@@ -11,7 +11,7 @@ pub mod volume;
 
 pub use context::{BackendInfo, GpuContext};
 pub use frame::ViewMode;
-pub use renderer::{RenderSettings, Renderer};
+pub use renderer::{GiMode, RenderSettings, Renderer};
 pub use shader::ShaderLibrary;
 
 /// Renderer errors.

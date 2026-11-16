@@ -3,6 +3,7 @@
 // Misses take sky irradiance. Results are projected to L1 SH and blended with hysteresis.
 #import "common.wgsl"
 #import "gi_common.wgsl"
+#import "sdf_common.wgsl"
 
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var t_sdf: texture_3d<f32>;      // r = signed distance (m), clamped
@@ -17,32 +18,6 @@ const RAYS: u32 = 64u;
 
 var<workgroup> sh_acc: array<array<vec3<f32>, 4>, 64>;
 var<workgroup> inside: array<u32, 64>;
-
-fn vol_uvw(p: vec3<f32>) -> vec3<f32> {
-    return (p - frame.vol_origin.xyz) / (vec3<f32>(frame.vol_dims.xyz) * frame.vol_origin.w);
-}
-
-fn sdf(p: vec3<f32>) -> f32 {
-    let uvw = vol_uvw(p);
-    if (any(uvw < vec3(0.0)) || any(uvw > vec3(1.0))) { return 4.0; }
-    return textureSampleLevel(t_sdf, s_lin, uvw, 0.0).r;
-}
-
-fn sdf_normal(p: vec3<f32>) -> vec3<f32> {
-    let e = frame.vol_origin.w * 0.75;
-    let d = vec3(
-        sdf(p + vec3(e, 0.0, 0.0)) - sdf(p - vec3(e, 0.0, 0.0)),
-        sdf(p + vec3(0.0, e, 0.0)) - sdf(p - vec3(0.0, e, 0.0)),
-        sdf(p + vec3(0.0, 0.0, e)) - sdf(p - vec3(0.0, 0.0, e)));
-    return normalize(d + vec3(0.0, 1e-5, 0.0));
-}
-
-fn sun_vis(p: vec3<f32>) -> f32 {
-    let sp = frame.sun_view_proj * vec4(p, 1.0);
-    let uv = vec2(sp.x * 0.5 + 0.5, 0.5 - sp.y * 0.5);
-    if (any(uv < vec2(0.0)) || any(uv > vec2(1.0))) { return 1.0; }
-    return textureSampleCompareLevel(t_shadow, s_shadow, uv, sp.z - 0.002);
-}
 
 fn sky_irr(d: vec3<f32>) -> vec3<f32> {
     var sh: array<vec4<f32>, 9>;

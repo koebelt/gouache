@@ -1,5 +1,6 @@
 //! The Gouache frame graph (fixed order for now):
-//! sky SH -> sun shadow map -> G-buffer -> GI probe update -> SSAO -> lighting -> TAA -> tonemap.
+//! sky SH -> sun shadow map -> G-buffer -> GI probe update -> SSAO -> SSGI trace/temporal/filter (half res)
+//! -> lighting -> TAA -> tonemap.
 
 use glam::{Mat4, Vec3};
 use gouache_math::mesh::{MeshData, Vertex};
@@ -29,6 +30,29 @@ pub struct RenderSettings {
     pub gi_hysteresis: f32,
     /// Debug view.
     pub view: ViewMode,
+    /// Primary diffuse GI technique.
+    pub gi_mode: GiMode,
+}
+
+/// Primary diffuse GI technique (ADR-010).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GiMode {
+    /// World-space probe grid only (ADR-003 baseline).
+    Probes = 0,
+    /// Half-res screen-space rays with SDF fallback, temporal + à-trous denoise; probes feed SDF hits.
+    #[default]
+    Screen = 1,
+}
+
+impl GiMode {
+    /// Parse a CLI name.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "probes" => Some(Self::Probes),
+            "screen" => Some(Self::Screen),
+            _ => None,
+        }
+    }
 }
 
 impl Default for RenderSettings {
@@ -40,6 +64,7 @@ impl Default for RenderSettings {
             probes_per_frame: 16384,
             gi_hysteresis: 0.9,
             view: ViewMode::Lit,
+            gi_mode: GiMode::default(),
         }
     }
 }
@@ -51,6 +76,12 @@ struct Targets {
     ao: wgpu::TextureView,
     hdr: wgpu::TextureView,
     hist: [wgpu::TextureView; 2],
+    /// Lit surface radiance of the last frame (screen-space GI hit source).
+    radiance: wgpu::TextureView,
+    gi_raw: wgpu::TextureView,
+    gi_hist: [wgpu::TextureView; 2],
+    gi_hdepth: [wgpu::TextureView; 2],
+    gi_filt: [wgpu::TextureView; 2],
     ldr: wgpu::Texture,
     ldr_view: wgpu::TextureView,
 }
@@ -80,6 +111,9 @@ struct Pipelines {
     lighting: wgpu::ComputePipeline,
     accumulate: wgpu::ComputePipeline,
     tonemap: wgpu::ComputePipeline,
+    ssgi_trace: wgpu::ComputePipeline,
+    ssgi_temporal: wgpu::ComputePipeline,
+    ssgi_filter: wgpu::ComputePipeline,
 }
 
 /// Owns all GPU resources for rendering one view.
@@ -93,6 +127,8 @@ pub struct Renderer {
     shadow_view: wgpu::TextureView,
     s_linear: wgpu::Sampler,
     s_shadow: wgpu::Sampler,
+    /// À-trous step sizes (1, 2, 4) as tiny uniform buffers.
+    filter_steps: [wgpu::Buffer; 3],
     scene: Option<SceneGpu>,
     frame_index: u32,
     accum: u32,
@@ -168,7 +204,15 @@ impl Renderer {
             compare: Some(wgpu::CompareFunction::LessEqual),
             ..Default::default()
         });
+        let filter_steps = [1i32, 2, 4].map(|st| {
+            d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("filter_step"),
+                contents: bytemuck::cast_slice(&[st, 0, 0, 0]),
+                usage: wgpu::BufferUsages::UNIFORM,
+            })
+        });
         Ok(Self {
+            filter_steps,
             settings,
             shaders,
             pipes,
@@ -199,7 +243,15 @@ impl Renderer {
             wgpu::TextureFormat::Rgba8Unorm,
             U::STORAGE_BINDING | U::COPY_SRC | U::TEXTURE_BINDING,
         );
+        let (hw, hh) = (w.div_ceil(2), h.div_ceil(2));
+        let half = |label: &str, f: wgpu::TextureFormat| view(&tex2d(d, label, hw, hh, f, st));
+        let r32 = wgpu::TextureFormat::R32Float;
         Targets {
+            radiance: view(&tex2d(d, "radiance", w, h, HDR, st)),
+            gi_raw: half("gi_raw", HDR),
+            gi_hist: [half("gi_hist0", HDR), half("gi_hist1", HDR)],
+            gi_hdepth: [half("gi_hdepth0", r32), half("gi_hdepth1", r32)],
+            gi_filt: [half("gi_filt0", HDR), half("gi_filt1", HDR)],
             depth: view(&tex2d(d, "depth", w, h, DEPTH, rt)),
             albedo: view(&tex2d(d, "albedo", w, h, wgpu::TextureFormat::Rgba8UnormSrgb, rt)),
             normal: view(&tex2d(d, "normal", w, h, HDR, rt)),
@@ -295,6 +347,9 @@ impl Renderer {
             lighting: compute(lib, "lighting.wgsl")?,
             accumulate: compute(lib, "accumulate.wgsl")?,
             tonemap: compute(lib, "tonemap.wgsl")?,
+            ssgi_trace: compute(lib, "ssgi_trace.wgsl")?,
+            ssgi_temporal: compute(lib, "ssgi_temporal.wgsl")?,
+            ssgi_filter: compute(lib, "ssgi_filter.wgsl")?,
         })
     }
 
@@ -485,7 +540,7 @@ impl Renderer {
             gi_dims: [scene.probe_dims[0], scene.probe_dims[1], scene.probe_dims[2], self.gi_cursor],
             vol_origin: v4(scene.vol_origin, scene.vol_voxel),
             vol_dims: [scene.vol_dims[0], scene.vol_dims[1], scene.vol_dims[2], per_frame],
-            debug: [self.settings.view as u32, self.accum, u32::from(still), 0],
+            debug: [self.settings.view as u32, self.accum, u32::from(still), self.settings.gi_mode as u32],
             ambient_tint: [look.ambient_tint[0], look.ambient_tint[1], look.ambient_tint[2], 0.0],
             sky_tint: [look.sky_tint[0], look.sky_tint[1], look.sky_tint[2], 0.0],
             shade_tint: [look.shade_tint[0], look.shade_tint[1], look.shade_tint[2], 0.0],
@@ -630,6 +685,83 @@ impl Renderer {
             p.set_bind_group(0, &bg, &[]);
             p.dispatch_workgroups(groups.0, groups.1, 1);
         }
+        // Screen-space GI (half res): trace -> temporal -> 3x à-trous. Result in gi_filt[1].
+        let ssgi_on = self.settings.gi_mode == GiMode::Screen && look.gi_strength > 0.0;
+        let half_groups = (w.div_ceil(2).div_ceil(8), h.div_ceil(2).div_ceil(8));
+        let (gsrc, gdst) = ((self.frame_index as usize + 1) % 2, self.frame_index as usize % 2);
+        if ssgi_on {
+            let tv = wgpu::BindingResource::TextureView;
+            let trace = self.bind(
+                d,
+                &self.pipes.ssgi_trace.get_bind_group_layout(0),
+                &[
+                    ub.clone(),
+                    tv(&t.depth),
+                    tv(&t.normal),
+                    tv(&t.radiance),
+                    tv(&scene.sdf_view),
+                    tv(&scene.alb_view),
+                    wgpu::BindingResource::Sampler(&self.s_linear),
+                    tv(&self.shadow_view),
+                    wgpu::BindingResource::Sampler(&self.s_shadow),
+                    self.sky_buf.as_entire_binding(),
+                    scene.probes.as_entire_binding(),
+                    tv(&t.gi_raw),
+                ],
+            );
+            let temporal = self.bind(
+                d,
+                &self.pipes.ssgi_temporal.get_bind_group_layout(0),
+                &[
+                    ub.clone(),
+                    tv(&t.gi_raw),
+                    tv(&t.depth),
+                    tv(&t.gi_hist[gsrc]),
+                    tv(&t.gi_hdepth[gsrc]),
+                    tv(&t.gi_hist[gdst]),
+                    tv(&t.gi_hdepth[gdst]),
+                ],
+            );
+            // à-trous chain: hist[gdst] -> filt0 -> filt1 -> filt0 ... ending in filt[1].
+            let chain = [
+                (&t.gi_hist[gdst], &t.gi_filt[1]),
+                (&t.gi_filt[1], &t.gi_filt[0]),
+                (&t.gi_filt[0], &t.gi_filt[1]),
+            ];
+            let filters: Vec<wgpu::BindGroup> = chain
+                .iter()
+                .zip(&self.filter_steps)
+                .map(|((src, dst), step)| {
+                    self.bind(
+                        d,
+                        &self.pipes.ssgi_filter.get_bind_group_layout(0),
+                        &[
+                            ub.clone(),
+                            tv(src),
+                            tv(&t.depth),
+                            tv(&t.normal),
+                            tv(dst),
+                            step.as_entire_binding(),
+                        ],
+                    )
+                })
+                .collect();
+            let mut p = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("ssgi"),
+                timestamp_writes: None,
+            });
+            p.set_pipeline(&self.pipes.ssgi_trace);
+            p.set_bind_group(0, &trace, &[]);
+            p.dispatch_workgroups(half_groups.0, half_groups.1, 1);
+            p.set_pipeline(&self.pipes.ssgi_temporal);
+            p.set_bind_group(0, &temporal, &[]);
+            p.dispatch_workgroups(half_groups.0, half_groups.1, 1);
+            p.set_pipeline(&self.pipes.ssgi_filter);
+            for bg in &filters {
+                p.set_bind_group(0, bg, &[]);
+                p.dispatch_workgroups(half_groups.0, half_groups.1, 1);
+            }
+        }
         // Lighting.
         {
             let bg = self.bind(
@@ -646,6 +778,8 @@ impl Renderer {
                     self.sky_buf.as_entire_binding(),
                     scene.probes.as_entire_binding(),
                     wgpu::BindingResource::TextureView(&t.hdr),
+                    wgpu::BindingResource::TextureView(&t.gi_filt[1]),
+                    wgpu::BindingResource::TextureView(&t.radiance),
                 ],
             );
             let mut p = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {

@@ -81,7 +81,16 @@ GTAO guidance. Our G1 iterations show the same DDGI weaknesses (flat, leaky cont
 **Decision.** Move primary diffuse GI to screen-space-first quarter-res rays with SDF-volume fallback, L1 SH, recurrent
 spatiotemporal denoiser; keep the probe grid as the radiance source for off-screen hits. Also adopt: shadow TAA
 (variance clip in shadow space), contact shadows, artist-directed sky gradients instead of the physical atmosphere.
-**Status.** Proposed; scheduled after the user's G1 review since it changes the lighting under review.
+**Status.** Accepted and implemented (2026-11-16, user: "proceed to the next steps"). `GiMode::Screen` is the default;
+`GOUACHE_GI=probes` keeps the ADR-003 path for A/B. Implementation (first version, simpler than shipped TG):
+- `ssgi_trace` (half res): 1 cosine ray/pixel/frame; screen march (20 exponential steps, ≤14 m, thickness test,
+  back-face reject) whose hits read **last frame's lit radiance** (written by `lighting` before haze), else SDF
+  sphere-trace shaded with sun + probe irradiance + fill lights, else sky gradient.
+- `ssgi_temporal`: reprojection + clip-depth disocclusion test, history length in alpha (still = true average).
+- `ssgi_filter`: 3 à-trous passes (1, 2, 4), depth-plane + normal weights, fading as history grows.
+- `lighting`: joint-bilateral upsample replaces the probe lookup; SSAO still multiplies (revisit with GTAO).
+**Not yet:** ReSTIR temporal/spatial reservoir reuse, variance-guided filtering, sky-visibility volume, moving-camera
+stability test (§12 shimmer metric). Cost: ~+3 ms/frame at 1080p on M5 Pro. Evidence: docs/shots/g1/gi_probes_vs_screen.png.
 
 ## ADR-011 Clean-room output may include Analyst-written algorithm sketches (amends MASTER_SPEC §0.5)
 **Context.** Prose-only findings (docs/STUDY/CLEANROOM/) are too vague for some algorithms (e.g. wall-path

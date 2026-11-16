@@ -40,8 +40,12 @@ _Last updated: 2026-11-16 (session 2: clean-room-driven G1 iterations 10-23; G1 
 - Evidence: docs/shots/g1/side_by_side_iter23.png, report_iter23.md, progress.png. Critic (iter 21): 2/2/3.
 - 23 of 25 iterations used on ref 01: next step is a technique change (ADR-010 GI), not more tuning.
 
-### Next (after user review)
-0. ADR-010: half-res screen-space GI with SDF fallback + temporal/spatial reuse + edge-aware denoiser; keep probes
+### Session 2 continued (user: "proceed to the next steps")
+- Sun az 115 / el 22 and softer PCSS (user review); DDGI probe relocation; terrain AO from 2-4 m curvature.
+- ADR-010 implemented: half-res SSGI is the default GI (GOUACHE_GI=probes for A/B). Evidence docs/shots/g1/*iter28*.
+
+### Next
+0. (done: ADR-010 first version) Then: half-res screen-space GI with SDF fallback + temporal/spatial reuse + edge-aware denoiser; keep probes
    for off-screen radiance. Then bloom + shadow-fraction exposure, TOD keyframe sequence (ADR-013 Next), GTAO,
    contact hardening (tighter shadow fit). 0.4 observation is still PARTIAL (seasons, materials, tool sequences).
 1. Critic items: sky void → warm gradient/painted backdrop ring; bloom + highlight roll-off; contact-hardening (SDSM/

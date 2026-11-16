@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use gouache_render::{GpuContext, RenderSettings, Renderer, ViewMode};
+use gouache_render::{GiMode, GpuContext, RenderSettings, Renderer, ViewMode};
 use gouache_world::{Bookmark, CameraSpec, Look, SceneDoc, load_json};
 
 #[derive(Parser)]
@@ -189,7 +189,12 @@ pub(crate) fn render_shot(
     let t_vol = t0.elapsed();
     let ctx = GpuContext::headless()?;
     let info = ctx.info();
-    let mut r = Renderer::new(&ctx, RenderSettings { width, height, view, ..Default::default() })?;
+    // GOUACHE_GI=probes|screen selects the primary GI technique (A/B comparisons, ADR-010).
+    let gi_mode = match std::env::var("GOUACHE_GI") {
+        Ok(v) => GiMode::parse(&v).with_context(|| format!("GOUACHE_GI must be probes|screen, got {v}"))?,
+        Err(_) => GiMode::default(),
+    };
+    let mut r = Renderer::new(&ctx, RenderSettings { width, height, view, gi_mode, ..Default::default() })?;
     r.set_scene(&ctx, &built.meshes, &vol);
     for i in 0..frames.max(1) {
         r.render(&ctx, camera, &look, true, i as f32 / 60.0);

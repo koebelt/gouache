@@ -13,6 +13,36 @@
 @group(0) @binding(7) var<storage, read> sky: array<vec4<f32>, 10>;
 @group(0) @binding(8) var<storage, read> probes: array<Probe>;
 @group(0) @binding(9) var out_hdr: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(10) var t_ssgi: texture_2d<f32>;
+@group(0) @binding(11) var out_radiance: texture_storage_2d<rgba16float, write>;
+
+// Joint-bilateral upsample of half-res SSGI: the 4 nearest half-res texels, bilinear x depth-plane x
+// normal weights (texel hp sampled the full-res pixel 2*hp).
+fn ssgi_upsample(px: vec2<i32>, world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    let half = vec2<i32>(textureDimensions(t_ssgi));
+    let res = vec2<i32>(frame.resolution.xy);
+    let g = (vec2<f32>(px) - 0.0) * 0.5;
+    let base = vec2<i32>(floor(g));
+    let f = g - vec2<f32>(base);
+    let dist = distance(world, frame.camera_pos.xyz);
+    var sum = vec3(0.0);
+    var wsum = 0.0;
+    for (var i = 0; i < 4; i++) {
+        let o = vec2(i & 1, i >> 1);
+        let q = clamp(base + o, vec2(0), half - 1);
+        let qpx = min(q * 2, res - 1);
+        let qd = textureLoad(t_depth, qpx, 0);
+        if (qd <= 0.0) { continue; }
+        let qw = world_from_depth((vec2<f32>(qpx) + 0.5) * frame.resolution.zw, qd, frame.inv_view_proj);
+        let qn = textureLoad(t_normal, qpx, 0).xyz;
+        let bl = select(1.0 - f, f, vec2<f32>(o) > vec2(0.5));
+        let plane = abs(dot(qw - world, n)) / (0.01 * dist + 0.02);
+        let w = (bl.x * bl.y + 1e-3) * exp(-plane) * pow(max(dot(n, qn), 0.0), 8.0) + 1e-6;
+        sum += textureLoad(t_ssgi, q, 0).rgb * w;
+        wsum += w;
+    }
+    return sum / wsum;
+}
 
 fn vogel(i: u32, n: u32, rot: f32) -> vec2<f32> {
     let r = sqrt((f32(i) + 0.5) / f32(n));
@@ -112,7 +142,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let ssao = mix(1.0, ao_s.r, frame.params.z);
     let bent = normalize(mix(n, ao_s.gba, 0.5));
     var indirect: vec3<f32>;
-    if (frame.params.y > 0.0) {
+    if (frame.params.y > 0.0 && frame.debug.w == 1u) {
+        // Screen-space-first GI (ADR-010): already includes occlusion by nearby geometry.
+        indirect = ssgi_upsample(px, world, n) * frame.params.y;
+    } else if (frame.params.y > 0.0) {
         indirect = gi_sample(world, n, bent, frame) * frame.params.y;
     } else {
         var sh: array<vec4<f32>, 9>;
@@ -125,6 +158,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     indirect *= mix(frame.shade_tint.rgb, vec3(1.0), sunlit);
     let fill = fill_light(frame, n) * occl;
     var color = albedo * (direct + back + indirect * occl + fill);
+
+    // Lit surface radiance for next frame's screen-space GI hits (before haze and debug views).
+    textureStore(out_radiance, px, vec4(color, 1.0));
 
     // Aerial perspective + diorama edge fade into a soft painted backdrop (MASTER_SPEC Phase 1).
     if (frame.debug.x == 0u) {

@@ -113,3 +113,12 @@ while sun-facing walls sit near white; ref grass likely gets translucency/sheen 
 (bloom/tonemap). (2) shadow_edge `ours_rect` has no cast shadow on open grass to point at: with the sun behind the
 camera our shadows fall behind blocks; the ref's courtyard shadow comes from an off-frame tree (content, G4).
 (3) far-hill GI blotches: probe grid limits → ADR-010.
+
+## ADR-010 screen-space GI (2026-11-16)
+| iter | change | result |
+|---|---|---|
+| 28 | **SSGI** (half-res screen march → SDF fallback, temporal + à-trous) replaces the probe lookup; **terrain painted AO from 2-4 m curvature** (was a 0.5 m Laplacian: the remaining mottling) | mottling gone; warm bounce at wall bases; whole-frame palette ΔE 3.96 |
+
+A/B: docs/shots/g1/gi_probes_vs_screen.png (top: indirect only; bottom: lit). Remaining: faint warm crease lines on
+mid-distance terrain (real concave bounce, slightly strong); frame low in contrast with near-white sunlit faces → bloom +
+highlight roll-off next.

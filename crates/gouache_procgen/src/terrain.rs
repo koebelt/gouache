@@ -109,9 +109,14 @@ impl Heightfield {
 
     /// Laplacian (positive in valleys/concave areas).
     pub fn curvature(&self, x: isize, z: isize) -> f32 {
+        self.curvature_at(x, z, 1)
+    }
+
+    /// Laplacian with a stencil of `r` cells: curvature at the scale of hollows, not of individual bumps.
+    pub fn curvature_at(&self, x: isize, z: isize, r: isize) -> f32 {
         let c = self.at(x, z);
-        (self.at(x + 1, z) + self.at(x - 1, z) + self.at(x, z + 1) + self.at(x, z - 1) - 4.0 * c)
-            / (self.cell * self.cell)
+        let d = self.cell * r as f32;
+        (self.at(x + r, z) + self.at(x - r, z) + self.at(x, z + r) + self.at(x, z - r) - 4.0 * c) / (d * d)
     }
 
     /// Build the render mesh with procedural vertex colouring.
@@ -125,7 +130,9 @@ impl Heightfield {
                 let wz = self.origin[1] + z as f32 * self.cell;
                 let nrm = self.normal(xi, zi);
                 let slope = 1.0 - nrm.y;
-                let curv = self.curvature(xi, zi);
+                // Painted AO follows hollows (~2-4 m), not per-sample bumps (which read as mottling).
+                let r = (2.0 / self.cell).round().max(1.0) as isize;
+                let curv = 0.5 * (self.curvature_at(xi, zi, r) + self.curvature_at(xi, zi, 2 * r));
                 let c = terrain_color(spec, wx, wz, slope);
                 // Concave areas collect a little painted-in occlusion.
                 let ao = (1.0 - (curv * 2.0).clamp(0.0, 0.35)).clamp(0.0, 1.0);
