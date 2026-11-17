@@ -358,9 +358,10 @@ impl Running {
             self.renderer.update_vertices(&self.ctx, 0, &v);
             let (heights, mask) = self.sculptor.full_rock_inputs();
             self.renderer.update_rock_rows(&self.ctx, 0, &heights, &mask);
-            self.renderer.reset_history();
-            self.wake();
         }
+        // Height changes ease in over the next frames (`Sculptor::anim_step` in `frame`).
+        self.renderer.reset_history();
+        self.wake();
     }
 
     fn save(&self) -> Result<()> {
@@ -402,7 +403,17 @@ impl Running {
                 }
             }
         }
-        let sculpting = self.sculpt(&cam);
+        // Animated undo/redo: ease the changed heights in (rock inputs follow through `take_rock_rect`).
+        let animating = match self.sculptor.anim_step(self.dt) {
+            Some(rows) => {
+                for (first, verts) in &rows {
+                    self.renderer.update_vertices(&self.ctx, *first, verts);
+                }
+                true
+            }
+            None => false,
+        };
+        let sculpting = self.sculpt(&cam) || animating;
         if moved || sculpting {
             self.still_frames = 0;
         }

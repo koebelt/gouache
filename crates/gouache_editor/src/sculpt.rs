@@ -106,6 +106,17 @@ impl Tool {
 /// Seconds between dabs while the cursor dwells (pressure feel independent of frame rate).
 const DWELL_INTERVAL: f32 = 1.0 / 30.0;
 
+/// Undo/redo height animation length (s).
+const UNDO_ANIM_S: f32 = 0.3;
+
+/// An undo/redo easing the changed area from the old heights to the replayed ones.
+struct UndoAnim {
+    rect: DirtyRect,
+    from: Vec<f32>,
+    to: Vec<f32>,
+    t: f32,
+}
+
 struct Active {
     stroke: BrushStroke,
     state: StrokeState,
@@ -157,6 +168,7 @@ pub struct Sculptor {
     rock_dirty: Option<DirtyRect>,
     /// Set when another rebuild was requested while one was running.
     rebuild_pending: bool,
+    anim: Option<UndoAnim>,
 }
 
 impl Sculptor {
@@ -177,6 +189,7 @@ impl Sculptor {
             worker: None,
             rock_dirty: None,
             rebuild_pending: false,
+            anim: None,
         }
     }
 
@@ -205,6 +218,13 @@ impl Sculptor {
 
     /// Begin a stroke at `p` (world x, z). `invert` turns raise into lower.
     pub fn begin(&mut self, p: Vec2, invert: bool) -> VertexRows {
+        // A running undo animation lands first, so the stroke starts from the replayed terrain.
+        let mut rows = self.anim_step(f32::INFINITY).unwrap_or_default();
+        rows.extend(self.begin_stroke(p, invert));
+        rows
+    }
+
+    fn begin_stroke(&mut self, p: Vec2, invert: bool) -> VertexRows {
         let tool = match (self.tool, invert) {
             (Tool::Raise, true) => Tool::Lower,
             (Tool::Lower, true) => Tool::Raise,
@@ -359,25 +379,79 @@ impl Sculptor {
         }
     }
 
-    /// Undo the last stroke (replays the rest). Returns the full terrain vertex buffer to upload.
+    /// Undo the last stroke (replays the rest). Returns the full terrain vertex buffer to upload now, or `None`
+    /// when nothing was undone or the change animates (drive it with [`Sculptor::anim_step`]).
     pub fn undo(&mut self) -> Option<Vec<Vertex>> {
         self.end();
+        self.anim_step(f32::INFINITY);
         let s = self.doc.terrain_edits.pop()?;
         self.redo.push(s);
-        Some(self.replay())
+        self.replay()
     }
 
-    /// Redo the last undone stroke.
+    /// Redo the last undone stroke (same return convention as [`Sculptor::undo`]).
     pub fn redo(&mut self) -> Option<Vec<Vertex>> {
+        self.anim_step(f32::INFINITY);
         let s = self.redo.pop()?;
         self.doc.terrain_edits.push(s);
-        Some(self.replay())
+        self.replay()
     }
 
-    fn replay(&mut self) -> Vec<Vertex> {
-        self.hf = gouache_buildings::scene_build::terrain(&self.doc);
+    /// Replay the strokes. Height changes animate (the old heights stay in place and ease to the new ones);
+    /// colour-only changes (paint) upload at once.
+    fn replay(&mut self) -> Option<Vec<Vertex>> {
+        let old = std::mem::replace(&mut self.hf, gouache_buildings::scene_build::terrain(&self.doc));
         self.request_rebuild();
-        self.hf.mesh(&self.doc.terrain).vertices
+        let n = self.hf.n;
+        let mut rect: Option<DirtyRect> = None;
+        for (i, (a, b)) in old.h.iter().zip(&self.hf.h).enumerate() {
+            if a.to_bits() != b.to_bits() {
+                let (x, z) = (i % n, i / n);
+                let r = DirtyRect { x0: x, z0: z, x1: x, z1: z };
+                rect = Some(rect.map_or(r, |d| d.union(r)));
+            }
+        }
+        let Some(rect) = rect else { return Some(self.hf.mesh(&self.doc.terrain).vertices) };
+        let (mut from, mut to) = (Vec::new(), Vec::new());
+        for z in rect.z0..=rect.z1 {
+            let row = z * n;
+            from.extend_from_slice(&old.h[row + rect.x0..=row + rect.x1]);
+            to.extend_from_slice(&self.hf.h[row + rect.x0..=row + rect.x1]);
+        }
+        self.anim = Some(UndoAnim { rect, from, to, t: 0.0 });
+        // Start from what is on screen.
+        self.set_rect_heights(0.0);
+        // Water and paint may differ outside the height change: their colours are refreshed when the ease lands.
+        None
+    }
+
+    /// Write the animation's rectangle at ease parameter `k` (0 = old heights, 1 = replayed).
+    fn set_rect_heights(&mut self, k: f32) {
+        let Some(a) = &self.anim else { return };
+        let (n, w) = (self.hf.n, a.rect.x1 - a.rect.x0 + 1);
+        for (j, (f, t)) in a.from.iter().zip(&a.to).enumerate() {
+            let (x, z) = (a.rect.x0 + j % w, a.rect.z0 + j / w);
+            self.hf.h[z * n + x] = if k >= 1.0 { *t } else { f + (t - f) * k };
+        }
+    }
+
+    /// Advance the undo animation by `dt` seconds: vertex rows to upload (and rock inputs marked dirty), or
+    /// `None` when nothing animates. `f32::INFINITY` lands it immediately.
+    pub fn anim_step(&mut self, dt: f32) -> Option<VertexRows> {
+        let a = self.anim.as_mut()?;
+        a.t = (a.t + dt / UNDO_ANIM_S).min(1.0);
+        let (t, rect) = (a.t, a.rect);
+        self.set_rect_heights(t * t * (3.0 - 2.0 * t));
+        self.rock_dirty = Some(self.rock_dirty.map_or(rect, |r| r.union(rect)));
+        let mut rows = self.rows(rect);
+        if t >= 1.0 {
+            self.anim = None;
+            // Landed: refresh every vertex (paint/water of the replay may reach beyond the height change).
+            rows = vec![(0, self.hf.mesh(&self.doc.terrain).vertices)];
+            let n = self.hf.n - 1;
+            self.rock_dirty = Some(DirtyRect { x0: 0, z0: 0, x1: n, z1: n });
+        }
+        Some(rows)
     }
 
     fn request_rebuild(&mut self) {
@@ -407,5 +481,48 @@ impl Sculptor {
             self.request_rebuild();
         }
         Some(r)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sculptor() -> Sculptor {
+        let mut doc: SceneDoc = serde_json::from_str(r#"{"name": "test"}"#).expect("minimal scene");
+        doc.terrain.size_m = 40.0;
+        doc.terrain.cell_m = 0.5;
+        let hf = gouache_buildings::scene_build::terrain(&doc);
+        Sculptor::new(doc, hf)
+    }
+
+    #[test]
+    fn undo_eases_from_the_old_heights_to_the_replay() {
+        let mut s = sculptor();
+        let base = s.hf.h.clone();
+        s.begin(Vec2::ZERO, false);
+        for _ in 0..30 {
+            s.drag(Vec2::ZERO, DWELL_INTERVAL);
+        }
+        s.end();
+        let raised = s.hf.h.clone();
+        let i = raised
+            .iter()
+            .zip(&base)
+            .map(|(a, b)| a - b)
+            .enumerate()
+            .fold((0, 0.0), |m, (i, d)| if d > m.1 { (i, d) } else { m });
+        assert!(i.1 > 0.5, "the stroke raised the ground ({})", i.1);
+        assert!(s.undo().is_none(), "a height change animates");
+        assert_eq!(s.hf.h[i.0], raised[i.0], "starts from what is on screen");
+        s.anim_step(UNDO_ANIM_S * 0.5).expect("animating");
+        let mid = s.hf.h[i.0];
+        assert!(mid < raised[i.0] && mid > base[i.0], "eases in between ({mid})");
+        s.anim_step(f32::INFINITY).expect("lands");
+        assert!(s.anim_step(0.1).is_none(), "done");
+        assert!(
+            s.hf.h.iter().zip(&base).all(|(a, b)| a.to_bits() == b.to_bits()),
+            "lands exactly on the replay"
+        );
     }
 }
