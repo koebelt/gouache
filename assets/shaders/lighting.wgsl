@@ -132,7 +132,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let n = normalize(nt.xyz);
     let view_z = frame.camera_pos.w / depth;
     let grazing = 1.0 / max(dot(n, normalize(frame.camera_pos.xyz - world)), 0.12);
-    let albedo = a.rgb;
+    // Clay view (debug 5): the full lit pipeline with a neutral white-ish albedo, like TG's clay render style.
+    let clay = frame.debug.x == 5u;
+    let albedo = select(a.rgb, vec3(0.72), clay);
     let baked_ao = a.a;
     let translucency = nt.a;
     let noise = fract(ign(vec2<f32>(gid.xy)) + frame.jitter.z * 0.618034);
@@ -170,7 +172,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     textureStore(out_radiance, px, vec4(color, sunlit));
 
     // Aerial perspective + diorama edge fade into a soft painted backdrop (MASTER_SPEC Phase 1).
-    if (frame.debug.x == 0u) {
+    if (frame.debug.x == 0u || clay) {
         let to_cam = world - frame.camera_pos.xyz;
         let dist = length(to_cam);
         let vdir = to_cam / max(dist, 1e-3);

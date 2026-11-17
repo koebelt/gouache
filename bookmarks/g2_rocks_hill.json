@@ -1,0 +1,17 @@
+{
+ "name": "g2_rocks_hill",
+ "scene": "scenes/g2_rocks.json",
+ "camera": {
+  "eye": [
+   30.0,
+   20.0,
+   30.0
+  ],
+  "target": [
+   0.0,
+   3.0,
+   0.0
+  ],
+  "fov_y_deg": 40.0
+ }
+}

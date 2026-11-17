@@ -47,10 +47,10 @@ impl Default for RockSpec {
             slope_full: 1.0,
             noise_freq: 0.12,
             noise_amount: 0.35,
-            shore_width: 1.5,
-            shore_amount: 0.8,
+            shore_width: 2.5,
+            shore_amount: 1.0,
             query_threshold: 0.3,
-            cell_size: 3.5,
+            cell_size: 2.5,
             ring_fraction: 0.2,
             seed: 1,
         }

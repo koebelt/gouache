@@ -123,6 +123,9 @@ struct Pipelines {
     sky_sh: wgpu::ComputePipeline,
     shadow: wgpu::RenderPipeline,
     gbuffer: wgpu::RenderPipeline,
+    /// Rock slabs: same vertex stage, rock material fragment (ADR-015).
+    gbuffer_rock: wgpu::RenderPipeline,
+    rocks_drape: wgpu::ComputePipeline,
     gi_update: wgpu::ComputePipeline,
     ssao: wgpu::ComputePipeline,
     lighting: wgpu::ComputePipeline,
@@ -155,6 +158,7 @@ pub struct Renderer {
     scene: Option<SceneGpu>,
     profiler: Option<GpuProfiler>,
     brush: Option<[f32; 3]>,
+    rocks: Option<RockGpu>,
     frame_index: u32,
     accum: u32,
     gi_cursor: u32,
@@ -184,6 +188,42 @@ fn tex2d(
 
 fn view(t: &wgpu::Texture) -> wgpu::TextureView {
     t.create_view(&wgpu::TextureViewDescriptor::default())
+}
+
+/// Rock drape uniforms (must match `RockUniforms` in rocks_drape.wgsl).
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct RockUniforms {
+    grid: [f32; 4],
+    slab: [f32; 4],
+    crack: [f32; 4],
+    misc: [f32; 4],
+    color: [f32; 4],
+    dust: [f32; 4],
+    counts: [u32; 4],
+}
+
+/// GPU resources of the rock slabs (ADR-015).
+struct RockGpu {
+    verts: wgpu::Buffer,
+    tris: wgpu::Buffer,
+    out: wgpu::Buffer,
+    tri_count: u32,
+    n: u32,
+    grid: [f32; 3],
+    height: wgpu::Texture,
+    mask: wgpu::Texture,
+    height_view: wgpu::TextureView,
+    mask_view: wgpu::TextureView,
+    uniforms: wgpu::Buffer,
+    /// Inputs changed since the last drape.
+    dirty: std::cell::Cell<bool>,
+    /// Look used for the last drape (re-drape when it changes).
+    last_look: std::cell::Cell<Option<gouache_world::RockLook>>,
+}
+
+fn rows_f16(mask: &[[f32; 4]]) -> Vec<u16> {
+    mask.iter().flat_map(|m| m.map(f32_to_f16)).collect()
 }
 
 impl Renderer {
@@ -244,6 +284,7 @@ impl Renderer {
         let profiler = if settings.profile { GpuProfiler::new(d, &ctx.queue) } else { None };
         Ok(Self {
             brush: None,
+            rocks: None,
             profiler,
             filter_steps,
             settings,
@@ -331,6 +372,33 @@ impl Renderer {
             attributes: &wgpu::vertex_attr_array![0 => Float32x3],
         };
         let gm = lib.module(d, "gbuffer.wgsl")?;
+        let gbuffer_rock = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("gbuffer_rock"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &gm,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[Some(vertex_layout.clone())],
+            },
+            primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Greater),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &gm,
+                entry_point: Some("fs_rock"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::TextureFormat::Rgba8UnormSrgb.into()), Some(HDR.into())],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
         let gbuffer = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("gbuffer"),
             layout: None,
@@ -386,6 +454,8 @@ impl Renderer {
             sky_sh: compute(lib, "sky_sh.wgsl")?,
             shadow,
             gbuffer,
+            gbuffer_rock,
+            rocks_drape: compute(lib, "rocks_drape.wgsl")?,
             gi_update: compute(lib, "gi_update.wgsl")?,
             ssao: compute(lib, "ssao.wgsl")?,
             lighting: compute(lib, "lighting.wgsl")?,
@@ -514,6 +584,93 @@ impl Renderer {
             let offset = u64::from(first) * std::mem::size_of::<Vertex>() as u64;
             ctx.queue.write_buffer(&scene.vbuf, offset, bytemuck::cast_slice(vertices));
         }
+    }
+
+    /// Install the rock layer and its inputs: terrain heights and rock mask samples ([amount, path, shore, water])
+    /// on the same `n`×`n` grid (origin, cell). Re-drapes on the next frame.
+    pub fn set_rocks(
+        &mut self,
+        ctx: &GpuContext,
+        layer: &gouache_procgen::RockLayer,
+        grid: ([f32; 2], f32, u32),
+        heights: &[f32],
+        mask: &[[f32; 4]],
+    ) {
+        let d = &ctx.device;
+        let (origin, cell, n) = grid;
+        let storage = |label: &str, bytes: &[u8]| {
+            d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents: bytes,
+                usage: wgpu::BufferUsages::STORAGE,
+            })
+        };
+        let verts = storage("rock_verts", bytemuck::cast_slice(&layer.vertices));
+        let tris = storage("rock_tris", bytemuck::cast_slice(&layer.tris));
+        let tri_count = layer.tris.len() as u32;
+        let out = d.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("rock_out"),
+            size: u64::from(tri_count.max(1)) * 3 * std::mem::size_of::<Vertex>() as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::VERTEX,
+            mapped_at_creation: false,
+        });
+        let tex = |label: &str, f: wgpu::TextureFormat| {
+            tex2d(d, label, n, n, f, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST)
+        };
+        let height = tex("rock_height", wgpu::TextureFormat::R32Float);
+        let mask_t = tex("rock_mask", wgpu::TextureFormat::Rgba16Float);
+        let uniforms = d.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("rock_uniforms"),
+            size: std::mem::size_of::<RockUniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.rocks = Some(RockGpu {
+            verts,
+            tris,
+            out,
+            tri_count,
+            n,
+            grid: [origin[0], origin[1], cell],
+            height_view: view(&height),
+            mask_view: view(&mask_t),
+            height,
+            mask: mask_t,
+            uniforms,
+            dirty: std::cell::Cell::new(true),
+            last_look: std::cell::Cell::new(None),
+        });
+        self.update_rock_rows(ctx, 0, heights, mask);
+    }
+
+    /// Overwrite full-width grid rows starting at row `z0` (heights and mask samples, row-major).
+    pub fn update_rock_rows(&mut self, ctx: &GpuContext, z0: u32, heights: &[f32], mask: &[[f32; 4]]) {
+        let Some(r) = &self.rocks else { return };
+        let rows = (heights.len() as u32 / r.n.max(1)).min(r.n.saturating_sub(z0));
+        if rows == 0 || mask.len() < (rows * r.n) as usize {
+            return;
+        }
+        let write = |t: &wgpu::Texture, bytes: &[u8], bpp: u32| {
+            ctx.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: t,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x: 0, y: z0, z: 0 },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                bytes,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(r.n * bpp),
+                    rows_per_image: Some(rows),
+                },
+                wgpu::Extent3d { width: r.n, height: rows, depth_or_array_layers: 1 },
+            );
+        };
+        let cells = (rows * r.n) as usize;
+        write(&r.height, bytemuck::cast_slice(&heights[..cells]), 4);
+        write(&r.mask, bytemuck::cast_slice(&rows_f16(&mask[..cells])), 8);
+        r.dirty.set(true);
     }
 
     /// Brush cursor ring drawn on surfaces: (world x, z, radius), or `None` to hide it.
@@ -668,6 +825,43 @@ impl Renderer {
             p.set_bind_group(0, &bg, &[]);
             p.dispatch_workgroups(1, 1, 1);
         }
+        // Rock drape (only when inputs or the rock look changed).
+        if let Some(r) = &self.rocks
+            && (r.dirty.get() || r.last_look.get() != Some(look.rocks))
+        {
+            let rl = &look.rocks;
+            let u = RockUniforms {
+                grid: [r.grid[0], r.grid[1], r.grid[2], r.n as f32],
+                slab: [rl.slab[0], rl.slab[1], rl.ring_pull, rl.keep],
+                crack: [rl.crack[0], rl.crack[1], rl.bias[0], rl.bias[1]],
+                misc: [rl.path_sink, rl.shore_dip, rl.lump, 7.0],
+                color: [rl.color[0], rl.color[1], rl.color[2], rl.jitter],
+                dust: [rl.dust[0], rl.dust[1], rl.dust[2], rl.dust_amount],
+                counts: [r.tri_count, 0, 0, 0],
+            };
+            ctx.queue.write_buffer(&r.uniforms, 0, bytemuck::bytes_of(&u));
+            let bg = self.bind(
+                d,
+                &self.pipes.rocks_drape.get_bind_group_layout(0),
+                &[
+                    r.uniforms.as_entire_binding(),
+                    r.verts.as_entire_binding(),
+                    r.tris.as_entire_binding(),
+                    wgpu::BindingResource::TextureView(&r.height_view),
+                    wgpu::BindingResource::TextureView(&r.mask_view),
+                    r.out.as_entire_binding(),
+                ],
+            );
+            let mut p = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("rocks_drape"),
+                timestamp_writes: self.profiler.as_ref().map(|p| p.compute(slot::ROCKS)),
+            });
+            p.set_pipeline(&self.pipes.rocks_drape);
+            p.set_bind_group(0, &bg, &[]);
+            p.dispatch_workgroups(r.tri_count.div_ceil(64), 1, 1);
+            r.dirty.set(false);
+            r.last_look.set(Some(look.rocks));
+        }
         // Shadow map.
         {
             let bg = self.bind(d, &self.pipes.shadow.get_bind_group_layout(0), std::slice::from_ref(&ub));
@@ -691,6 +885,10 @@ impl Renderer {
             p.set_vertex_buffer(0, scene.vbuf.slice(..));
             p.set_index_buffer(scene.ibuf.slice(..), wgpu::IndexFormat::Uint32);
             p.draw_indexed(0..scene.index_count, 0, 0..1);
+            if let Some(r) = &self.rocks {
+                p.set_vertex_buffer(0, r.out.slice(..));
+                p.draw(0..r.tri_count * 3, 0..1);
+            }
         }
         // G-buffer.
         {
@@ -732,6 +930,17 @@ impl Renderer {
             p.set_vertex_buffer(0, scene.vbuf.slice(..));
             p.set_index_buffer(scene.ibuf.slice(..), wgpu::IndexFormat::Uint32);
             p.draw_indexed(0..scene.index_count, 0, 0..1);
+            if let Some(r) = &self.rocks {
+                let rbg = self.bind(
+                    d,
+                    &self.pipes.gbuffer_rock.get_bind_group_layout(0),
+                    std::slice::from_ref(&ub),
+                );
+                p.set_pipeline(&self.pipes.gbuffer_rock);
+                p.set_bind_group(0, &rbg, &[]);
+                p.set_vertex_buffer(0, r.out.slice(..));
+                p.draw(0..r.tri_count * 3, 0..1);
+            }
         }
         let groups = (w.div_ceil(8), h.div_ceil(8));
         // GI probe update.

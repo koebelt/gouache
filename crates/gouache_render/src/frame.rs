@@ -55,6 +55,8 @@ pub enum ViewMode {
     Shadow = 3,
     /// World normals.
     Normals = 4,
+    /// Full lighting with a neutral clay albedo (form and light only).
+    Clay = 5,
 }
 
 impl ViewMode {
@@ -66,6 +68,7 @@ impl ViewMode {
             "ao" => Self::Occlusion,
             "shadow" => Self::Shadow,
             "normals" => Self::Normals,
+            "clay" => Self::Clay,
             _ => return None,
         })
     }

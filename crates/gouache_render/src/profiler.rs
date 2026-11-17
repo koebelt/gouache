@@ -2,7 +2,7 @@
 //! exposes `TIMESTAMP_QUERY`). Opt-in: reading results back stalls, so only benchmarks enable it.
 
 /// Fixed pass slots, in frame order. Each slot owns a begin and an end query.
-pub const PASSES: [&str; 11] = [
+pub const PASSES: [&str; 12] = [
     "sky_sh",
     "shadow",
     "gbuffer",
@@ -14,6 +14,7 @@ pub const PASSES: [&str; 11] = [
     "exposure",
     "bloom",
     "tonemap",
+    "rocks",
 ];
 
 /// Pass slot indices (into [`PASSES`]).
@@ -30,6 +31,7 @@ pub mod slot {
     pub const EXPOSURE: u32 = 8;
     pub const BLOOM: u32 = 9;
     pub const TONEMAP: u32 = 10;
+    pub const ROCKS: u32 = 11;
 }
 
 const QUERIES: u32 = PASSES.len() as u32 * 2;

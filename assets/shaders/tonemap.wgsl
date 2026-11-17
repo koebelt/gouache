@@ -11,7 +11,7 @@
 
 // Editor brush cursor, drawn after TAA so it never ghosts: soft ring at the radius + faint lift inside.
 fn brush_overlay(o: vec3<f32>, px: vec2<i32>, uv: vec2<f32>) -> vec3<f32> {
-    if (frame.brush.w < 0.5 || frame.debug.x != 0u) { return o; }
+    if (frame.brush.w < 0.5 || (frame.debug.x != 0u && frame.debug.x != 5u)) { return o; }
     let d0 = textureLoad(t_depth, px, 0);
     if (d0 <= 0.0) { return o; }
     let world = world_from_depth(uv, d0, frame.inv_view_proj);

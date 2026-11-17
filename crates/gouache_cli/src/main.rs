@@ -42,7 +42,7 @@ enum Cmd {
         /// Accumulated frames (GI convergence + supersampling).
         #[arg(long, default_value_t = 96)]
         frames: u32,
-        /// View mode: lit, indirect, ao, shadow, normals.
+        /// View mode: lit, indirect, ao, shadow, normals, clay.
         #[arg(long, default_value = "lit")]
         view: String,
         /// Look override JSON (merged over scene look).
@@ -251,6 +251,19 @@ fn main() -> Result<()> {
     Ok(())
 }
 
+/// Install the scene's rock slabs (layer + heights + mask) into a renderer, if rocks are enabled.
+pub(crate) fn install_rocks(
+    r: &mut Renderer,
+    ctx: &GpuContext,
+    doc: &SceneDoc,
+    hf: &gouache_procgen::Heightfield,
+) {
+    if let Some(layer) = gouache_buildings::scene_build::rock_layer(doc, hf) {
+        let mask = hf.rock_grid(&doc.terrain.rocks);
+        r.set_rocks(ctx, &layer, (hf.origin, hf.cell, hf.n as u32), &hf.h, &mask);
+    }
+}
+
 /// Render a scene file from a camera; returns tightly packed RGBA8.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_shot(
@@ -286,6 +299,7 @@ pub(crate) fn render_shot(
     };
     let mut r = Renderer::new(&ctx, RenderSettings { width, height, view, gi_mode, ..Default::default() })?;
     r.set_scene(&ctx, &built.meshes, &vol);
+    install_rocks(&mut r, &ctx, &doc, &built.heightfield);
     // GOUACHE_BRUSH="x,z,radius" draws the editor's brush ring (documentation shots).
     if let Ok(b) = std::env::var("GOUACHE_BRUSH") {
         let v: Vec<f32> =

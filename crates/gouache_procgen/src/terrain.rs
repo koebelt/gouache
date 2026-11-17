@@ -265,7 +265,13 @@ fn terrain_color(
     // Ground under the rock slabs (same mask as the slabs, so they agree): gravelly rock colour. With rocks disabled,
     // the old slope rule (noise-broken threshold) still gives steep ground a rocky tone.
     if spec.rocks.enabled {
-        c = mix3(c, spec.rock, smoothstep(0.05, 0.6, rock.amount) * 0.85);
+        // Ground under slabs shows only in the joints: a dark crevice tone so cracks read as shadowed lines.
+        let crevice = [spec.rock[0] * 0.45, spec.rock[1] * 0.42, spec.rock[2] * 0.42];
+        // Shore ground is damp mud rather than crevice-dark (slabs cover it only partly).
+        let under = smoothstep(0.05, 0.6, rock.amount) * (1.0 - 0.7 * rock.shore);
+        c = mix3(c, crevice, under * 0.9);
+        let mud = [spec.dirt[0] * 0.62, spec.dirt[1] * 0.58, spec.dirt[2] * 0.55];
+        c = mix3(c, mud, rock.shore * 0.6);
     } else {
         let jag = fbm2(x * 0.12, z * 0.12, spec.seed ^ 0x2b, 3, 2.0, 0.5) * 0.08;
         c = mix3(c, spec.rock, smoothstep(0.22 + jag, 0.38 + jag, slope));

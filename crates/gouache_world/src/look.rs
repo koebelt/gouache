@@ -53,6 +53,8 @@ pub struct Look {
     /// Shadow-aware exposure: stops added per unit of (0.5 - mean sunlit fraction of the frame). Sun-dominated
     /// frames are pulled down, shaded frames lifted (CLEANROOM LIGHTING_AND_TIME §8). 0 = off.
     pub sunlit_exposure_stops: f32,
+    /// Rock slab rendering (drape + material); the rock *mask* lives in the scene (`TerrainSpec.rocks`).
+    pub rocks: RockLook,
     /// Time of day. When set, `resolved()` derives sun direction/tint/intensity, sky colours and haze from
     /// the keyframe sequence and the solar position, overriding those fields.
     pub time: Option<TimeOfDay>,
@@ -82,7 +84,57 @@ impl Default for Look {
             saturation: 1.0,
             bloom: 0.05,
             sunlit_exposure_stops: 0.5,
+            rocks: RockLook::default(),
             time: None,
+        }
+    }
+}
+
+/// Rock slab look (ROCKS_ON_SLOPES.md §5, §8.7: rough ranges). Calibrated with the Reference-Match Loop.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RockLook {
+    /// Slab extrusion along the terrain normal (m) at full rock, min..max per cell ("a fraction of a metre to ~1 m").
+    pub slab: [f32; 2],
+    /// Border-ring pull in/down along the normal (m).
+    pub ring_pull: f32,
+    /// Crack jitter toward the centroid (m), min..max per cell ("centimetres").
+    pub crack: [f32; 2],
+    /// Vertical bias (m) at no rock .. full rock (sink edges into the ground, raise strong rock).
+    pub bias: [f32; 2],
+    /// Paths push rock down this far (m): paths always win.
+    pub path_sink: f32,
+    /// Shore band dips rock this far (m): banks sit at the waterline.
+    pub shore_dip: f32,
+    /// Surface lumps on non-corner vertices (m).
+    pub lump: f32,
+    /// Keep a triangle if any vertex has at least this much rock.
+    pub keep: f32,
+    /// Rock base colour (sRGB) and per-cell brightness/hue jitter.
+    pub color: [f32; 3],
+    /// Per-cell colour jitter (fraction).
+    pub jitter: f32,
+    /// Dust/snow colour on upward faces (sRGB).
+    pub dust: [f32; 3],
+    /// Dust amount on fully upward faces.
+    pub dust_amount: f32,
+}
+
+impl Default for RockLook {
+    fn default() -> Self {
+        Self {
+            slab: [0.05, 0.35],
+            ring_pull: 0.12,
+            crack: [0.01, 0.05],
+            bias: [-0.12, 0.05],
+            path_sink: 0.8,
+            shore_dip: 0.2,
+            lump: 0.04,
+            keep: 0.06,
+            color: [0.66, 0.62, 0.55],
+            jitter: 0.12,
+            dust: [0.82, 0.74, 0.55],
+            dust_amount: 0.35,
         }
     }
 }

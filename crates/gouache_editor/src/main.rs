@@ -217,6 +217,10 @@ impl EditorApp {
         let vol = gouache_render::volume::build_volume(Some(&built.heightfield), &built.meshes, 0.5, 384);
         let mut renderer = Renderer::new(&ctx, RenderSettings { width: w, height: h, ..Default::default() })?;
         renderer.set_scene(&ctx, &built.meshes, &vol);
+        if let Some(layer) = gouache_buildings::scene_build::rock_layer(&doc, &hf) {
+            let mask = hf.rock_grid(&doc.terrain.rocks);
+            renderer.set_rocks(&ctx, &layer, (hf.origin, hf.cell, hf.n as u32), &hf.h, &mask);
+        }
         let mut shaders = ShaderLibrary::new(ShaderLibrary::default_root());
         let blit = build_blit(&ctx.device, &mut shaders, format)?;
         let panel = Panel::new(&window, &ctx.device, format);

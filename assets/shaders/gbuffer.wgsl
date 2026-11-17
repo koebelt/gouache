@@ -46,3 +46,48 @@ fn fs(i: VsOut, @builtin(front_facing) ff: bool) -> GOut {
     o.normal = vec4(n, i.params.y);
     return o;
 }
+
+// ---- Rock slabs (ROCKS_ON_SLOPES.md §6, ADR-015) ----
+// Vertex data from rocks_drape.wgsl: color = per-cell sRGB albedo (+ AO in alpha); params.xy = barycentric
+// corner, params.z = rim-edge bits * 36 / 255, params.w = top flag.
+
+fn rhash(p: vec3<i32>) -> f32 {
+    let h = hash_u32(u32(p.x) * 73856093u ^ u32(p.y) * 19349663u ^ u32(p.z) * 83492791u);
+    return f32(h >> 8u) * (1.0 / 16777216.0);
+}
+
+// Smooth 3D value noise in [0, 1].
+fn vnoise3(p: vec3<f32>) -> f32 {
+    let i = vec3<i32>(floor(p));
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let x00 = mix(rhash(i), rhash(i + vec3(1, 0, 0)), u.x);
+    let x10 = mix(rhash(i + vec3(0, 1, 0)), rhash(i + vec3(1, 1, 0)), u.x);
+    let x01 = mix(rhash(i + vec3(0, 0, 1)), rhash(i + vec3(1, 0, 1)), u.x);
+    let x11 = mix(rhash(i + vec3(0, 1, 1)), rhash(i + vec3(1, 1, 1)), u.x);
+    return mix(mix(x00, x10, u.y), mix(x01, x11, u.y), u.z);
+}
+
+@fragment
+fn fs_rock(i: VsOut) -> GOut {
+    let n = normalize(i.normal);
+    let p = i.world;
+    // Solid procedural rock: multi-octave grain + soft horizontal strata broken by low-frequency noise.
+    let grain = vnoise3(p * 2.1) * 0.55 + vnoise3(p * 5.3) * 0.3 + vnoise3(p * 13.0) * 0.15;
+    let strata = 0.5 + 0.5 * sin(p.y * 6.0 + vnoise3(p * 0.7) * 5.0);
+    var albedo = srgb_to_linear(i.color.rgb) * (0.82 + 0.3 * grain) * (0.93 + 0.1 * strata);
+    // Slab outline: distance to rim edges from barycentrics (edge j is opposite vertex j+2).
+    let bary = vec3(i.params.x, i.params.y, 1.0 - i.params.x - i.params.y);
+    let bits = u32(round(i.params.z * 255.0 / 36.0));
+    var rim = 1.0;
+    for (var j = 0u; j < 3u; j++) {
+        if (((bits >> j) & 1u) != 0u) { rim = min(rim, bary[(j + 2u) % 3u]); }
+    }
+    let accent = 1.0 - smoothstep(0.0, 0.08, rim);
+    let top = i.params.w > 0.5;
+    albedo *= select(1.0 - 0.22 * accent, 1.0 + 0.16 * accent, top);
+    var o: GOut;
+    o.albedo = vec4(clamp(albedo, vec3(0.0), vec3(1.0)), i.color.a);
+    o.normal = vec4(n, 0.0);
+    return o;
+}
