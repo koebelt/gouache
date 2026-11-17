@@ -217,9 +217,11 @@ impl EditorApp {
         let vol = gouache_render::volume::build_volume(Some(&built.heightfield), &built.meshes, 0.5, 384);
         let mut renderer = Renderer::new(&ctx, RenderSettings { width: w, height: h, ..Default::default() })?;
         renderer.set_scene(&ctx, &built.meshes, &vol);
-        if let Some(layer) = gouache_buildings::scene_build::rock_layer(&doc, &hf) {
+        let rock_layer = gouache_buildings::scene_build::rock_layer(&doc, &hf);
+        if let Some(layer) = &rock_layer {
             let mask = hf.rock_grid(&doc.terrain.rocks);
-            renderer.set_rocks(&ctx, &layer, (hf.origin, hf.cell, hf.n as u32), &hf.h, &mask);
+            let cells = layer.cell_weights(&hf, &doc.terrain.rocks);
+            renderer.set_rocks(&ctx, layer, (hf.origin, hf.cell, hf.n as u32), &hf.h, &mask, &cells);
         }
         let mut shaders = ShaderLibrary::new(ShaderLibrary::default_root());
         let blit = build_blit(&ctx.device, &mut shaders, format)?;
@@ -250,7 +252,11 @@ impl EditorApp {
             cpu_ms: 0.0,
             exit_after: std::env::var("GOUACHE_EDITOR_EXIT_AFTER").ok().and_then(|v| v.parse().ok()),
             frames: 0,
-            sculptor: Sculptor::new(doc, hf),
+            sculptor: {
+                let mut s = Sculptor::new(doc, hf);
+                s.rock_layer = rock_layer;
+                s
+            },
             scene_path: PathBuf::from(&bm.scene),
             dt: 0.0,
             sculpt_ms: 0.0,
@@ -328,6 +334,11 @@ impl Running {
         for (first, verts) in &rows {
             self.renderer.update_vertices(&self.ctx, *first, verts);
         }
+        // Rocks follow the sculpt live: upload the edited part of the heights + rock mask (re-drapes next frame).
+        if let Some((rect, heights, mask, cells)) = self.sculptor.take_rock_rect() {
+            self.renderer.update_rock_rect(&self.ctx, rect, &heights, &mask);
+            self.renderer.update_rock_cells(&self.ctx, &cells);
+        }
         if let Some(rb) = self.sculptor.poll_rebuild() {
             match rb.meshes {
                 Some(m) => self.renderer.set_scene(&self.ctx, &m, &rb.volume),
@@ -345,6 +356,9 @@ impl Running {
         let verts = if redo { self.sculptor.redo() } else { self.sculptor.undo() };
         if let Some(v) = verts {
             self.renderer.update_vertices(&self.ctx, 0, &v);
+            let (heights, mask) = self.sculptor.full_rock_inputs();
+            self.renderer.update_rock_rows(&self.ctx, 0, &heights, &mask);
+            self.renderer.update_rock_cells(&self.ctx, &self.sculptor.cell_weights());
             self.renderer.reset_history();
             self.wake();
         }

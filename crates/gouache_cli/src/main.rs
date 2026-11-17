@@ -260,7 +260,8 @@ pub(crate) fn install_rocks(
 ) {
     if let Some(layer) = gouache_buildings::scene_build::rock_layer(doc, hf) {
         let mask = hf.rock_grid(&doc.terrain.rocks);
-        r.set_rocks(ctx, &layer, (hf.origin, hf.cell, hf.n as u32), &hf.h, &mask);
+        let cells = layer.cell_weights(hf, &doc.terrain.rocks);
+        r.set_rocks(ctx, &layer, (hf.origin, hf.cell, hf.n as u32), &hf.h, &mask, &cells);
     }
 }
 

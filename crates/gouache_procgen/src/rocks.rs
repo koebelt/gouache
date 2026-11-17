@@ -37,6 +37,10 @@ pub struct RockSpec {
     pub ring_fraction: f32,
     /// Layer seed (combined with the tile id).
     pub seed: u32,
+    /// Fraction of cells kept where rock is full (the rest stay grass between slabs).
+    pub coverage: f32,
+    /// Side of the square rock layer around the terrain centre (m): the glade, not the whole backdrop.
+    pub extent: f32,
 }
 
 impl Default for RockSpec {
@@ -47,12 +51,14 @@ impl Default for RockSpec {
             slope_full: 1.0,
             noise_freq: 0.12,
             noise_amount: 0.35,
-            shore_width: 2.5,
+            shore_width: 3.0,
             shore_amount: 1.0,
             query_threshold: 0.3,
-            cell_size: 2.5,
+            cell_size: 1.8,
             ring_fraction: 0.2,
             seed: 1,
+            coverage: 0.85,
+            extent: 90.0,
         }
     }
 }
@@ -139,7 +145,8 @@ impl TerrainFeatures {
             inside = inside.max(1.0 - smooth(-0.3, 0.3, d));
             // Shore: a band just outside the edge, only where the bank is near the water level (not hilltops).
             let near_level = 1.0 - smooth(0.5, 2.0, h - w.level);
-            shore = shore.max((1.0 - smooth(0.0, shore_width, d.abs())) * near_level);
+            // Outward from the edge (the inside is water), full strength at the waterline.
+            shore = shore.max((1.0 - smooth(0.0, shore_width, d.max(0.0))) * near_level);
         }
         (inside, shore)
     }

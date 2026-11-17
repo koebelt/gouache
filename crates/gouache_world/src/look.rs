@@ -118,23 +118,29 @@ pub struct RockLook {
     pub dust: [f32; 3],
     /// Dust amount on fully upward faces.
     pub dust_amount: f32,
+    /// Corner rounding: each cell's corner vertices move this far toward its centroid (m).
+    pub fillet: f32,
+    /// Dome profile: rim height relative to the apex (1 = flat plate, lower = rounder stone).
+    pub rim_height: f32,
 }
 
 impl Default for RockLook {
     fn default() -> Self {
         Self {
-            slab: [0.05, 0.35],
-            ring_pull: 0.12,
-            crack: [0.01, 0.05],
+            slab: [0.04, 0.24],
+            ring_pull: 0.08,
+            crack: [0.01, 0.04],
             bias: [-0.12, 0.05],
             path_sink: 0.8,
-            shore_dip: 0.2,
+            shore_dip: 0.06,
             lump: 0.04,
             keep: 0.06,
-            color: [0.66, 0.62, 0.55],
+            color: [0.62, 0.60, 0.55],
             jitter: 0.12,
             dust: [0.82, 0.74, 0.55],
-            dust_amount: 0.35,
+            dust_amount: 0.2,
+            fillet: 0.22,
+            rim_height: 0.5,
         }
     }
 }

@@ -11,6 +11,7 @@ struct RockUniforms {
     misc: vec4<f32>,      // path sink, shore dip, lump, seed
     color: vec4<f32>,     // rock sRGB, per-cell jitter
     dust: vec4<f32>,      // dust sRGB, amount
+    shape: vec4<f32>,     // corner fillet (m), rim height (dome), -, -
     counts: vec4<u32>,    // triangle count
 };
 
@@ -23,9 +24,13 @@ struct RockTri { n0: u32, n1: u32, n2: u32, flags: u32 };
 @group(0) @binding(3) var t_height: texture_2d<f32>;
 @group(0) @binding(4) var t_mask: texture_2d<f32>;
 @group(0) @binding(5) var<storage, read_write> out_v: array<u32>;
+// Per cell: x = rock amount at the centroid, y = kept (CPU-selected, ADR-015).
+@group(0) @binding(6) var<storage, read> cells: array<vec2<f32>>;
 
 const V_RING: u32 = 1u;
 const V_CORNER: u32 = 2u;
+const V_MID: u32 = 4u;
+const V_CENTER: u32 = 8u;
 const T_TOP: u32 = 1u;
 const NO_NEIGHBOUR: u32 = 0xffffffffu;
 
@@ -105,31 +110,38 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (t >= ru.counts.x) { return; }
     let tri = tris[t];
     var pos: array<vec3<f32>, 3>;
-    var amount = 0.0;
     var tn = vec3(0.0);
+    let cw = cells[verts[t * 3u].cell];
+    // One strength per cell: slabs rise as units (no torn edges); only paths act per vertex. A kept cell is a stone,
+    // so it never drops below a visible strength (weak-mask cells, e.g. on banks, would otherwise sink underground).
+    let cell_rock = mix(0.6, 1.0, clamp(cw.x, 0.0, 1.0));
     for (var i = 0u; i < 3u; i++) {
         let v = verts[t * 3u + i];
         let r = hash01(v.cell * 2654435761u ^ u32(ru.misc.w));
         let r2 = hash01(v.cell * 40503u + 977u);
-        // Cracks: each cell shrinks toward its centroid by its own amount.
-        let xz = v.xz + v.dir * mix(ru.crack.x, ru.crack.y, r);
+        // Cracks: each cell shrinks toward its centroid; corners round off (fillet) so cells read as stones.
+        var xz = v.xz + v.dir * mix(ru.crack.x, ru.crack.y, r);
+        if ((v.flags & V_CORNER) != 0u) { xz += v.dir * ru.shape.x; }
         let m = mask_at(xz);
-        let rock = clamp(m.x, 0.0, 1.0);
-        amount = max(amount, rock);
+        let rock = cell_rock * (1.0 - clamp(m.y, 0.0, 1.0));
         let n = terrain_normal(xz);
         tn += n;
         var p = vec3(xz.x, height_at(xz), xz.y);
-        // Vertical bias: rock rises, rockless edges sink into the ground; paths always win; shore rock dips.
+        // Vertical bias: rock rises a little; paths always win; shore rock dips toward the waterline.
         p.y += mix(ru.crack.z, ru.crack.w, rock) - ru.misc.y * m.z - ru.misc.x * m.y;
-        // Extrude along the terrain normal: top out by a per-cell amount, border ring in/down.
+        // Dome profile along the terrain normal: apex, mid ring, rim (top) and the border ring pulled in/down.
         let ring = (v.flags & V_RING) != 0u;
-        let push = select(mix(ru.slab.x, ru.slab.y, r2), -ru.slab.z, ring);
+        var profile = ru.shape.y;
+        if ((v.flags & V_MID) != 0u) { profile = mix(ru.shape.y, 1.0, 0.75); }
+        if ((v.flags & V_CENTER) != 0u) { profile = 1.0; }
+        let push = select(mix(ru.slab.x, ru.slab.y, r2) * profile, -ru.slab.z, ring);
         p += n * push * rock;
         if ((v.flags & V_CORNER) == 0u) {
             p += n * ru.misc.z * rock * (vnoise2(xz * 1.3) - 0.5) * 2.0;
         }
         pos[i] = p;
     }
+    let amount = select(0.0, 1.0, cw.y > 0.5);
     let base = t * 3u;
     if (amount < ru.slab.w) {
         // Culled: degenerate triangle (no fragments, no NaNs).

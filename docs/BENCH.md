@@ -36,6 +36,19 @@ GPU frame time: p50 6.85 ms, p95 6.92 ms, p99 7.70 ms
 | half-res geometry buffer (n + view z) for the SSGI denoiser | 9.2 |
 | shared half_geo pass; upsamples use it | 7.6 |
 | PCSS 8+8 taps (temporally accumulated) | 6.85 |
+| rock slabs (ADR-015), G1 scene (almost no rock: cost is drawing culled triangles) | 7.24 |
+
+## Rock slabs (2026-11-17, scene g2_rocks, 1080p, re-drape forced every frame)
+| item | ms |
+|---|---|
+| drape compute (186,620 triangles, 64/workgroup) | 0.14 |
+| shadow pass (terrain + rocks) | 0.56 (was 0.16) |
+| G-buffer (terrain + rocks) | 0.53 (was 0.25) |
+| whole frame p50 | 7.08 |
+The drape is cheap enough to run every frame while sculpting (it only runs when inputs or the rock look change).
+Drawing every layer triangle, including culled (degenerate) ones, costs ~0.4 ms in shadow + G-buffer even on the G1
+scene. Next: compact kept triangles in the drape (atomic counter + `draw_indirect`, core WebGPU, Metal-safe) and
+restrict the layer to the glade rather than the full 150 m tile.
 
 **Status: over the 4 ms working budget.** Next: SSGI ~2 ms (screen march + SDF fallback), lighting ~2 ms (PCSS still
 ~1.5 ms: try a blocker-depth min/max mip so the search is one tap), GTAO ~1.1 ms.

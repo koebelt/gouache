@@ -40,6 +40,8 @@ pub fn run(bookmark: &Path, frames: u32, w: u32, h: u32, out: Option<&Path>) -> 
         let eye = Quat::from_rotation_y((0.1 * i as f32).to_radians()) * (Vec3::from(bm.camera.eye) - target)
             + target;
         let cam = CameraSpec { eye: eye.to_array(), ..bm.camera.clone() };
+        // Worst case: re-drape the rock layer every frame (as while sculpting continuously).
+        r.touch_rocks();
         r.render(&ctx, &cam, &look, false, i as f32 / 60.0);
         let t = r.gpu_timings(&ctx);
         if t.is_empty() {

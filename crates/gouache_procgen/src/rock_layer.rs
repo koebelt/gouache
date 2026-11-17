@@ -27,6 +27,10 @@ pub struct RockVertex {
 pub const V_RING: u32 = 1;
 /// Vertex flag: polygon corner (no surface noise, keeps outlines crisp).
 pub const V_CORNER: u32 = 2;
+/// Vertex flag: on the mid ring of the top area (dome profile).
+pub const V_MID: u32 = 4;
+/// Vertex flag: the cell centroid (dome apex).
+pub const V_CENTER: u32 = 8;
 /// Triangle flag: part of the top area (otherwise the border ring).
 pub const T_TOP: u32 = 1;
 /// Neighbour index for an edge on the tile border.
@@ -55,6 +59,8 @@ pub struct RockLayer {
     pub cells: u32,
     /// Cell areas (m²), by cell id.
     pub cell_areas: Vec<f32>,
+    /// Cell centroids (world x, z), by cell id.
+    pub centroids: Vec<[f32; 2]>,
 }
 
 type P = [f64; 2];
@@ -199,6 +205,8 @@ impl RockLayer {
         let mut tri_ids: Vec<([u32; 3], bool, u32)> = Vec::new();
         let mut is_ring: BTreeMap<u32, bool> = BTreeMap::new();
         let mut is_corner: BTreeMap<u32, bool> = BTreeMap::new();
+        let mut is_mid: BTreeMap<u32, bool> = BTreeMap::new();
+        let mut is_center: BTreeMap<u32, bool> = BTreeMap::new();
         let mut centroids: Vec<P> = Vec::new();
         let mut cell_areas = Vec::new();
         let rf = f64::from(spec.ring_fraction.clamp(0.02, 0.6));
@@ -268,6 +276,7 @@ impl RockLayer {
                 outer.push(mid);
             }
             let center = welder.private(c);
+            is_center.insert(center, true);
             let towards = |p: P, t: f64| [c[0] + (p[0] - c[0]) * t, c[1] + (p[1] - c[1]) * t];
             let inset: Vec<u32> = outer
                 .iter()
@@ -281,7 +290,11 @@ impl RockLayer {
                 .collect();
             let mid: Vec<u32> = outer
                 .iter()
-                .map(|&o| welder.private(towards(welder.pos[o as usize], (1.0 - rf) * 0.5)))
+                .map(|&o| {
+                    let id = welder.private(towards(welder.pos[o as usize], (1.0 - rf) * 0.5));
+                    is_mid.insert(id, true);
+                    id
+                })
                 .collect();
             let m = outer.len();
             for k in 0..m {
@@ -337,10 +350,36 @@ impl RockLayer {
                 if is_corner.contains_key(&id) {
                     flags |= V_CORNER;
                 }
+                if is_mid.contains_key(&id) {
+                    flags |= V_MID;
+                }
+                if is_center.contains_key(&id) {
+                    flags |= V_CENTER;
+                }
                 vertices.push(RockVertex { xz: [p[0] as f32, p[1] as f32], dir, cell: *cell, flags });
             }
         }
-        Self { rect, vertices, tris, cells: centroids.len() as u32, cell_areas }
+        let centroids = centroids.iter().map(|c| [c[0] as f32, c[1] as f32]).collect();
+        Self { rect, vertices, tris, cells: cell_areas.len() as u32, cell_areas, centroids }
+    }
+
+    /// Per-cell rock weight [amount, kept] from the mask at each centroid. A cell is kept with probability
+    /// `coverage * smoothstep(0.15, 0.85, amount)` (deterministic per cell), so partly rocky slopes show scattered
+    /// slabs with grass between them while cliffs stay densely slabbed. Paths over the centroid drop the cell.
+    pub fn cell_weights(&self, hf: &crate::Heightfield, spec: &RockSpec) -> Vec<[f32; 2]> {
+        self.centroids
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let s = hf.rock_at(spec, c[0], c[1]);
+                let t = ((s.amount - 0.15) / 0.7).clamp(0.0, 1.0);
+                let p = spec.coverage * t * t * (3.0 - 2.0 * t);
+                let r =
+                    f64::from(hash_u32((i as u32).wrapping_mul(0x9e37_79b9) ^ spec.seed) >> 8) / 16_777_216.0;
+                let kept = f64::from(p) > r && s.path < 0.3;
+                [s.amount, if kept { 1.0 } else { 0.0 }]
+            })
+            .collect()
     }
 
     /// Deterministic content hash (cross-OS determinism checks).
@@ -404,6 +443,33 @@ mod tests {
     fn deterministic_by_seed() {
         assert_eq!(layer(1).content_hash(), layer(1).content_hash());
         assert_ne!(layer(1).content_hash(), layer(2).content_hash());
+    }
+
+    #[test]
+    fn cell_selection_follows_the_mask() {
+        let spec = RockSpec::default();
+        let l = layer(1);
+        // Flat ground: no cell kept. Steep ramp: most cells kept (≈ coverage). A path drops the cells under it.
+        let flat = crate::Heightfield::flat(121, 0.5, [-30.0, -30.0]);
+        assert!(l.cell_weights(&flat, &spec).iter().all(|w| w[1] == 0.0));
+        let mut steep = crate::Heightfield::flat(121, 0.5, [-30.0, -30.0]);
+        for z in 0..121 {
+            for x in 0..121 {
+                steep.h[z * 121 + x] = x as f32 * 0.5 * 1.6;
+            }
+        }
+        let kept =
+            |hf: &crate::Heightfield| l.cell_weights(hf, &spec).iter().filter(|w| w[1] > 0.0).count() as f32;
+        let share = kept(&steep) / l.cells as f32;
+        assert!((spec.coverage - 0.2..=spec.coverage + 0.1).contains(&share), "kept share {share}");
+        steep.features.paths.push(crate::PathIntent { points: vec![[0.0, -40.0], [0.0, 40.0]], width: 6.0 });
+        let on_path = l
+            .centroids
+            .iter()
+            .zip(l.cell_weights(&steep, &spec))
+            .filter(|(c, w)| c[0].abs() < 2.0 && w[1] > 0.0)
+            .count();
+        assert_eq!(on_path, 0, "cells under a path must not be kept");
     }
 
     #[test]

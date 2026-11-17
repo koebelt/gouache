@@ -200,6 +200,7 @@ struct RockUniforms {
     misc: [f32; 4],
     color: [f32; 4],
     dust: [f32; 4],
+    shape: [f32; 4],
     counts: [u32; 4],
 }
 
@@ -216,6 +217,8 @@ struct RockGpu {
     height_view: wgpu::TextureView,
     mask_view: wgpu::TextureView,
     uniforms: wgpu::Buffer,
+    /// Per-cell [rock amount, kept] (CPU-selected).
+    cells: wgpu::Buffer,
     /// Inputs changed since the last drape.
     dirty: std::cell::Cell<bool>,
     /// Look used for the last drape (re-drape when it changes).
@@ -595,6 +598,7 @@ impl Renderer {
         grid: ([f32; 2], f32, u32),
         heights: &[f32],
         mask: &[[f32; 4]],
+        cell_weights: &[[f32; 2]],
     ) {
         let d = &ctx.device;
         let (origin, cell, n) = grid;
@@ -608,6 +612,12 @@ impl Renderer {
         let verts = storage("rock_verts", bytemuck::cast_slice(&layer.vertices));
         let tris = storage("rock_tris", bytemuck::cast_slice(&layer.tris));
         let tri_count = layer.tris.len() as u32;
+        let cells = d.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("rock_cells"),
+            size: (layer.cells.max(1) as u64) * 8,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let out = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("rock_out"),
             size: u64::from(tri_count.max(1)) * 3 * std::mem::size_of::<Vertex>() as u64,
@@ -637,17 +647,45 @@ impl Renderer {
             height,
             mask: mask_t,
             uniforms,
+            cells,
             dirty: std::cell::Cell::new(true),
             last_look: std::cell::Cell::new(None),
         });
         self.update_rock_rows(ctx, 0, heights, mask);
+        self.update_rock_cells(ctx, cell_weights);
+    }
+
+    /// Replace the per-cell [rock amount, kept] weights (after terrain edits). Re-drapes next frame.
+    pub fn update_rock_cells(&mut self, ctx: &GpuContext, cell_weights: &[[f32; 2]]) {
+        if let Some(r) = &self.rocks
+            && !cell_weights.is_empty()
+            && cell_weights.len() as u64 * 8 <= r.cells.size()
+        {
+            ctx.queue.write_buffer(&r.cells, 0, bytemuck::cast_slice(cell_weights));
+            r.dirty.set(true);
+        }
+    }
+
+    /// Force a re-drape on the next frame (benchmarks: the worst case of continuous sculpting).
+    pub fn touch_rocks(&self) {
+        if let Some(r) = &self.rocks {
+            r.dirty.set(true);
+        }
     }
 
     /// Overwrite full-width grid rows starting at row `z0` (heights and mask samples, row-major).
     pub fn update_rock_rows(&mut self, ctx: &GpuContext, z0: u32, heights: &[f32], mask: &[[f32; 4]]) {
+        let Some(n) = self.rocks.as_ref().map(|r| r.n) else { return };
+        let rows = (heights.len() as u32 / n.max(1)).min(n.saturating_sub(z0));
+        self.update_rock_rect(ctx, [0, z0, n, rows], heights, mask);
+    }
+
+    /// Overwrite a grid sub-rectangle [x0, z0, width, height] (row-major samples within it). Re-drapes next frame.
+    pub fn update_rock_rect(&mut self, ctx: &GpuContext, rect: [u32; 4], heights: &[f32], mask: &[[f32; 4]]) {
         let Some(r) = &self.rocks else { return };
-        let rows = (heights.len() as u32 / r.n.max(1)).min(r.n.saturating_sub(z0));
-        if rows == 0 || mask.len() < (rows * r.n) as usize {
+        let [x0, z0, w, h] = rect;
+        let cells = (w * h) as usize;
+        if w == 0 || h == 0 || x0 + w > r.n || z0 + h > r.n || heights.len() < cells || mask.len() < cells {
             return;
         }
         let write = |t: &wgpu::Texture, bytes: &[u8], bpp: u32| {
@@ -655,19 +693,18 @@ impl Renderer {
                 wgpu::TexelCopyTextureInfo {
                     texture: t,
                     mip_level: 0,
-                    origin: wgpu::Origin3d { x: 0, y: z0, z: 0 },
+                    origin: wgpu::Origin3d { x: x0, y: z0, z: 0 },
                     aspect: wgpu::TextureAspect::All,
                 },
                 bytes,
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(r.n * bpp),
-                    rows_per_image: Some(rows),
+                    bytes_per_row: Some(w * bpp),
+                    rows_per_image: Some(h),
                 },
-                wgpu::Extent3d { width: r.n, height: rows, depth_or_array_layers: 1 },
+                wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
             );
         };
-        let cells = (rows * r.n) as usize;
         write(&r.height, bytemuck::cast_slice(&heights[..cells]), 4);
         write(&r.mask, bytemuck::cast_slice(&rows_f16(&mask[..cells])), 8);
         r.dirty.set(true);
@@ -837,6 +874,7 @@ impl Renderer {
                 misc: [rl.path_sink, rl.shore_dip, rl.lump, 7.0],
                 color: [rl.color[0], rl.color[1], rl.color[2], rl.jitter],
                 dust: [rl.dust[0], rl.dust[1], rl.dust[2], rl.dust_amount],
+                shape: [rl.fillet, rl.rim_height, 0.0, 0.0],
                 counts: [r.tri_count, 0, 0, 0],
             };
             ctx.queue.write_buffer(&r.uniforms, 0, bytemuck::bytes_of(&u));
@@ -850,6 +888,7 @@ impl Renderer {
                     wgpu::BindingResource::TextureView(&r.height_view),
                     wgpu::BindingResource::TextureView(&r.mask_view),
                     r.out.as_entire_binding(),
+                    r.cells.as_entire_binding(),
                 ],
             );
             let mut p = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {

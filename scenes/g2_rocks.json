@@ -33,12 +33,14 @@
       "slope_full": 1.0,
       "noise_freq": 0.12,
       "noise_amount": 0.35,
-      "shore_width": 2.5,
+      "shore_width": 3.0,
       "shore_amount": 1.0,
       "query_threshold": 0.3,
-      "cell_size": 2.5,
+      "cell_size": 1.8,
       "ring_fraction": 0.2,
-      "seed": 1
+      "seed": 1,
+      "coverage": 0.85,
+      "extent": 90.0
     }
   },
   "terrain_edits": [
@@ -871,16 +873,16 @@
     "sunlit_exposure_stops": 0.5,
     "rocks": {
       "slab": [
-        0.05,
-        0.35
+        0.04,
+        0.24
       ],
-      "ring_pull": 0.12,
+      "ring_pull": 0.08,
       "crack": [
         0.01,
-        0.05
+        0.04
       ],
       "bias": [
-        -0.25,
+        -0.12,
         0.05
       ],
       "path_sink": 0.8,
@@ -888,8 +890,8 @@
       "lump": 0.04,
       "keep": 0.06,
       "color": [
-        0.66,
         0.62,
+        0.6,
         0.55
       ],
       "jitter": 0.12,
@@ -898,7 +900,9 @@
         0.74,
         0.55
       ],
-      "dust_amount": 0.35
+      "dust_amount": 0.2,
+      "fillet": 0.22,
+      "rim_height": 0.5
     },
     "time": null
   }
