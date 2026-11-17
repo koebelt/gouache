@@ -63,5 +63,9 @@ The drape only runs when the heights, mask or rock look change, so a still frame
 from neighbouring outputs instead of 4 extra surface evaluations per vertex (~5× fewer Voronoi lookups) and LOD tiles
 by distance.
 
+Flat slabs (amendment 4): drape 3.65 ms when re-draping (extra anchor height/normal/mask lookups; 5 surface
+evaluations per vertex), shadow 0.73, G-buffer 1.32, p50 11.84 ms with the forced drape (~8.2 ms still). Drape
+optimisation is now the first perf item (normals from neighbour outputs: ~5× fewer evaluations).
+
 **Status: over the 4 ms working budget.** Next: SSGI ~2 ms (screen march + SDF fallback), lighting ~2 ms (PCSS still
 ~1.5 ms: try a blocker-depth min/max mip so the search is one tap), GTAO ~1.1 ms.

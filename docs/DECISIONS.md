@@ -219,3 +219,14 @@ search in metres misses the nearest seed of squashed cells); terrain normal inte
 per terrain cell, so the grid is *sparse*: 4 m tiles (16 cells × 6) allocated only where the mask has rock (CPU
 mirror of the mask amount decides; recomputed on every live mask upload), one indexed draw per tile.
 Look defaults are not serialized while unchanged (`Look.rocks` skipped at default) so scenes do not freeze calibration.
+
+**Amendment 4 (2026-11-17, critic round 3: "pillow cobbles, grout joints, too many cells").** Rocks are *flat
+slabs*: each Voronoi rock is a plane through a point `thick` above the terrain at the rock's anchor (its seed slid
+onto the terrain along the local tangent plane), facing the terrain normal there, randomly tilted (`tilt`) and
+steepened (`steepen`: upper edges stand proud as ledges); the plane is kept between 0.4·min and 1.4·max thickness
+(no holes, no fins). Edges are a chamfer (smooth-min with the plane) down to a joint whose width varies by noise
+(`gap`: mostly hairline, wider clefts in places). Cells are larger (6.5 × 3.2 m) and additively weighted
+(`size_jitter`). A rock is kept whole when its anchor is on rock (no slivers cut by the mask), except where the mask
+is exactly zero, so rocks dive into the ground at the foot rather than spreading skirts. Rock heights interpolate on
+the terrain mesh's own triangles, and the mask is filtered over ±1.25 cells (bilinear mask kinks made stair-steps
+at the foot).

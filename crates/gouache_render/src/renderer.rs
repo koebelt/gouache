@@ -212,6 +212,8 @@ struct RockUniforms {
     misc: [f32; 4],
     color: [f32; 4],
     dust: [f32; 4],
+    form: [f32; 4],
+    gap: [f32; 4],
 }
 
 /// GPU resources of the rock surface (ADR-015 rev 3): a displaced vertex grid over the rock zone, allocated in
@@ -951,6 +953,8 @@ impl Renderer {
                 misc: [rl.path_sink, rl.shore_dip, rl.sink, 7.0],
                 color: [rl.color[0], rl.color[1], rl.color[2], rl.jitter],
                 dust: [rl.dust[0], rl.dust[1], rl.dust[2], rl.dust_amount],
+                form: [rl.tilt, rl.steepen, rl.size_jitter, 0.0],
+                gap: [rl.gap[0], rl.gap[1], 0.0, 0.0],
             };
             ctx.queue.write_buffer(&r.uniforms, 0, bytemuck::bytes_of(&u));
             let bg = self.bind(

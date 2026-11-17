@@ -20,6 +20,8 @@ struct RockUniforms {
     misc: vec4<f32>,      // path sink, shore dip, sink outside rock, seed
     color: vec4<f32>,     // rock sRGB, per-rock jitter
     dust: vec4<f32>,      // dust sRGB, amount
+    form: vec4<f32>,      // slab tilt, steepen, size jitter, -
+    gap: vec4<f32>,       // joint width min, max (m), -, -
 };
 
 @group(0) @binding(0) var<uniform> ru: RockUniforms;
@@ -55,7 +57,16 @@ fn height_at(xz: vec2<f32>) -> f32 {
     let b = textureLoad(t_height, i + vec2(1, 0), 0).r;
     let d = textureLoad(t_height, i + vec2(0, 1), 0).r;
     let e = textureLoad(t_height, i + vec2(1, 1), 0).r;
-    return mix(mix(a, b, c.z), mix(d, e, c.z), c.w);
+    // Same triangles as the terrain mesh (alternating diagonals), so the rock surface meets the rendered ground
+    // exactly where it dives under it (bilinear differs by a per-cell saddle: a zigzag at grazing intersections).
+    let fx = c.z;
+    let fz = c.w;
+    if ((i.x + i.y) % 2 == 0) {
+        if (fx + fz <= 1.0) { return a + (b - a) * fx + (d - a) * fz; }
+        return e + (d - e) * (1.0 - fx) + (b - e) * (1.0 - fz);
+    }
+    if (fx >= fz) { return a + (b - a) * fx + (e - b) * fz; }
+    return a + (d - a) * fz + (e - d) * fx;
 }
 
 fn mask_at(xz: vec2<f32>) -> vec4<f32> {
@@ -66,6 +77,13 @@ fn mask_at(xz: vec2<f32>) -> vec4<f32> {
     let d = textureLoad(t_mask, i + vec2(0, 1), 0);
     let e = textureLoad(t_mask, i + vec2(1, 1), 0);
     return mix(mix(a, b, c.z), mix(d, e, c.z), c.w);
+}
+
+// Mask filtered over one cell (four bilinear taps half a cell apart): bilinear alone kinks at every cell edge, and
+// the rock edge built on it stair-steps along the terrain grid.
+fn mask_smooth(xz: vec2<f32>) -> vec4<f32> {
+    let e = 1.25 * ru.grid.z;
+    return 0.25 * (mask_at(xz + vec2(-e, -e)) + mask_at(xz + vec2(e, -e)) + mask_at(xz + vec2(-e, e)) + mask_at(xz + vec2(e, e)));
 }
 
 // Central-difference normal at a terrain texel.
@@ -108,32 +126,37 @@ fn vnoise3(p: vec3<f32>, salt: u32) -> f32 {
     return mix(x0, x1, u.z) * 2.0 - 1.0;
 }
 
-struct Cell { f1: f32, f2: f32, id: u32 };
+struct Cell { f1: f32, f2: f32, id: u32, seed: vec3<f32> };
 
-// Anisotropic 3D Voronoi: F1, F2 and the nearest seed id. Distances are taken in cell space (where the 3x3x3
-// search is exact) and scaled back to approximate metres; measuring in metres would make the true nearest seed of
-// a squashed cell lie outside the search and break F1/F2 continuity (hairline seams).
+// Anisotropic, additively weighted 3D Voronoi: F1, F2, the nearest seed id and position (m). Distances are taken in
+// cell space (where the 3x3x3 search is exact for unweighted cells) and scaled back to approximate metres; measuring
+// in metres would make the true nearest seed of a squashed cell lie outside the search and break F1/F2 continuity.
+// A per-seed weight (bounded by `size_jitter`, ≤ 0.25 cell so the search stays valid) varies rock sizes.
 fn voronoi(p: vec3<f32>) -> Cell {
     let scale = vec3(ru.cells.x, ru.cells.y, ru.cells.x);
     let q = p / scale;
     let base = vec3<i32>(floor(q));
     let salt = u32(ru.misc.w);
     let metres = pow(scale.x * scale.y * scale.z, 1.0 / 3.0);
+    let wmax = clamp(ru.form.z, 0.0, 1.0) * 0.25;
     var c: Cell;
     c.f1 = 1e9;
     c.f2 = 1e9;
     c.id = 0u;
+    c.seed = p;
     for (var z = -1; z <= 1; z++) {
         for (var y = -1; y <= 1; y++) {
             for (var x = -1; x <= 1; x++) {
                 let g = base + vec3(x, y, z);
                 let h = hash3(g, salt);
                 let j = vec3(h01(h), h01(hash_u32(h ^ 0x68e31da4u)), h01(hash_u32(h ^ 0xb5297a4du)));
-                let d = distance(q, vec3<f32>(g) + 0.1 + 0.8 * j) * metres;
+                let sq = vec3<f32>(g) + 0.1 + 0.8 * j;
+                let d = (distance(q, sq) - wmax * h01(hash_u32(h ^ 0x1b873593u))) * metres;
                 if (d < c.f1) {
                     c.f2 = c.f1;
                     c.f1 = d;
                     c.id = h;
+                    c.seed = sq * scale;
                 } else if (d < c.f2) {
                     c.f2 = d;
                 }
@@ -143,35 +166,61 @@ fn voronoi(p: vec3<f32>) -> Cell {
     return c;
 }
 
+// Polynomial smooth minimum (softened break between a slab face and its chamfer).
+fn smin(a: f32, b: f32, k: f32) -> f32 {
+    let h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
+    return mix(b, a, h) - k * h * (1.0 - h);
+}
+
 struct RockPoint { pos: vec3<f32>, id: u32, profile: f32, rock: f32 };
 
-// The displaced rock surface at terrain position xz.
+// The displaced rock surface at terrain position xz. Each rock is a flat slab: a plane through a point `thick` above
+// the terrain at the rock's anchor, facing the terrain normal there, tilted per rock and steepened (upper edges
+// stand proud as ledges). Its edges chamfer down into a joint of varying width.
 fn rock_point(xz: vec2<f32>) -> RockPoint {
     let h = height_at(xz);
     let n = terrain_normal(xz);
     let p = vec3(xz.x, h, xz.y);
-    let m = mask_at(xz);
-    // Cover every rock-tinted patch: full rock from a modest mask value (margin beyond the ground tint).
-    let rock = smoothstep(0.08, 0.35, m.x) * (1.0 - clamp(m.y, 0.0, 1.0));
+    let m = mask_smooth(xz);
     // Domain warp: wavy, organic rock outlines.
     let w = ru.cells.z;
     let warp = vec3(vnoise3(p * 0.35, 11u), vnoise3(p * 0.35, 23u), vnoise3(p * 0.35, 37u)) * w;
     let c = voronoi(p + warp);
     let r = h01(hash_u32(c.id ^ 0x2545f491u));
-    // Bulge: 0 at the cell boundary, 1 inside, rounded over the rim width.
-    // F2 - F1 grows ~2 per metre across a rock boundary. On steep ground one grid step spans 1/n.y metres of
-    // surface, so the rim never gets narrower than ~5 samples there (otherwise crack lines stair-step).
-    let rim = max(ru.shape.w, 10.0 * ru.rgrid.z / max(n.y, 0.15));
-    let edge = c.f2 - c.f1;
-    let t = clamp(edge / rim, 0.0, 1.0);
-    let profile = t * t * (3.0 - 2.0 * t);
-    let thick = mix(ru.shape.x, ru.shape.y, r) + ru.cells.w * vnoise3(p * 0.6, 51u);
-    let disp_rock = thick * profile - ru.shape.z * (1.0 - profile);
+    // Anchor: the seed slid onto the terrain along the local tangent plane (stays near this rock's face even when the
+    // 3D seed is inside the hill), then dropped onto the actual terrain.
+    let sd = c.seed - warp - p;
+    let a_xz = (p + sd - n * dot(sd, n)).xz;
+    let a = vec3(a_xz.x, height_at(a_xz), a_xz.y);
+    let na = terrain_normal(a_xz);
+    // Whole rocks: a rock is on when its anchor or this point is on rock ground (no slivers cut by the mask edge,
+    // every rock-tinted patch still covered).
+    // The extension stops where the mask is exactly zero (gentle ground): rocks dive into the ground at the foot
+    // instead of spreading thin skirts onto the flat.
+    let whole = mask_smooth(a_xz).x * smoothstep(0.0, 0.15, m.x);
+    let rock = smoothstep(0.08, 0.35, max(m.x, whole)) * (1.0 - clamp(m.y, 0.0, 1.0));
+    // Slab plane.
+    let horiz = vec3(na.x, 0.0, na.z);
+    var face = na + horiz * ru.form.y;
+    let tj = vec3(h01(hash_u32(c.id ^ 0x85ebca6bu)), h01(hash_u32(c.id ^ 0xc2b2ae35u)), h01(hash_u32(c.id ^ 0x27d4eb2fu)));
+    face = normalize(face + (tj - 0.5) * 2.0 * ru.form.x);
+    let thick = mix(ru.shape.x, ru.shape.y, r);
+    let plane = dot(a + na * thick - p, face) / max(dot(n, face), 0.35);
+    // Kept between a floor (never dips under the ground: no holes) and a cap (no fins where the hill flattens).
+    let top = clamp(plane, 0.4 * ru.shape.x, 1.4 * ru.shape.y) + ru.cells.w * vnoise3(p * 0.6, 51u);
+    // Chamfer: distance to the rock boundary (F2 - F1 ~ 2 per metre) minus half the joint. On steep ground one grid
+    // step spans 1/n.y metres of surface: the chamfer never gets narrower than ~5 samples (no stair-step rims).
+    let rim = 0.5 * max(ru.shape.w, 14.0 * ru.rgrid.z / max(n.y, 0.15));
+    let cleft = max(vnoise3(p * 0.12, 61u), 0.0);
+    let gap = mix(ru.gap.x, ru.gap.y, cleft * cleft);
+    let edge = 0.5 * (c.f2 - c.f1) - 0.5 * gap;
+    let chamfer = -ru.shape.z + max(edge, 0.0) / rim * (ru.shape.y + ru.shape.z);
+    let disp_rock = smin(top, chamfer, 0.08);
     let disp = mix(-ru.misc.z, disp_rock, rock) - ru.misc.y * m.z - ru.misc.x * m.y;
     var rp: RockPoint;
     rp.pos = p + n * disp;
     rp.id = c.id;
-    rp.profile = profile;
+    rp.profile = clamp(edge / rim, 0.0, 1.0);
     rp.rock = rock;
     return rp;
 }

@@ -131,3 +131,33 @@ stepping/undercuts (silhouette stays a smooth cone → per-slab outward offsets)
 at the editor capture's lower-right base; the path slices slabs with no transition rocks; residual rim serration at
 1440p in the editor. Next rock iteration: planar slab tops (per-cell plane instead of a dome profile), larger and more
 varied cells, per-slab outward offset (ledges), hairline joints, clean base cut-off.
+
+### Critic round 3 → flat slabs (ADR-015 amendment 4)
+| iter | change | result |
+|---|---|---|
+| s1 | per-rock tilted plane + chamfer, steepen 0.3, 6.5 × 3.2 m weighted cells, varied joints, whole rocks by anchor | faceted blocks and ledges; dark holes (plane under ground) and fins at the foot |
+| s2 | plane clamped to 0.4·min .. 1.4·max thickness | holes and fins gone; thin skirts spread onto flat ground |
+| s3-s4 | whole-rock extension stops where the mask is 0 | rocks dive into the ground; stair teeth at the foot |
+| s5-s7 | mask filtered (±1.25 cells), rock heights on the terrain mesh's own triangles | foot steps and spikes gone |
+| s8 | steepen 0.15, chamfer ≥ 7 samples | close-range comb mostly gone (rock_slabs_chamfer.png) |
+Evidence: docs/shots/g2/rocks/rock_slabs_vs_ref.png, rock_slabs_path_pond_overview.png, editor_rock_slabs.png.
+
+Critic round 4 (blind): mass 3, slab shape 2, cracks 2, artefacts 2 (round 3: 3 / 2.5 / 2 / 2.5). My read of the
+same images is kinder on shape (clay view shows flat tilted faces and ledges, not domes), but its points stand:
+
+### Top 5 differences after slabs s8 (vs rock_hill_closeup)
+1. Joints run in horizontal rows around the hill (dry-stone wall / turtle shell); reference joints are long, straight,
+   mostly vertical/diagonal (columnar). Cause: 3D cells are shorter vertically (3.2 m) than wide (6.5 m) → rows.
+   Next: cells elongated *down* the slope (vertical ≥ horizontal) or a fracture direction field.
+2. Faces still read soft at mid range: wide chamfers (needed for sampling) and smooth-min round every edge; the
+   reference has crisp bevels. Next: shade crispness in `fs_rock` (edge accent from the drape's profile channel)
+   rather than in geometry.
+3. Cracks read as even-width painted lines: the crack band shows the dark rock-tinted terrain underneath. Next: lighter
+   crack ground + rely on AO/shadow for depth; more width variation.
+4. Little size hierarchy: no huge central face with smaller broken pieces at edges and foot. Next: two-scale cells
+   (large cells, split near the mask edge).
+5. Foot: the lowest front rock is a wide thin flat plate (plane clamped at the thickness floor on gentle ground) with a
+   toothed rim; pond ring stones are thin crescents with gaps. Next: thicken/raise slabs near the mask edge, size bank
+   stones to the shore band.
+Also noted: lens-shaped slivers near the summit beside the path (small cells cut by the path), and the overview tile was
+a scene without rocks (not an artefact).

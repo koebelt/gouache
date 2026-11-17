@@ -109,6 +109,14 @@ pub struct RockLook {
     pub warp: f32,
     /// Low-frequency lumps on rock faces (m).
     pub lump: f32,
+    /// Random tilt of each slab's flat face (fraction of the face normal).
+    pub tilt: f32,
+    /// Slab faces steeper than the hill (0 = parallel): their upper edges stand proud as ledges.
+    pub steepen: f32,
+    /// Rock size variation (fraction of the cell size): a few big rocks among smaller ones.
+    pub size_jitter: f32,
+    /// Joint width (m): hairline minimum, wider clefts in places.
+    pub gap: [f32; 2],
     /// Paths push rock down this far (m): paths always win.
     pub path_sink: f32,
     /// Shore band dips rock this far (m): banks sit at the waterline.
@@ -138,8 +146,12 @@ impl Default for RockLook {
             thickness: [0.3, 0.6],
             crack_depth: 0.06,
             rim_width: 0.55,
-            rock_size: [5.0, 2.6],
+            rock_size: [6.5, 3.2],
             warp: 1.0,
+            tilt: 0.25,
+            steepen: 0.15,
+            size_jitter: 0.4,
+            gap: [0.03, 0.3],
             lump: 0.12,
             path_sink: 0.8,
             shore_dip: 0.06,
