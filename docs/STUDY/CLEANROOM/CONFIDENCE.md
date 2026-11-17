@@ -274,3 +274,15 @@ text, constants or instruction sequences in the repo; no GPU frame capture.
 - [x] Palette and theme manifests: key names and counts only. No save file contents read.
 - [x] Sizes reported rounded ("about", "a few"), no exact constants; no shader text or pseudocode.
 - [x] Five small CPU functions decompiled for budgets; raw output only in the workspace.
+
+# Pass 12: rocks on steep terrain (ROCKS_ON_SLOPES.md)
+- [CONFIRMED-STATIC] Flat pre-fractured cell layer (~600 cells, ~50k triangles, watertight) draped
+  on the heightmap by a per-triangle compute pass; cull by rock mask; per-cell hash for cracks and
+  extrusion; extrusion along terrain normal with border-ring pull-in; paths suppress, shore dip.
+- [CONFIRMED-STATIC] Rock mask channels: slope (height gradient), cliff band of steep strokes with
+  noise, steepness boost, stroke edge distance; CPU read-back for placement.
+- [CONFIRMED-STATIC] Rock shading: triplanar, per-cell offset, rim accents from barycentrics and
+  neighbour top flags, winter snow tint.
+## Compliance checklist, pass 12
+- [x] Rock data file: key names, counts and rounded geometry statistics only; no values copied.
+- [x] Shaders read in the workspace only; 3 `[SKETCH]` blocks written fresh, no constants.
