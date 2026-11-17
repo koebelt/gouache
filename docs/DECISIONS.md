@@ -262,3 +262,24 @@ along every joint → the tone jitter fades to the base colour at the joint; (2)
 writes the index buffer: each quad takes its shorter 3D diagonal. Joint floor 10 cm above the ground (5 cm let concave
 spots dip under it: dark slivers). Tried and reverted: a filtered displacement normal (no visible gain, drape 2.5 ms).
 Drape 1.58 ms.
+
+## ADR-016 G2 brushes as replayed intent: ramp, pond, paint; animated undo; terrain conform hooks (accepted, 2026-11-17)
+**Context.** MASTER_SPEC G2 lists ramp/slope between two points, pit/pond carve, a paintable material brush, animated
+undo and conform hooks for future buildings and grass.
+**Decision.**
+1. All brushes stay *stroke intent* replayed in order (`SceneDoc.terrain_edits`), so save/load, undo and determinism
+   need nothing new. `Ramp { from, to }` (x, h, z ends; dabs along the segment) pulls ground onto the line with the
+   flatten/terrace capped weight; the editor re-applies it from the stroke snapshot as the end follows the cursor
+   (`Heightfield::restore_stroke`), and scripts sample the end heights from the terrain like the editor.
+   `Pond { floor, water }` lowers only, to a flat floor, and registers water discs every half radius along the stroke
+   (`stroke_water`): rocky banks come from the existing water feature (ADR-015). `Paint { material }` writes a
+   per-sample layer (`Heightfield::paint`, [dirt, sand, mud], grass erases, layers sum ≤ 1); colouring blends it over
+   the automatic rules, rock and paths still win (rock is never painted: the 35° rule stays automatic).
+2. Undo/redo ease the changed rectangle from the old to the replayed heights over 0.3 s (editor only; the document is
+   replaced at once); colour-only changes apply immediately.
+3. Conform hooks (`gouache_procgen::conform`): `Footprint` (oriented rectangle, `sdf`, `coverage`),
+   `Heightfield::footprint_height` and `conform` (exact pad + smootherstep skirt). Primitives opt in with
+   `conform: <skirt m>`; pads are applied in `scene_build::terrain` after the strokes, and the editor replays after
+   each stroke when pads exist. `TerrainQuery::pad_coverage` is the grass-flattening / scatter-exclusion query for G3.
+**Consequences.** Water is still only a mask feature (no surface until G5). Pads use the mean ground under the
+footprint; a building tool (G7) may pass its own target height.

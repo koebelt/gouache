@@ -1,6 +1,6 @@
 //! Scene documents (JSON) and camera bookmarks.
 
-use gouache_procgen::{BrushStroke, TerrainFeatures, TerrainSpec};
+use gouache_procgen::{BrushStroke, Footprint, TerrainFeatures, TerrainSpec};
 use serde::{Deserialize, Serialize};
 
 use crate::Look;
@@ -26,6 +26,10 @@ pub enum Primitive {
         yaw_deg: f32,
         /// sRGB colour.
         color: [f32; 3],
+        /// Level the ground under the box (terrain conform hook, G7): skirt width (m). `None` = sit on the
+        /// lowest ground under the footprint without editing the terrain.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        conform: Option<f32>,
     },
     /// Stone wall along a curve (experiment b; becomes the G7 wall tool intent).
     StoneWall {
@@ -35,6 +39,19 @@ pub enum Primitive {
         #[serde(default)]
         spec: WallSpec,
     },
+}
+
+impl Primitive {
+    /// The ground pad this primitive levels: (footprint, skirt width), if it conforms the terrain.
+    pub fn conform_pad(&self) -> Option<(Footprint, f32)> {
+        match self {
+            Primitive::RoundedBox { at, size, yaw_deg, conform: Some(margin), .. } => Some((
+                Footprint { center: *at, half: [size[0] * 0.5, size[2] * 0.5], yaw_deg: *yaw_deg },
+                *margin,
+            )),
+            _ => None,
+        }
+    }
 }
 
 fn default_radius() -> f32 {

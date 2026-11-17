@@ -375,6 +375,13 @@ impl Sculptor {
                 self.hf.features.water.push(w);
             }
             self.doc.terrain_edits.push(a.stroke);
+            // Building pads are applied after the strokes in replay: re-run it so they stay level on top of the
+            // new sculpting (the rebuild then uploads the terrain mesh with the primitives).
+            if gouache_buildings::scene_build::has_pads(&self.doc) {
+                self.hf = gouache_buildings::scene_build::terrain(&self.doc);
+                let n = self.hf.n - 1;
+                self.rock_dirty = Some(DirtyRect { x0: 0, z0: 0, x1: n, z1: n });
+            }
             self.request_rebuild();
         }
     }

@@ -1,0 +1,17 @@
+{
+ "name": "g2_conform",
+ "scene": "scenes/g2_conform.json",
+ "camera": {
+  "eye": [
+   2.0,
+   9.0,
+   -30.0
+  ],
+  "target": [
+   0.0,
+   1.5,
+   -8.0
+  ],
+  "fov_y_deg": 42.0
+ }
+}

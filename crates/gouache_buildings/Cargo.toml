@@ -15,3 +15,6 @@ gouache_procgen.workspace = true
 gouache_world.workspace = true
 glam.workspace = true
 serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

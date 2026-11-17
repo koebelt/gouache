@@ -30,4 +30,15 @@ impl<'a> TerrainQuery<'a> {
     pub fn is_rock(&self, x: f32, z: f32) -> bool {
         self.hf.is_rock(&self.doc.terrain.rocks, x, z)
     }
+
+    /// How much (x, z) is covered by building pads (0..1, soft over each skirt): grass flattens and scatter thins
+    /// where this is high (terrain conform hook for G3/G7).
+    pub fn pad_coverage(&self, x: f32, z: f32) -> f32 {
+        self.doc
+            .primitives
+            .iter()
+            .filter_map(|p| p.conform_pad())
+            .map(|(fp, margin)| fp.coverage(x, z, margin))
+            .fold(0.0, f32::max)
+    }
 }

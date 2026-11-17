@@ -15,14 +15,24 @@ pub struct BuiltScene {
     pub meshes: Vec<MeshData>,
 }
 
-/// The scene's terrain: procedural base + replayed sculpting strokes.
+/// The scene's terrain: procedural base + replayed sculpting strokes, then the building pads (conform hooks):
+/// each conforming primitive levels its footprint to the mean ground under it, with a soft skirt.
 pub fn terrain(doc: &SceneDoc) -> Heightfield {
     let mut hf = Heightfield::generate(&doc.terrain);
     hf.features = doc.features.clone();
     for s in &doc.terrain_edits {
         hf.apply_stroke(s);
     }
+    for (fp, margin) in doc.primitives.iter().filter_map(|p| p.conform_pad()) {
+        let target = hf.footprint_height(&fp);
+        hf.conform(&fp, target, margin);
+    }
     hf
+}
+
+/// Whether any primitive levels the terrain (the editor then replays after each stroke so pads stay on top).
+pub fn has_pads(doc: &SceneDoc) -> bool {
+    doc.primitives.iter().any(|p| p.conform_pad().is_some())
 }
 
 /// The rock zone (x0, z0, x1, z1): the glade (`extent`) centred on the terrain (`None` when rocks are disabled).
@@ -53,7 +63,7 @@ pub fn build_with(doc: &SceneDoc, hf: Heightfield) -> BuiltScene {
     let mut meshes = vec![hf.mesh(&doc.terrain)];
     for p in &doc.primitives {
         match p {
-            Primitive::RoundedBox { at, lift, size, radius, yaw_deg, color } => {
+            Primitive::RoundedBox { at, lift, size, radius, yaw_deg, color, .. } => {
                 // Sit on the lowest terrain point under the footprint so it never floats.
                 let hx = size[0] * 0.5;
                 let hz = size[2] * 0.5;
@@ -83,4 +93,38 @@ pub fn build_with(doc: &SceneDoc, hf: Heightfield) -> BuiltScene {
         }
     }
     BuiltScene { heightfield: hf, meshes }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn doc(conform: bool) -> SceneDoc {
+        let pad = if conform { r#", "conform": 2.0"# } else { "" };
+        let json = format!(
+            r#"{{"name": "t", "terrain": {{"size_m": 60.0, "cell_m": 0.5, "flat_radius_m": 0.0, "amplitude_m": 4.0,
+                "feature_m": 20.0}},
+               "primitives": [{{"kind": "rounded_box", "at": [3.0, -2.0], "size": [6.0, 3.0, 4.0], "yaw_deg": 30.0,
+                "color": [0.8, 0.8, 0.8]{pad}}}]}}"#
+        );
+        serde_json::from_str(&json).expect("scene")
+    }
+
+    #[test]
+    fn conforming_box_levels_its_pad_and_plain_box_does_not() {
+        let (flat, plain) = (terrain(&doc(true)), terrain(&doc(false)));
+        let (fp, _) = doc(true).primitives[0].conform_pad().expect("pad");
+        let samples = [(3.0, -2.0), (5.0, -1.0), (1.5, -3.0)];
+        let h0 = flat.sample(samples[0].0, samples[0].1);
+        for (x, z) in samples {
+            assert!(fp.sdf(x, z) < 0.0);
+            assert!((flat.sample(x, z) - h0).abs() < 1e-3, "pad is level at ({x}, {z})");
+        }
+        let spread = samples
+            .iter()
+            .map(|(x, z)| plain.sample(*x, *z))
+            .fold((f32::MAX, f32::MIN), |m, h| (m.0.min(h), m.1.max(h)));
+        assert!(spread.1 - spread.0 > 0.05, "the base terrain is not level there ({spread:?})");
+        assert!(doc(false).primitives[0].conform_pad().is_none());
+    }
 }

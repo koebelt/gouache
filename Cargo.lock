@@ -1348,6 +1348,7 @@ dependencies = [
  "gouache_procgen",
  "gouache_world",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
