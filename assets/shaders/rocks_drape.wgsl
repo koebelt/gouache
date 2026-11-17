@@ -120,8 +120,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
                     height_at(c + vec2(0.0, e)) - height_at(c - vec2(0.0, e))) / (2.0 * e);
     let gl = length(grad);
     let gdir = select(vec2(1.0, 0.0), grad / max(gl, 1e-6), gl > 1e-4);
-    // Half-strength: full compression opens wide gaps; steep ground is meant to read as continuous rock.
-    let squash = (inverseSqrt(1.0 + gl * gl) - 1.0) * 0.5;
+    // Disabled (0): steep ground is one rock mass; slabs elongated down the face are the intended look (TG close-up).
+    let squash = (inverseSqrt(1.0 + gl * gl) - 1.0) * 0.0;
     // One strength per cell: slabs rise as units (no torn edges); only paths act per vertex. A kept cell is a stone,
     // so it never drops below a visible strength (weak-mask cells, e.g. on banks, would otherwise sink underground).
     let cell_rock = mix(0.6, 1.0, clamp(cw.x, 0.0, 1.0));
@@ -136,7 +136,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         // Fillet: never further than ~half the ring width (beyond that, ring triangles fold into dark slivers).
         if ((v.flags & V_CORNER) != 0u) { xz += v.dir * min(ru.shape.x, 0.45 * ru.shape.z * length(rel)); }
         let m = mask_at(xz);
-        let rock = cell_rock * (1.0 - clamp(m.y, 0.0, 1.0));
+        // Taper by the mask at this vertex: where a boundary cell runs onto gentle ground its edge sinks into the
+        // ground instead of flaring out like a petal (TG close-up: base slabs dive into the grass).
+        let taper = smoothstep(0.05, 0.55, m.x + m.z);
+        let rock = cell_rock * taper * (1.0 - clamp(m.y, 0.0, 1.0));
         let n = terrain_normal(xz);
         tn += n;
         var p = vec3(xz.x, height_at(xz), xz.y);
@@ -150,7 +153,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let push = select(mix(ru.slab.x, ru.slab.y, r2) * profile, -ru.slab.z, ring);
         p += n * push * rock;
         if ((v.flags & V_CORNER) == 0u) {
-            p += n * ru.misc.z * rock * (vnoise2(xz * 1.3) - 0.5) * 2.0;
+            // Large, low-frequency lumps: slab faces break into a few big planar facets.
+            p += n * ru.misc.z * rock * (vnoise2(xz * 0.65) - 0.5) * 2.0;
         }
         pos[i] = p;
     }
@@ -174,7 +178,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     // Top faces shade with a normal leaning to the terrain (soft domes); facet breaks stay at the rims.
     var snrm = fnrm;
-    if ((tri.flags & T_TOP) != 0u) { snrm = normalize(mix(fnrm, normalize(tn), 0.55)); }
+    // Mostly faceted: chunky plates read through their facets (TG close-up); a slight lean softens noise.
+    if ((tri.flags & T_TOP) != 0u) { snrm = normalize(mix(fnrm, normalize(tn), 0.15)); }
     // Rim edges: top meets border ring across the edge (slab outline). Edge e joins vertices e and e+1.
     let top = (tri.flags & T_TOP) != 0u;
     let nb = array<u32, 3>(tri.n0, tri.n1, tri.n2);

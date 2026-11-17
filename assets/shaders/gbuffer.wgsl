@@ -76,6 +76,10 @@ fn fs_rock(i: VsOut) -> GOut {
     let grain = vnoise3(p * 2.1) * 0.55 + vnoise3(p * 5.3) * 0.3 + vnoise3(p * 13.0) * 0.15;
     let strata = 0.5 + 0.5 * sin(p.y * 6.0 + vnoise3(p * 0.7) * 5.0);
     var albedo = srgb_to_linear(i.color.rgb) * (0.82 + 0.3 * grain) * (0.93 + 0.1 * strata);
+    // Light mineral veins: thin bright lines where a smooth noise field crosses its mid value.
+    let vf = vnoise3(p * vec3(0.9, 1.6, 0.9)) + 0.5 * vnoise3(p * 2.7);
+    let vein = (1.0 - smoothstep(0.0, 0.012, abs(vf - 0.75))) * smoothstep(0.55, 0.75, vnoise3(p * 0.35));
+    albedo = mix(albedo, albedo * 1.3 + vec3(0.03), vein * 0.35);
     // Slab outline: distance to rim edges from barycentrics (edge j is opposite vertex j+2).
     let bary = vec3(i.params.x, i.params.y, 1.0 - i.params.x - i.params.y);
     let bits = u32(round(i.params.z * 255.0 / 36.0));
@@ -85,7 +89,7 @@ fn fs_rock(i: VsOut) -> GOut {
     }
     let accent = 1.0 - smoothstep(0.0, 0.08, rim);
     let top = i.params.w > 0.5;
-    albedo *= select(1.0 - 0.22 * accent, 1.0 + 0.16 * accent, top);
+    albedo *= select(1.0 - 0.18 * accent, 1.0 + 0.07 * accent, top);
     var o: GOut;
     o.albedo = vec4(clamp(albedo, vec3(0.0), vec3(1.0)), i.color.a);
     o.normal = vec4(n, 0.0);

@@ -38,6 +38,9 @@ fn upsample_half(t: texture_2d<f32>, px: vec2<i32>, view_z: f32, n: vec3<f32>, g
         sum += textureLoad(t, q, 0) * w;
         wsum += w;
     }
+    // A surface pixel whose four half-res neighbours are all sky (thin silhouettes, e.g. rock slab edges) has no
+    // valid sample: fall back to the nearest texel instead of 0/0 (NaN would spread through TAA).
+    if (wsum <= 0.0) { return textureLoad(t, clamp(vec2<i32>(round(g)), vec2(0), half - 1), 0); }
     return sum / wsum;
 }
 

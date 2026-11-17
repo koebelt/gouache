@@ -51,8 +51,8 @@ impl Default for RockSpec {
             shore_width: 3.0,
             shore_amount: 1.0,
             query_threshold: 0.3,
-            cell_size: 1.8,
-            ring_fraction: 0.2,
+            cell_size: 3.2,
+            ring_fraction: 0.08,
             seed: 1,
             extent: 90.0,
         }

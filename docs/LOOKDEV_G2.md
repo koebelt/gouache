@@ -84,3 +84,16 @@ every cell on rock is a slab (no random coverage); ground under rock is rock-col
 0.12 m so slabs tile. Hill flanks, plateau sides and terrace risers turn to stone by themselves; tops and gentle ground
 stay grass (docs/shots/g2/rocks/auto_rocks.png, auto_rocks_tiled.png, editor_auto_rocks.png). Note: this
 intentionally reverses critic round 2's "sparser, clustered" advice, which was driven by a moderate-slope reference.
+
+### User feedback + close-up reference: "the hill should be a blob of rocks, not sparse rocks on a painted surface"
+Reference: user-supplied in-game close-up (docs/reference/captured/rock_hill_closeup, git-ignored): a steep hill is ONE
+rock mass of large slabs (~3 m) elongated down the face, narrow dark cracks, chunky faceted plates, grass on the top.
+v10-v12: cell 3.2 m; no downhill squash; ring 8 % of the cell + 0.1 m pull (narrow deep joints); slabs 0.25-0.6 m;
+faceted normals (0.15 lean); large low-frequency lumps (big facets); sparse veins; softer rim accents; crack ground
+dark stone; per-vertex taper so base slabs sink into the ground instead of flaring.
+**Bug found:** NaN blackout in the close-up — the half-res bilateral upsample divided 0/0 when all four neighbours of a
+surface pixel were sky (thin slab silhouettes); TAA spread it. Fixed with a nearest-texel fallback (any thin
+silhouette could have triggered it). Evidence: docs/shots/g2/rocks/rock_mass_vs_ref.png.
+Remaining vs the close-up: our slabs still read a little like shingles on a smooth dome (TG's are bulkier, bulging
+blocks with deeper relief and more value variation); colour judged under different light (golden hour vs TG's
+green-bounced daylight); lower flank cells still show a few edge-on spikes.

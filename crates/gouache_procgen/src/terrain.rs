@@ -259,7 +259,8 @@ fn terrain_color(
         // Steep ground *is* rock: the surface itself takes the (slightly shaded) rock colour, so joints between slabs
         // read as stone, not grass. Banks keep some mud.
         let under = smoothstep(0.3, 0.7, rock.amount) * (1.0 - 0.5 * rock.shore);
-        let stone = [spec.rock[0] * 0.8, spec.rock[1] * 0.78, spec.rock[2] * 0.76];
+        // Only the cracks between slabs show this: deep, shadowed stone.
+        let stone = [spec.rock[0] * 0.42, spec.rock[1] * 0.42, spec.rock[2] * 0.40];
         c = mix3(c, stone, under);
         let mud = [spec.dirt[0] * 0.62, spec.dirt[1] * 0.58, spec.dirt[2] * 0.55];
         c = mix3(c, mud, rock.shore * 0.6);

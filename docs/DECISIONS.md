@@ -197,3 +197,7 @@ than `rock_angle_deg` (35°, soft edge ±3°, boundary wobbled ±3° by noise so
 water banks; paths still win. Cell selection is deterministic — every cell whose centroid is on rock becomes a slab —
 so steep surfaces are fully slabbed (the random coverage/cluster selection from critic round 2 is gone), the ground
 under rock takes the rock colour, and the downhill squash is half-strength so slabs tile into a continuous face.
+
+**Amendment 2 (2026-11-17, user close-up reference).** Steep ground is one rock *mass*, not stones on a painted slope:
+3.2 m cells, ring 8 % of the cell, no downhill squash (elongated slabs are the look), thick faceted plates, crack
+ground dark stone, per-vertex taper at the rock boundary (base slabs dive into the ground).
