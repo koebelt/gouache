@@ -48,3 +48,12 @@ Timing: another editor window was running during these runs; bench later.
 Evidence: docs/shots/g3/grass_tall_flower_stems.png (meadow | close | low), wind_gusts.png (the same view at wind
 times 0, 0.6, 1.2, 1.8 s: lighter laid-over patches travel), editor_wind.png.
 
+## User feedback: "grass and flowers don't have shadows; weird artefacts when zooming"
+Shadows: near cascade + sun-facing foliage casters + metric PCSS tolerances + foliage offset toward the sun (ADR-019).
+Evidence docs/shots/g3/near_cascade_shadows.png (top-down lit | shadow view: crisp blade and flower shadows; meadow;
+G1), near_cascade_g1_check.png (G1 shadow view and lit: before | after — soft box shadows kept).
+Zoom: nested world grids; docs/shots/g3/zoom_reshuffle_fix.png (two zooms 0.5 m apart, 40 m from the origin; old: the
+flowers and spikes rearrange | new: everything stays put).
+Remaining: in the lit image blade shadows stay subtle at golden hour (strong warm ambient fill) — the shadow view shows
+them clearly; judge with the user.
+

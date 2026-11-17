@@ -27,7 +27,7 @@ struct BladePoint {
 
 // Strip vertex `vid` of blade `b`: curved by lean and wind, tapered, half-facing the camera, never thinner than
 // ~1.5 px on screen (shared by the camera and shadow passes so shadows match the blades).
-fn blade_point(b: Blade, vid: u32) -> BladePoint {
+fn blade_point(b: Blade, vid: u32, for_shadow: bool) -> BladePoint {
     var o: BladePoint;
     let level = min(vid / 2u, 4u);
     let t = f32(level) / 4.0;
@@ -37,7 +37,12 @@ fn blade_point(b: Blade, vid: u32) -> BladePoint {
     let to_cam = frame.camera_pos.xyz - b.pos;
     let cam_side = normalize(vec3(-to_cam.z, 0.0, to_cam.x) + vec3(1e-4, 0.0, 0.0));
     let blade_side = vec3(-facing.z, 0.0, facing.x);
-    let side_dir = normalize(mix(blade_side, cam_side * sign(dot(cam_side, blade_side) + 1e-4), 0.5));
+    var side_dir = normalize(mix(blade_side, cam_side * sign(dot(cam_side, blade_side) + 1e-4), 0.5));
+    if (for_shadow) {
+        // In the shadow map the blade turns broadside to the sun (edge-on blades vanish between shadow texels).
+        let s = frame.sun_dir.xyz;
+        side_dir = normalize(vec3(-s.z, 0.0, s.x) + vec3(1e-4, 0.0, 0.0));
+    }
     // Lean outward from the clump + the shared foliage wind (ADR-018).
     let wind = wind_at(b.pos.xz, b.seed, 0.0);
     let bend = facing * gu.shape.w * (0.6 + 0.4 * g01(b.seed ^ 0x3u)) + wind.bend;
@@ -45,10 +50,17 @@ fn blade_point(b: Blade, vid: u32) -> BladePoint {
     let up = vec3(0.0, b.height * t * (1.0 - 0.25 * t * dot(bend, bend)), 0.0);
     // Never thinner than ~1.5 px on screen: sub-pixel blades flicker under TAA jitter (stability test: shimmer was
     // ~3.5x the no-grass temporal noise with or without wind).
-    let c0 = frame.view_proj * vec4(b.pos, 1.0);
-    let c1 = frame.view_proj * vec4(b.pos + side_dir * b.width, 1.0);
-    let px = length((c1.xy / c1.w - c0.xy / c0.w) * frame.resolution.xy * 0.5);
-    let widen = clamp(1.5 / max(px, 1e-3), 1.0, 4.0);
+    var widen = 1.0;
+    if (for_shadow) {
+        // At least 1.5 shadow texels wide.
+        let texel = frame.shadow.x / 4096.0;
+        widen = max(1.5 * texel / max(b.width, 1e-4), 1.0);
+    } else {
+        let c0 = frame.view_proj * vec4(b.pos, 1.0);
+        let c1 = frame.view_proj * vec4(b.pos + side_dir * b.width, 1.0);
+        let px = length((c1.xy / c1.w - c0.xy / c0.w) * frame.resolution.xy * 0.5);
+        widen = clamp(1.5 / max(px, 1e-3), 1.0, 4.0);
+    }
     let width = b.width * widen * pow(1.0 - t, 0.9);
     o.p = b.pos + up + lean + side_dir * side * width;
     o.side_dir = side_dir;
@@ -68,7 +80,7 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsO
         return o;
     }
     let b = blades[iid];
-    let bp = blade_point(b, vid);
+    let bp = blade_point(b, vid, false);
     let t = bp.t;
     var clip = frame.view_proj * vec4(bp.p, 1.0);
     clip = vec4(clip.xy + frame.jitter.xy * clip.w, clip.zw);
@@ -96,7 +108,7 @@ fn vs_shadow(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32)
     if (iid >= u32(gu.lod.w)) {
         return vec4(0.0, 0.0, -1.0, 1.0);
     }
-    return frame.sun_view_proj * vec4(blade_point(blades[iid], vid).p, 1.0);
+    return frame.sun_view_proj * vec4(blade_point(blades[iid], vid, true).p, 1.0);
 }
 
 struct GOut {

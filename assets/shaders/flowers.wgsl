@@ -91,10 +91,16 @@ fn head_basis(n: vec3<f32>) -> mat2x3<f32> {
     return mat2x3<f32>(b1, cross(n, b1));
 }
 
-fn flower_point(f: Flower, vid: u32) -> FlowerPoint {
+fn flower_point(f: Flower, vid: u32, for_shadow: bool) -> FlowerPoint {
     var o: FlowerPoint;
     let st = stem_of(f);
-    let to_cam = normalize(frame.camera_pos.xyz - f.pos);
+    // Ribbons face the camera, or the sun when drawn into the shadow map (and are at least 1.5 shadow texels wide).
+    var to_cam = normalize(frame.camera_pos.xyz - f.pos);
+    var stem_w = 0.0065;
+    if (for_shadow) {
+        to_cam = frame.sun_dir.xyz;
+        stem_w = max(stem_w, 0.75 * frame.shadow.x / 4096.0);
+    }
     let green = vec3(0.16, 0.3, 0.08);
     // Stem: a camera-facing ribbon along the curve, tapering.
     if (vid < STEM_VERTS) {
@@ -106,7 +112,7 @@ fn flower_point(f: Flower, vid: u32) -> FlowerPoint {
         let p = bez(st, t);
         let tan = bez_tangent(st, t);
         let side = normalize(cross(tan, to_cam) + vec3(1e-4, 0.0, 0.0));
-        o.p = p + side * c.x * 0.0065 * (1.0 - 0.4 * t);
+        o.p = p + side * c.x * stem_w * (1.0 - 0.4 * t);
         o.n = normalize(vec3(0.0, 1.0, 0.0) + cross(side, tan) * 0.3);
         o.c = green * (0.8 + 0.3 * t);
         return o;
@@ -178,7 +184,7 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsO
         o.clip = vec4(0.0, 0.0, -1.0, 1.0);
         return o;
     }
-    let fp = flower_point(flowers[iid], vid);
+    let fp = flower_point(flowers[iid], vid, false);
     var clip = frame.view_proj * vec4(fp.p, 1.0);
     clip = vec4(clip.xy + frame.jitter.xy * clip.w, clip.zw);
     o.clip = clip;
@@ -192,7 +198,7 @@ fn vs_shadow(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32)
     if (iid >= u32(gu.flowers.w)) {
         return vec4(0.0, 0.0, -1.0, 1.0);
     }
-    return frame.sun_view_proj * vec4(flower_point(flowers[iid], vid).p, 1.0);
+    return frame.sun_view_proj * vec4(flower_point(flowers[iid], vid, true).p, 1.0);
 }
 
 struct GOut {

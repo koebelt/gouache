@@ -39,6 +39,10 @@ pub struct FrameUniforms {
     pub(crate) post: [f32; 4],
     /// Brush ring: x, z, radius, w = visible.
     pub(crate) brush: [f32; 4],
+    /// Near shadow cascade (around the camera focus).
+    pub(crate) sun_view_proj_near: [[f32; 4]; 4],
+    /// Near cascade: x extent (m), y depth range (m), z unused, w enabled.
+    pub(crate) shadow_near: [f32; 4],
 }
 
 /// Debug visualisation modes (lighting.wgsl).

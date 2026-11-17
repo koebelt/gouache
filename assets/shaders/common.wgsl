@@ -28,6 +28,8 @@ struct Frame {
     fill_color: array<vec4<f32>, 2>, // rgb linear radiance-scaled colour (already x sun intensity)
     post: vec4<f32>,            // x sunlit-exposure stops, y camera focus distance (m)
     brush: vec4<f32>,           // brush ring: x, z, radius (m), w = visible
+    sun_view_proj_near: mat4x4<f32>, // near shadow cascade around the camera focus (grass/flower detail)
+    shadow_near: vec4<f32>,     // x world extent (m), y depth range (m), z unused, w enabled
 };
 
 // Two unshadowed art-directed fill lights (irradiance / pi, like the other diffuse terms).

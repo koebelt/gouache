@@ -159,6 +159,10 @@ pub struct Renderer {
     /// Smoothed mean sunlit fraction (x) for shadow-aware exposure.
     exposure_buf: wgpu::Buffer,
     shadow_view: wgpu::TextureView,
+    /// Near cascade: a second shadow map fitted around the camera focus (ADR-019).
+    shadow_near_view: wgpu::TextureView,
+    /// Frame uniforms with the near cascade as `sun_view_proj` (the shadow shaders render it unchanged).
+    uniforms_near: wgpu::Buffer,
     s_linear: wgpu::Sampler,
     s_shadow: wgpu::Sampler,
     /// À-trous step sizes (1, 2, 4) as tiny uniform buffers.
@@ -277,6 +281,7 @@ struct GrassUniforms {
     flowers: [f32; 4],
     fsize: [f32; 4],
     wind2: [f32; 4],
+    stride: [f32; 4],
 }
 
 /// Blade capacity (32 B each).
@@ -383,6 +388,20 @@ impl Renderer {
             DEPTH,
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         );
+        let shadow_near = tex2d(
+            d,
+            "shadow_near",
+            SHADOW_RES,
+            SHADOW_RES,
+            DEPTH,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        );
+        let uniforms_near = d.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("frame_near"),
+            size: std::mem::size_of::<FrameUniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let s_linear = d.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("linear"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -422,6 +441,8 @@ impl Renderer {
             sky_buf,
             exposure_buf,
             shadow_view: view(&shadow),
+            shadow_near_view: view(&shadow_near),
+            uniforms_near,
             s_linear,
             s_shadow,
             scene: None,
@@ -1131,6 +1152,22 @@ impl Renderer {
         let jmat = Mat4::from_translation(Vec3::new(j[0], j[1], 0.0));
         let inv = (jmat * vp).inverse();
         let (svp, sext, srange) = sun_view_proj(look, scene.center, scene.radius);
+        // Near cascade: a tight box around the focus, its centre snapped to whole shadow texels in light space so the
+        // map does not crawl as the camera moves.
+        let focus = Vec3::from(cam.eye).distance(Vec3::from(cam.target));
+        // Size in √2 steps: a continuously resized map re-samples every texel each frame while zooming (shimmer).
+        let near_r = (8.0 * 2f32.powf(((focus * 0.75 / 8.0).max(1.0).log2() * 2.0).ceil() * 0.5))
+            .clamp(8.0, 45.0)
+            .min(scene.radius);
+        let (nvp, next, nrange) = {
+            let (vp0, _, _) = sun_view_proj(look, Vec3::ZERO, near_r);
+            let texel = 2.0 * near_r / SHADOW_RES as f32;
+            let c = vp0.project_point3(Vec3::from(cam.target));
+            // NDC → texels → snapped → NDC; the inverse maps the snapped point back to the world.
+            let snap = |v: f32| (v * near_r / texel).round() * texel / near_r;
+            let snapped = vp0.inverse().project_point3(Vec3::new(snap(c.x), snap(c.y), c.z));
+            sun_view_proj(look, snapped, near_r)
+        };
         let sun = Vec3::from(look.sun_dir());
         let probe_count = scene.gi.probe_dims[0] * scene.gi.probe_dims[1] * scene.gi.probe_dims[2];
         // Probes now only feed SSGI's SDF-fallback hits: full rate for still shots, a quarter while moving.
@@ -1184,8 +1221,17 @@ impl Renderer {
                 0.0,
             ],
             brush: self.brush.map_or([0.0; 4], |b| [b[0], b[1], b[2], 1.0]),
+            sun_view_proj_near: nvp.to_cols_array_2d(),
+            shadow_near: [next, nrange, 0.0, 1.0],
         };
         ctx.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&u));
+        // The near cascade renders with the same shaders through a copy of the frame uniforms.
+        let un = FrameUniforms {
+            sun_view_proj: u.sun_view_proj_near,
+            shadow: [next, nrange, look.shadow_softness, 0.0],
+            ..u
+        };
+        ctx.queue.write_buffer(&self.uniforms_near, 0, bytemuck::bytes_of(&un));
         self.prev_vp = vp;
 
         let d = &ctx.device;
@@ -1257,8 +1303,8 @@ impl Renderer {
             r.dirty.set(false);
             r.last_look.set(Some(look.rocks));
         }
-        // Grass spawn (ADR-017): rebuilt every frame around the focus; spacing and blade width grow with the focus
-        // distance so a zoomed-out view keeps a bounded blade count (bolder blades far away).
+        // Grass spawn (ADR-017): rebuilt every frame around the focus; zoomed-out views visit fewer cells of the same
+        // world grids and draw bolder blades, so the blade count stays bounded.
         if !still {
             self.wind_time = time_s;
         }
@@ -1266,26 +1312,27 @@ impl Renderer {
             let gl = &look.grass;
             let focus = (Vec3::from(cam.target) - Vec3::from(cam.eye)).length();
             let zoom = (focus / 25.0).max(1.0);
-            let spacing = gl.spacing * zoom;
+            // Zoom LOD in power-of-two strides over fixed world grids (no reshuffle while zooming): level L visits
+            // every 2^L-th cell; inside a level the cells the next one drops fade out.
+            let lz = zoom.log2();
+            let level = lz.floor();
+            let fade = lz - level;
+            let stride = 2f32.powf(level);
             let radius = gl.lod_end * zoom;
-            let side = (2.0 * radius / spacing).ceil() as u32;
-            let fside = (2.0 * radius / (gl.flower_spacing * zoom)).ceil() as u32;
+            let side = (2.0 * radius / (gl.spacing * stride)).ceil() as u32 + 1;
+            let fside = (2.0 * radius / (gl.flower_spacing * stride)).ceil() as u32 + 1;
             let wl = &look.wind;
             let (ws, wc) = wl.dir_deg.to_radians().sin_cos();
             let u = GrassUniforms {
                 grid: [g.grid[0], g.grid[1], g.grid[2], g.n as f32],
-                area: [cam.target[0], cam.target[2], radius, spacing],
+                area: [cam.target[0], cam.target[2], radius, gl.spacing],
                 shape: [gl.height[0], gl.height[1], gl.width * zoom, gl.lean],
                 look: [gl.tip_light, gl.tip_warm, gl.jitter, gl.root_dark],
                 wind: [wc, ws, wl.strength, self.wind_time],
                 wind2: [wl.gust, wl.gust_size, wl.gust_speed, wl.flutter],
+                stride: [stride, stride, fade, 0.0],
                 lod: [gl.lod_full * zoom, gl.lod_end * zoom, side as f32, GRASS_CAP as f32],
-                flowers: [
-                    gl.flower_spacing * zoom,
-                    gl.flowers,
-                    gl.flower_size * zoom.sqrt(),
-                    FLOWER_CAP as f32,
-                ],
+                flowers: [gl.flower_spacing, gl.flowers, gl.flower_size * zoom.sqrt(), FLOWER_CAP as f32],
                 fsize: [gl.flower_stem[0], gl.flower_stem[1], fside as f32, 0.0],
             };
             ctx.queue.write_buffer(&g.uniforms, 0, bytemuck::bytes_of(&u));
@@ -1334,21 +1381,30 @@ impl Renderer {
             p.set_bind_group(0, &fbg, &[]);
             p.dispatch_workgroups(fside.div_ceil(8), fside.div_ceil(8), 1);
         }
-        // Shadow map.
+        // Shadow maps: the whole scene, then the near cascade around the focus (ADR-019).
+        for (cascade, (target, fbuf)) in
+            [(&self.shadow_view, &self.uniforms), (&self.shadow_near_view, &self.uniforms_near)]
+                .into_iter()
+                .enumerate()
         {
+            let ub = fbuf.as_entire_binding();
             let bg = self.bind(d, &self.pipes.shadow.get_bind_group_layout(0), std::slice::from_ref(&ub));
             let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("shadow"),
                 color_attachments: &[],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.shadow_view,
+                    view: target,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(1.0),
                         store: wgpu::StoreOp::Store,
                     }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: self.profiler.as_ref().map(|p| p.render(slot::SHADOW)),
+                timestamp_writes: if cascade == 0 {
+                    self.profiler.as_ref().map(|p| p.render(slot::SHADOW))
+                } else {
+                    None
+                },
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -1614,6 +1670,7 @@ impl Renderer {
                     wgpu::BindingResource::TextureView(&t.gi_filt[1]),
                     wgpu::BindingResource::TextureView(&t.radiance),
                     wgpu::BindingResource::TextureView(&t.gi_geo),
+                    wgpu::BindingResource::TextureView(&self.shadow_near_view),
                 ],
             );
             let mut p = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {

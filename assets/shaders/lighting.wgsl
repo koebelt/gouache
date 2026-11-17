@@ -16,6 +16,7 @@
 @group(0) @binding(10) var t_ssgi: texture_2d<f32>;
 @group(0) @binding(11) var out_radiance: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(12) var t_geo: texture_2d<f32>;
+@group(0) @binding(13) var t_shadow_near: texture_depth_2d;
 
 // Joint-bilateral upsample of a half-res target (SSGI, GTAO): the 4 nearest half-res texels, bilinear x
 // relative view-depth x normal weights, using the shared half-res geometry (xyz normal, w view depth).
@@ -55,20 +56,26 @@ fn vogel(i: u32, n: u32, rot: f32) -> vec2<f32> {
     return r * vec2(cos(th), sin(th));
 }
 
-// Contact-hardening soft shadow. Shadow space is orthographic, so depth is linear in meters.
-fn sun_shadow(world: vec3<f32>, n: vec3<f32>, noise: f32) -> f32 {
-    let size = frame.shadow.x;                    // world extent of the shadow map (m)
-    let dims = vec2<f32>(textureDimensions(t_shadow));
+// Contact-hardening soft shadow in one cascade. Shadow space is orthographic, so depth is linear in metres.
+// Returns (lit, weight): weight fades to 0 near the cascade border (and is 0 outside it).
+fn pcss(tex: texture_depth_2d, vp: mat4x4<f32>, size: f32, range_m: f32, world: vec3<f32>, n: vec3<f32>,
+        noise: f32, foliage: bool) -> vec2<f32> {
+    let dims = vec2<f32>(textureDimensions(tex));
     let texel = size / dims.x;
     let ndl = dot(n, frame.sun_dir.xyz);
-    let offset = n * texel * (1.5 + 2.0 * (1.0 - abs(ndl)));
-    let sp = frame.sun_view_proj * vec4(world + offset, 1.0);
+    // Normal offset against acne on solid surfaces. Foliage normals are mostly "up" (soft field shading), so that
+    // offset lifted every blade above its neighbours and grass never shadowed itself: foliage steps toward the sun.
+    var offset = n * texel * (1.5 + 2.0 * (1.0 - abs(ndl)));
+    if (foliage) { offset = frame.sun_dir.xyz * texel * 1.5; }
+    let sp = vp * vec4(world + offset, 1.0);
     let uv = vec2(sp.x * 0.5 + 0.5, 0.5 - sp.y * 0.5);
-    if (any(uv < vec2(0.0)) || any(uv > vec2(1.0)) || sp.z > 1.0) { return 1.0; }
-    let range_m = frame.shadow.y;
+    if (any(uv < vec2(0.0)) || any(uv > vec2(1.0)) || sp.z > 1.0 || sp.z < 0.0) { return vec2(1.0, 0.0); }
+    let border = min(min(uv.x, uv.y), min(1.0 - uv.x, 1.0 - uv.y));
+    let weight = smoothstep(0.02, 0.1, border);
     let z = sp.z;
     let rot = noise * 2.0 * PI;
-    // Blocker search as wide as the largest penumbra, so wide soft shadows find their blockers.
+    // Blocker search as wide as the largest penumbra, so wide soft shadows find their blockers (same in both
+    // cascades: the near one only adds detail, it must not sharpen the art-directed soft shadows).
     let max_pen_m = 4.0;
     let search_uv = max_pen_m / size;
     var blockers = 0.0;
@@ -76,22 +83,33 @@ fn sun_shadow(world: vec3<f32>, n: vec3<f32>, noise: f32) -> f32 {
     for (var i = 0u; i < PCSS_BLOCKER_TAPS; i++) {
         let o = vogel(i, PCSS_BLOCKER_TAPS, rot) * search_uv;
         let c = clamp(vec2<i32>((uv + o) * dims), vec2(0), vec2<i32>(dims) - 1);
-        let d = textureLoad(t_shadow, c, 0);
-        if (d < z - 0.0005) { blockers += 1.0; bsum += d; }
+        let d = textureLoad(tex, c, 0);
+        // Depth tolerances in metres (the range is ~4× the cascade radius: a fixed fraction was 20 cm in the scene
+        // cascade, too coarse for grass and flowers to count as blockers).
+        if (d < z - 0.04 / range_m) { blockers += 1.0; bsum += d; }
     }
-    if (blockers < 0.5) { return 1.0; }
+    if (blockers < 0.5) { return vec2(1.0, weight); }
     let avg = bsum / blockers;
     let dist_m = (z - avg) * range_m;
     // Penumbra grows with blocker distance (sun angular radius scaled by artistic softness).
     // Contact hardening: near the contact point dist_m -> 0 and the penumbra shrinks to a few texels.
-    let pen_m = clamp(dist_m * tan(frame.sun_dir.w) * frame.shadow.z, max(texel * 3.0, 0.15), max_pen_m);
+    let pen_m = clamp(dist_m * tan(frame.sun_dir.w) * frame.shadow.z, texel * 2.0, max_pen_m);
     let filt_uv = pen_m / size;
     var lit = 0.0;
     for (var i = 0u; i < PCSS_FILTER_TAPS; i++) {
         let o = vogel(i, PCSS_FILTER_TAPS, rot + 1.3) * filt_uv;
-        lit += textureSampleCompareLevel(t_shadow, s_shadow, uv + o, z - 0.0003);
+        lit += textureSampleCompareLevel(tex, s_shadow, uv + o, z - 0.02 / range_m);
     }
-    return lit / f32(PCSS_FILTER_TAPS);
+    return vec2(lit / f32(PCSS_FILTER_TAPS), weight);
+}
+
+// Sun visibility: the near cascade (fine detail around the focus) blended into the scene cascade at its border.
+fn sun_shadow(world: vec3<f32>, n: vec3<f32>, noise: f32, foliage: bool) -> f32 {
+    let far = pcss(t_shadow, frame.sun_view_proj, frame.shadow.x, frame.shadow.y, world, n, noise, foliage);
+    if (frame.shadow_near.w < 0.5) { return far.x; }
+    let near = pcss(t_shadow_near, frame.sun_view_proj_near, frame.shadow_near.x, frame.shadow_near.y, world, n,
+                    noise, foliage);
+    return mix(far.x, near.x, near.y);
 }
 
 // Aerial haze colour along view direction `vdir`: the sky's horizon colour + sun in-scattering
@@ -143,7 +161,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let noise = fract(ign(vec2<f32>(gid.xy)) + frame.jitter.z * 0.618034);
 
     let ndl = dot(n, sun);
-    let shadow = sun_shadow(world, n, noise);
+    let shadow = sun_shadow(world, n, noise, translucency > 0.5);
     let direct = sun_rad / PI * max(ndl, 0.0) * shadow;
     let back = sun_rad / PI * max(-ndl, 0.0) * shadow * translucency * 0.8;
 

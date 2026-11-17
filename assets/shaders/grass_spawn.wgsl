@@ -56,9 +56,12 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let side = u32(gu.lod.z);
     if (gid.x >= side || gid.y >= side) { return; }
     let s = gu.area.w;
-    let first = vec2<i32>(floor((gu.area.xy - gu.area.z) / s));
-    let cell = first + vec2<i32>(gid.xy);
+    let stride = i32(gu.stride.x);
+    let first = vec2<i32>(floor((gu.area.xy - gu.area.z) / (s * f32(stride)))) * stride;
+    let cell = first + vec2<i32>(gid.xy) * stride;
     let h0 = ghash2(cell, 0x9e37u);
+    let grow = level_keep(cell, stride, gu.stride.z, h0);
+    if (grow <= 0.0) { return; }
     let xz = (vec2<f32>(cell) + vec2(g01(h0), g01(ghash(h0 ^ 0x51edu)))) * s;
     if (distance(xz, gu.area.xy) > gu.area.z) { return; }
     // Distance LOD from the focus: full density near, thinning to the end distance (blades widen to keep cover).
@@ -98,6 +101,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let centre = 1.0 - smoothstep(0.0, cs * 0.7, best);
     var height = mix(gu.shape.x, gu.shape.y, r) * clump_h * mix(0.8, 1.1, centre);
     height *= mix(0.6, 1.0, smoothstep(0.15, 0.6, f.a)); // sparse grass is short
+    height *= grow; // zoom LOD: blades dropped by the next level sink away
     let away = xz - cpos;
     let yaw_clump = atan2(away.y, away.x);
     let yaw = mix(g01(ghash(h0 ^ 0x99u)) * 6.2831853, yaw_clump, 0.55);
@@ -135,9 +139,12 @@ fn spawn_flowers(@builtin(global_invocation_id) gid: vec3<u32>) {
     let side = u32(gu.fsize.z);
     if (gid.x >= side || gid.y >= side) { return; }
     let s = gu.flowers.x;
-    let first = vec2<i32>(floor((gu.area.xy - gu.area.z) / s));
-    let cell = first + vec2<i32>(gid.xy);
+    let stride = i32(gu.stride.y);
+    let first = vec2<i32>(floor((gu.area.xy - gu.area.z) / (s * f32(stride)))) * stride;
+    let cell = first + vec2<i32>(gid.xy) * stride;
     let h0 = ghash2(cell, 0xf10eu);
+    let grow = level_keep(cell, stride, gu.stride.z, h0);
+    if (grow <= 0.0) { return; }
     let xz = (vec2<f32>(cell) + vec2(g01(h0), g01(ghash(h0 ^ 0x3a7u)))) * s;
     let d = distance(xz, gu.area.xy);
     if (d > gu.area.z) { return; }
@@ -163,7 +170,7 @@ fn spawn_flowers(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (idx >= u32(gu.flowers.w)) { return; }
     var fl: Flower;
     fl.pos = vec3(xz.x, y, xz.y);
-    fl.height = mix(gu.fsize.x, gu.fsize.y, g01(ghash(h0 ^ 0x1u))) * select(1.0, 1.5, species == 3u);
+    fl.height = mix(gu.fsize.x, gu.fsize.y, g01(ghash(h0 ^ 0x1u))) * select(1.0, 1.5, species == 3u) * grow;
     fl.yaw = g01(ghash(h0 ^ 0x2u)) * 6.2831853;
     fl.size = gu.flowers.z * mix(0.75, 1.25, g01(ghash(h0 ^ 0x3u)));
     fl.species = species;

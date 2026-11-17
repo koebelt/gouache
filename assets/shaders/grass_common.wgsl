@@ -10,7 +10,20 @@ struct GrassUniforms {
     flowers: vec4<f32>, // cell spacing (m), drift coverage 0..1, head size (m), capacity
     fsize: vec4<f32>,   // stem height min, max (m), cells per side, -
     wind2: vec4<f32>,   // gustiness 0..1, gust size (m), gust speed (m/s), flutter
+    stride: vec4<f32>,  // zoom LOD: x grass cell stride, y flower cell stride (powers of 2), z fade 0..1 of the cells
+                        // that the next level drops, w unused
 };
+
+// Zoom LOD on a fixed world grid: a level visits every `stride`-th cell, so coarser levels keep exactly the blades
+// of finer ones (no reshuffle while zooming); cells dropped by the next level fade out by `fade`.
+// Returns a growth factor 0..1: cells kept by the next level are always 1; the others shrink into the ground over a
+// window around their own hash threshold instead of popping out (a sparkle while zooming).
+fn level_keep(cell: vec2<i32>, stride: i32, fade: f32, h: u32) -> f32 {
+    let s2 = stride * 2;
+    if (cell.x % s2 == 0 && cell.y % s2 == 0) { return 1.0; }
+    let t = g01(ghash(h ^ 0x6d2bu));
+    return clamp((1.0 - fade - t * 0.75) / 0.25, 0.0, 1.0);
+}
 
 // One blade: base position + height, then yaw, width, packed linear tint (rgba8), seed.
 struct Blade {

@@ -37,6 +37,22 @@ fn orbit(cam: &CameraSpec, deg: f32) -> CameraSpec {
     CameraSpec { eye: eye.to_array(), ..cam.clone() }
 }
 
+/// Zoom (dolly toward the target) by a factor per frame (GOUACHE_STABILITY_DOLLY, e.g. 1.01 = out 1 %/frame);
+/// replaces the orbit when set.
+fn dolly(cam: &CameraSpec, frame: f32) -> Option<CameraSpec> {
+    let f: f32 = std::env::var("GOUACHE_STABILITY_DOLLY").ok()?.parse().ok()?;
+    let target = Vec3::from(cam.target);
+    let eye = target + (Vec3::from(cam.eye) - target) * f.powf(frame);
+    Some(CameraSpec { eye: eye.to_array(), ..cam.clone() })
+}
+
+fn moved(cam: &CameraSpec, deg_per_frame: f32, i: u32) -> CameraSpec {
+    if deg_per_frame == 0.0 {
+        return cam.clone();
+    }
+    dolly(cam, i as f32).unwrap_or_else(|| orbit(cam, deg_per_frame * i as f32))
+}
+
 /// Flicker statistics of one sequence: mean and 95th percentile (over frames) of the mean absolute luma change.
 struct Flicker {
     mean: f32,
@@ -60,7 +76,7 @@ fn run_sequence(
     let mut prev: Option<Vec<f32>> = None;
     let mut diffs = Vec::new();
     for i in 0..frames {
-        let cam = orbit(&bm.camera, deg_per_frame * i as f32);
+        let cam = moved(&bm.camera, deg_per_frame, i);
         r.render(ctx, &cam, look, false, i as f32 / 60.0);
         let px = r.read_output(ctx);
         let y = luma(&px);
@@ -109,7 +125,7 @@ pub fn run(bookmark: &Path, out_dir: &Path, frames: u32, deg_per_frame: f32, w: 
     let moving =
         run_sequence(&ctx, &mut r, &bm, &look, frames, deg_per_frame, warmup, Some((out_dir, w, h)))?;
     // Motion softness/ghosting: last moving frame vs a converged still render from the same camera.
-    let last_cam = orbit(&bm.camera, deg_per_frame * (frames - 1) as f32);
+    let last_cam = moved(&bm.camera, deg_per_frame, frames - 1);
     for i in 0..64 {
         r.render(&ctx, &last_cam, &look, true, i as f32 / 60.0);
     }

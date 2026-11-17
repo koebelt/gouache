@@ -317,3 +317,22 @@ heads nod with the stem. Bushes and trees (G4) will call the same function with 
 advances on non-still frames; the editor keeps animating while there is wind (`strength > 0`), CLI shots freeze it
 (`GOUACHE_WIND_TIME` picks a moment). **Not yet:** no motion vectors for wind motion (TAA reprojects the camera only),
 so fast gusts soften a little under TAA.
+
+## ADR-019 Near shadow cascade; foliage shadow casting; zoom LOD on nested world grids (accepted, 2026-11-17)
+**Context.** User: "grass and flowers don't have shadows; weird artefacts when zooming in and out".
+**Findings.** (1) The single 4096² sun map covers the whole 212 m scene (5 cm texels, a blade's width); blades faced
+the camera, so from the sun they were often edge-on; the PCSS depth tolerances were fixed fractions of a 424 m depth
+range (20 cm: blades never counted as blockers) and the foliage normal offset lifted every lookup above the
+neighbouring blades. A debug render with casters lifted 3 m proved the casters reached the map. (2) Zooming changed
+the spawn spacing continuously (`spacing × zoom`), so every zoom step re-hashed a different blade/flower set: the
+meadow rearranged itself (docs/shots/g3/zoom_reshuffle_fix.png, top row).
+**Decision.** (1) A second shadow map (near cascade, 4096²) around the camera focus, radius 0.75 × focus distance in
+√2 steps (8-45 m), its centre snapped to whole texels in light space; rendered with the same shaders through a copy
+of the frame uniforms; lighting blends near→scene cascade at the near border. Maximum penumbra stays 4 m in both, so
+the art-directed soft shadows of G1 are unchanged (docs/shots/g3/near_cascade_g1_check.png). Blades and flower
+ribbons turn broadside to the sun in the shadow pass and are at least 1.5 shadow texels wide; PCSS tolerances are in
+metres (4 cm blocker, 2 cm compare); foliage (translucency > 0.5) offsets its lookup toward the sun, not along its
+normal. (2) Spawn on fixed world grids (grass 0.1 m, flowers 0.3 m); zoom level L visits every 2^L-th cell, so coarser
+levels keep exactly the blades of finer ones; inside a level the cells the next level drops sink into the ground by
+hash. **Note.** `gouache_cli stability` cannot see the reshuffle near the world origin (the old grid scaled about it);
+GOUACHE_STABILITY_DOLLY adds a dolly mode. Cost: one more shadow pass (not yet benched: another editor window was open).
