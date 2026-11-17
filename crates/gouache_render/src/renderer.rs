@@ -127,6 +127,9 @@ struct Pipelines {
     gbuffer_rock: wgpu::RenderPipeline,
     rocks_drape: wgpu::ComputePipeline,
     rocks_normals: wgpu::ComputePipeline,
+    /// Grass (ADR-017): blade spawn compute + indirect blade draw into the G-buffer.
+    grass_spawn: wgpu::ComputePipeline,
+    grass: wgpu::RenderPipeline,
     gi_update: wgpu::ComputePipeline,
     ssao: wgpu::ComputePipeline,
     lighting: wgpu::ComputePipeline,
@@ -160,6 +163,9 @@ pub struct Renderer {
     profiler: Option<GpuProfiler>,
     brush: Option<[f32; 3]>,
     rocks: Option<RockGpu>,
+    grass: Option<GrassGpu>,
+    /// Wind clock: advances only while frames are not accumulating (still frames keep the grass still).
+    wind_time: f32,
     frame_index: u32,
     accum: u32,
     gi_cursor: u32,
@@ -252,6 +258,35 @@ struct RockGpu {
     dirty: std::cell::Cell<bool>,
     /// Look used for the last drape (re-drape when it changes).
     last_look: std::cell::Cell<Option<gouache_world::RockLook>>,
+}
+
+/// Grass uniforms (must match `GrassUniforms` in grass_common.wgsl).
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct GrassUniforms {
+    grid: [f32; 4],
+    area: [f32; 4],
+    shape: [f32; 4],
+    look: [f32; 4],
+    wind: [f32; 4],
+    lod: [f32; 4],
+}
+
+/// Blade capacity (32 B each).
+const GRASS_CAP: u32 = 400_000;
+
+/// GPU resources of the grass (ADR-017): the CPU grass field and heights, the per-frame blade list and its indirect
+/// draw arguments.
+struct GrassGpu {
+    n: u32,
+    grid: [f32; 3],
+    height: wgpu::Texture,
+    field: wgpu::Texture,
+    height_view: wgpu::TextureView,
+    field_view: wgpu::TextureView,
+    blades: wgpu::Buffer,
+    args: wgpu::Buffer,
+    uniforms: wgpu::Buffer,
 }
 
 /// Vertex and tile-list buffers for `cap` rock tiles.
@@ -364,6 +399,8 @@ impl Renderer {
         Ok(Self {
             brush: None,
             rocks: None,
+            grass: None,
+            wind_time: 0.0,
             profiler,
             filter_steps,
             settings,
@@ -529,7 +566,42 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
+        let grm = lib.module(d, "grass.wgsl")?;
+        let grass = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("grass"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &grm,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            // Blades are thin two-sided strips.
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleStrip,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Greater),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &grm,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::TextureFormat::Rgba8UnormSrgb.into()), Some(HDR.into())],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
         Ok(Pipelines {
+            grass_spawn: compute(lib, "grass_spawn.wgsl")?,
+            grass,
             sky_sh: compute(lib, "sky_sh.wgsl")?,
             shadow,
             gbuffer,
@@ -782,6 +854,88 @@ impl Renderer {
         }
     }
 
+    /// Install the grass: terrain heights and the grass field (sRGB tint + density per sample, from
+    /// `Heightfield::grass_grid`) on the terrain's `n`×`n` grid (origin, cell).
+    pub fn set_grass(
+        &mut self,
+        ctx: &GpuContext,
+        grid: ([f32; 2], f32, u32),
+        heights: &[f32],
+        field: &[[u8; 4]],
+    ) {
+        let d = &ctx.device;
+        let (origin, cell, n) = grid;
+        let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
+        let height = tex2d(d, "grass_height", n, n, wgpu::TextureFormat::R32Float, usage);
+        // sRGB format: the shader reads linear tint.
+        let field_t = tex2d(d, "grass_field", n, n, wgpu::TextureFormat::Rgba8UnormSrgb, usage);
+        let blades = d.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("grass_blades"),
+            size: u64::from(GRASS_CAP) * 32,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
+        let args = d.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("grass_args"),
+            size: 16,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let uniforms = d.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("grass_uniforms"),
+            size: std::mem::size_of::<GrassUniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.grass = Some(GrassGpu {
+            n,
+            grid: [origin[0], origin[1], cell],
+            height_view: view(&height),
+            field_view: view(&field_t),
+            height,
+            field: field_t,
+            blades,
+            args,
+            uniforms,
+        });
+        self.update_grass_rect(ctx, [0, 0, n, n], heights, field);
+    }
+
+    /// Overwrite a grid sub-rectangle [x0, z0, width, height] of the grass inputs (row-major within it).
+    pub fn update_grass_rect(
+        &mut self,
+        ctx: &GpuContext,
+        rect: [u32; 4],
+        heights: &[f32],
+        field: &[[u8; 4]],
+    ) {
+        let Some(g) = &self.grass else { return };
+        let [x0, z0, w, h] = rect;
+        let cells = (w * h) as usize;
+        if w == 0 || h == 0 || x0 + w > g.n || z0 + h > g.n || heights.len() < cells || field.len() < cells {
+            return;
+        }
+        let write = |t: &wgpu::Texture, bytes: &[u8], bpp: u32| {
+            ctx.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: t,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x: x0, y: z0, z: 0 },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                bytes,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(w * bpp),
+                    rows_per_image: Some(h),
+                },
+                wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            );
+        };
+        write(&g.height, bytemuck::cast_slice(&heights[..cells]), 4);
+        write(&g.field, bytemuck::cast_slice(&field[..cells]), 4);
+    }
+
     /// Brush cursor ring drawn on surfaces: (world x, z, radius), or `None` to hide it.
     pub fn set_brush(&mut self, brush: Option<[f32; 3]>) {
         self.brush = brush;
@@ -983,6 +1137,50 @@ impl Renderer {
             r.dirty.set(false);
             r.last_look.set(Some(look.rocks));
         }
+        // Grass spawn (ADR-017): rebuilt every frame around the focus; spacing and blade width grow with the focus
+        // distance so a zoomed-out view keeps a bounded blade count (bolder blades far away).
+        if !still {
+            self.wind_time = time_s;
+        }
+        if let Some(g) = &self.grass {
+            let gl = &look.grass;
+            let focus = (Vec3::from(cam.target) - Vec3::from(cam.eye)).length();
+            let zoom = (focus / 25.0).max(1.0);
+            let spacing = gl.spacing * zoom;
+            let radius = gl.lod_end * zoom;
+            let side = (2.0 * radius / spacing).ceil() as u32;
+            let (ws, wc) = gl.wind_dir_deg.to_radians().sin_cos();
+            let u = GrassUniforms {
+                grid: [g.grid[0], g.grid[1], g.grid[2], g.n as f32],
+                area: [cam.target[0], cam.target[2], radius, spacing],
+                shape: [gl.height[0], gl.height[1], gl.width * zoom, gl.lean],
+                look: [gl.tip_light, gl.tip_warm, gl.jitter, gl.root_dark],
+                wind: [wc, ws, gl.wind, self.wind_time],
+                lod: [gl.lod_full * zoom, gl.lod_end * zoom, side as f32, GRASS_CAP as f32],
+            };
+            ctx.queue.write_buffer(&g.uniforms, 0, bytemuck::bytes_of(&u));
+            // Indirect args: 7 strip vertices per blade; the spawn pass counts instances.
+            ctx.queue.write_buffer(&g.args, 0, bytemuck::cast_slice(&[7u32, 0, 0, 0]));
+            let bg = self.bind(
+                d,
+                &self.pipes.grass_spawn.get_bind_group_layout(0),
+                &[
+                    ub.clone(),
+                    g.uniforms.as_entire_binding(),
+                    wgpu::BindingResource::TextureView(&g.height_view),
+                    wgpu::BindingResource::TextureView(&g.field_view),
+                    g.blades.as_entire_binding(),
+                    g.args.as_entire_binding(),
+                ],
+            );
+            let mut p = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("grass_spawn"),
+                timestamp_writes: None,
+            });
+            p.set_pipeline(&self.pipes.grass_spawn);
+            p.set_bind_group(0, &bg, &[]);
+            p.dispatch_workgroups(side.div_ceil(8), side.div_ceil(8), 1);
+        }
         // Shadow map.
         {
             let bg = self.bind(d, &self.pipes.shadow.get_bind_group_layout(0), std::slice::from_ref(&ub));
@@ -1077,6 +1275,16 @@ impl Renderer {
                         0..1,
                     );
                 }
+            }
+            if let Some(g) = &self.grass {
+                let gbg = self.bind(
+                    d,
+                    &self.pipes.grass.get_bind_group_layout(0),
+                    &[ub.clone(), g.uniforms.as_entire_binding(), g.blades.as_entire_binding()],
+                );
+                p.set_pipeline(&self.pipes.grass);
+                p.set_bind_group(0, &gbg, &[]);
+                p.draw_indirect(&g.args, 0);
             }
         }
         let groups = (w.div_ceil(8), h.div_ceil(8));

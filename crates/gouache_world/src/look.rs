@@ -57,6 +57,9 @@ pub struct Look {
     /// at its defaults, so engine calibration is not frozen into every saved scene.
     #[serde(skip_serializing_if = "RockLook::is_default")]
     pub rocks: RockLook,
+    /// Grass blades (G3). Not written to files while at its defaults.
+    #[serde(skip_serializing_if = "GrassLook::is_default")]
+    pub grass: GrassLook,
     /// Time of day. When set, `resolved()` derives sun direction/tint/intensity, sky colours and haze from
     /// the keyframe sequence and the solar position, overriding those fields.
     pub time: Option<TimeOfDay>,
@@ -87,7 +90,65 @@ impl Default for Look {
             bloom: 0.05,
             sunlit_exposure_stops: 0.5,
             rocks: RockLook::default(),
+            grass: GrassLook::default(),
             time: None,
+        }
+    }
+}
+
+/// Grass blade look (ADR-017): blade shape, colour gradient, wind and distance LOD. Where grass grows is scene data
+/// (`TerrainSpec.grass_field`); this is how it renders.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GrassLook {
+    /// Blade height range (m).
+    pub height: [f32; 2],
+    /// Blade width at the root (m).
+    pub width: f32,
+    /// Outward lean from the clump centre.
+    pub lean: f32,
+    /// Tip brightness over the ground tint (multiplier).
+    pub tip_light: f32,
+    /// Tip warmth (shift toward yellow).
+    pub tip_warm: f32,
+    /// Per-clump tone/hue jitter.
+    pub jitter: f32,
+    /// Root brightness (multiplier on the tint).
+    pub root_dark: f32,
+    /// Wind direction (degrees, 0 = +X) and strength.
+    pub wind_dir_deg: f32,
+    /// Wind strength (lean of the tips per unit gust).
+    pub wind: f32,
+    /// Full density up to this distance from the camera (m), none past `end` (m).
+    pub lod_full: f32,
+    /// Distance where blades end (terrain colour carries on).
+    pub lod_end: f32,
+    /// Spawn cell spacing (m): one blade candidate per cell (~1/spacing² blades per m²).
+    pub spacing: f32,
+}
+
+impl GrassLook {
+    /// Whether every value equals the engine default.
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl Default for GrassLook {
+    fn default() -> Self {
+        Self {
+            height: [0.18, 0.38],
+            width: 0.045,
+            lean: 0.55,
+            tip_light: 1.25,
+            tip_warm: 0.12,
+            jitter: 0.12,
+            root_dark: 0.88,
+            wind_dir_deg: 30.0,
+            wind: 0.35,
+            lod_full: 16.0,
+            lod_end: 48.0,
+            spacing: 0.1,
         }
     }
 }

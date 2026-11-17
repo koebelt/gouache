@@ -133,6 +133,9 @@ pub type VertexRows = Vec<(u32, Vec<Vertex>)>;
 /// Rock inputs to upload after an edit: ([x0, z0, w, h], heights, mask samples).
 pub type RockRect = ([u32; 4], Vec<f32>, Vec<[f32; 4]>);
 
+/// Grass inputs to upload after an edit: ([x0, z0, w, h], heights, grass field texels).
+pub type GrassRect = ([u32; 4], Vec<f32>, Vec<[u8; 4]>);
+
 /// Result of the background rebuild after a stroke: the GI volume for the new terrain.
 pub struct Rebuilt {
     /// New volume.
@@ -166,6 +169,8 @@ pub struct Sculptor {
     worker: Option<Receiver<Rebuilt>>,
     /// Union of grid rectangles edited since the last `take_rock_rect`.
     rock_dirty: Option<DirtyRect>,
+    /// Same for the grass field (`take_grass_rect`).
+    grass_dirty: Option<DirtyRect>,
     /// Set when another rebuild was requested while one was running.
     rebuild_pending: bool,
     anim: Option<UndoAnim>,
@@ -188,6 +193,7 @@ impl Sculptor {
             redo: Vec::new(),
             worker: None,
             rock_dirty: None,
+            grass_dirty: None,
             rebuild_pending: false,
             anim: None,
         }
@@ -281,7 +287,7 @@ impl Sculptor {
         a.touched = dirty;
         a.last = p;
         if let Some(d) = dirty {
-            self.rock_dirty = Some(self.rock_dirty.map_or(d, |r| r.union(d)));
+            self.mark_dirty(d);
         }
         dirty.map(|d| self.rows(d)).unwrap_or_default()
     }
@@ -318,7 +324,7 @@ impl Sculptor {
             }
         }
         if let Some(d) = dirty {
-            self.rock_dirty = Some(self.rock_dirty.map_or(d, |r| r.union(d)));
+            self.mark_dirty(d);
         }
         dirty.map(|d| self.rows(d)).unwrap_or_default()
     }
@@ -356,6 +362,27 @@ impl Sculptor {
         (self.hf.h.clone(), self.hf.rock_grid(&self.doc.terrain.rocks))
     }
 
+    /// Mark a grid rectangle edited (rocks and grass re-derive it).
+    fn mark_dirty(&mut self, d: DirtyRect) {
+        self.rock_dirty = Some(self.rock_dirty.map_or(d, |r| r.union(d)));
+        self.grass_dirty = Some(self.grass_dirty.map_or(d, |r| r.union(d)));
+    }
+
+    /// Grass field for the area edited since the last call (grown by the vertex stencil reach: the tint is the
+    /// terrain colour, which depends on curvature). Separate from the rock rectangle so both can be taken per frame.
+    pub fn take_grass_rect(&mut self) -> Option<GrassRect> {
+        let d = self.grass_dirty.take()?;
+        let (n, reach) = (self.hf.n, self.hf.vertex_reach() + 1);
+        let (x0, z0) = (d.x0.saturating_sub(reach), d.z0.saturating_sub(reach));
+        let (x1, z1) = ((d.x1 + reach).min(n - 1), (d.z1 + reach).min(n - 1));
+        let field = self.hf.grass_grid_rect(&self.doc.terrain, &self.doc.pads(), [x0, z0, x1, z1]);
+        let mut heights = Vec::with_capacity(field.len());
+        for z in z0..=z1 {
+            heights.extend_from_slice(&self.hf.h[z * n + x0..=z * n + x1]);
+        }
+        Some(([x0 as u32, z0 as u32, (x1 - x0 + 1) as u32, (z1 - z0 + 1) as u32], heights, field))
+    }
+
     /// End the stroke: record it as intent and start a GI volume rebuild.
     pub fn end(&mut self) {
         if let Some(a) = self.active.take()
@@ -371,7 +398,7 @@ impl Sculptor {
                     x1: g(w.center[0] + reach, self.hf.origin[0]),
                     z1: g(w.center[1] + reach, self.hf.origin[1]),
                 };
-                self.rock_dirty = Some(self.rock_dirty.map_or(d, |r| r.union(d)));
+                self.mark_dirty(d);
                 self.hf.features.water.push(w);
             }
             self.doc.terrain_edits.push(a.stroke);
@@ -380,7 +407,7 @@ impl Sculptor {
             if gouache_buildings::scene_build::has_pads(&self.doc) {
                 self.hf = gouache_buildings::scene_build::terrain(&self.doc);
                 let n = self.hf.n - 1;
-                self.rock_dirty = Some(DirtyRect { x0: 0, z0: 0, x1: n, z1: n });
+                self.mark_dirty(DirtyRect { x0: 0, z0: 0, x1: n, z1: n });
             }
             self.request_rebuild();
         }
@@ -418,7 +445,12 @@ impl Sculptor {
                 rect = Some(rect.map_or(r, |d| d.union(r)));
             }
         }
-        let Some(rect) = rect else { return Some(self.hf.mesh(&self.doc.terrain).vertices) };
+        let Some(rect) = rect else {
+            // Colour-only change (paint): the grass field follows too.
+            let n = self.hf.n - 1;
+            self.mark_dirty(DirtyRect { x0: 0, z0: 0, x1: n, z1: n });
+            return Some(self.hf.mesh(&self.doc.terrain).vertices);
+        };
         let (mut from, mut to) = (Vec::new(), Vec::new());
         for z in rect.z0..=rect.z1 {
             let row = z * n;
@@ -449,14 +481,14 @@ impl Sculptor {
         a.t = (a.t + dt / UNDO_ANIM_S).min(1.0);
         let (t, rect) = (a.t, a.rect);
         self.set_rect_heights(t * t * (3.0 - 2.0 * t));
-        self.rock_dirty = Some(self.rock_dirty.map_or(rect, |r| r.union(rect)));
+        self.mark_dirty(rect);
         let mut rows = self.rows(rect);
         if t >= 1.0 {
             self.anim = None;
             // Landed: refresh every vertex (paint/water of the replay may reach beyond the height change).
             rows = vec![(0, self.hf.mesh(&self.doc.terrain).vertices)];
             let n = self.hf.n - 1;
-            self.rock_dirty = Some(DirtyRect { x0: 0, z0: 0, x1: n, z1: n });
+            self.mark_dirty(DirtyRect { x0: 0, z0: 0, x1: n, z1: n });
         }
         Some(rows)
     }

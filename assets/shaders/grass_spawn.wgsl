@@ -1,0 +1,116 @@
+// Grass spawn (ADR-017): one invocation per cell of a world-anchored grid around the focus. A cell keeps a blade with
+// probability = grass field density × distance LOD (hash of the world cell: stable as the camera moves), takes its
+// clump's height/colour/facing (Voronoi clumps on a coarse grid), and appends to the blade list; the atomic count is
+// the indirect draw's instance count.
+#import "common.wgsl"
+#import "grass_common.wgsl"
+
+struct Args {
+    vertex_count: u32,
+    instance_count: atomic<u32>,
+    first_vertex: u32,
+    first_instance: u32,
+};
+
+@group(0) @binding(0) var<uniform> frame: Frame;
+@group(0) @binding(1) var<uniform> gu: GrassUniforms;
+@group(0) @binding(2) var t_height: texture_2d<f32>;
+@group(0) @binding(3) var t_field: texture_2d<f32>; // rgb linear tint, a density
+@group(0) @binding(4) var<storage, read_write> blades: array<Blade>;
+@group(0) @binding(5) var<storage, read_write> args: Args;
+
+fn texel(xz: vec2<f32>) -> vec4<f32> {
+    let n = gu.grid.w;
+    let g = clamp((xz - gu.grid.xy) / gu.grid.z, vec2(0.0), vec2(n - 1.001));
+    return vec4(floor(g), fract(g));
+}
+
+fn height_at(xz: vec2<f32>) -> f32 {
+    let c = texel(xz);
+    let i = vec2<i32>(c.xy);
+    let a = textureLoad(t_height, i, 0).r;
+    let b = textureLoad(t_height, i + vec2(1, 0), 0).r;
+    let d = textureLoad(t_height, i + vec2(0, 1), 0).r;
+    let e = textureLoad(t_height, i + vec2(1, 1), 0).r;
+    return mix(mix(a, b, c.z), mix(d, e, c.z), c.w);
+}
+
+fn field_at(xz: vec2<f32>) -> vec4<f32> {
+    let c = texel(xz);
+    let i = vec2<i32>(c.xy);
+    let a = textureLoad(t_field, i, 0);
+    let b = textureLoad(t_field, i + vec2(1, 0), 0);
+    let d = textureLoad(t_field, i + vec2(0, 1), 0);
+    let e = textureLoad(t_field, i + vec2(1, 1), 0);
+    return mix(mix(a, b, c.z), mix(d, e, c.z), c.w);
+}
+
+fn pack_tint(c: vec3<f32>) -> u32 {
+    return pack4x8unorm(vec4(clamp(c, vec3(0.0), vec3(1.0)), 1.0));
+}
+
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let side = u32(gu.lod.z);
+    if (gid.x >= side || gid.y >= side) { return; }
+    let s = gu.area.w;
+    let first = vec2<i32>(floor((gu.area.xy - gu.area.z) / s));
+    let cell = first + vec2<i32>(gid.xy);
+    let h0 = ghash2(cell, 0x9e37u);
+    let xz = (vec2<f32>(cell) + vec2(g01(h0), g01(ghash(h0 ^ 0x51edu)))) * s;
+    if (distance(xz, gu.area.xy) > gu.area.z) { return; }
+    // Distance LOD from the focus: full density near, thinning to the end distance (blades widen to keep cover).
+    let d = distance(xz, gu.area.xy);
+    let lod = 1.0 - smoothstep(gu.lod.x, gu.lod.y, d);
+    let keep_lod = max(lod, 0.0) * (0.85 + 0.15 * lod);
+    let f = field_at(xz);
+    if (g01(ghash(h0 ^ 0x2c1bu)) >= f.a * keep_lod) { return; }
+    let y = height_at(xz);
+    // Clump: nearest of the jittered points of a 1.6 m grid (3x3 search).
+    let cs = 1.6;
+    let cq = xz / cs;
+    let cb = vec2<i32>(floor(cq));
+    var best = 1e9;
+    var ch = 0u;
+    var cpos = vec2(0.0);
+    for (var j = -1; j <= 1; j++) {
+        for (var i = -1; i <= 1; i++) {
+            let c = cb + vec2(i, j);
+            let hh = ghash2(c, 0x7f4au);
+            let p = (vec2<f32>(c) + vec2(g01(hh), g01(ghash(hh ^ 0x1234u)))) * cs;
+            let dd = distance(p, xz);
+            if (dd < best) { best = dd; ch = hh; cpos = p; }
+        }
+    }
+    // Frustum cull (base and tip, with a margin).
+    let hmax = gu.shape.y * 1.6;
+    let pb = frame.view_proj * vec4(xz.x, y, xz.y, 1.0);
+    let pt = frame.view_proj * vec4(xz.x, y + hmax, xz.y, 1.0);
+    let m = 1.15;
+    let outb = pb.w <= 0.0 || any(abs(pb.xy) > vec2(pb.w * m));
+    let outt = pt.w <= 0.0 || any(abs(pt.xy) > vec2(pt.w * m));
+    if (outb && outt) { return; }
+    // Clump traits: taller in the middle of a clump, per-clump tone, blades lean out from the clump centre.
+    let r = g01(ghash(h0 ^ 0x77u));
+    let clump_h = mix(0.75, 1.2, g01(ghash(ch ^ 0x3u)));
+    let centre = 1.0 - smoothstep(0.0, cs * 0.7, best);
+    var height = mix(gu.shape.x, gu.shape.y, r) * clump_h * mix(0.8, 1.1, centre);
+    height *= mix(0.6, 1.0, smoothstep(0.15, 0.6, f.a)); // sparse grass is short
+    let away = xz - cpos;
+    let yaw_clump = atan2(away.y, away.x);
+    let yaw = mix(g01(ghash(h0 ^ 0x99u)) * 6.2831853, yaw_clump, 0.55);
+    let width = gu.shape.z * mix(0.8, 1.2, g01(ghash(h0 ^ 0x5u))) * min(1.0 / sqrt(max(keep_lod, 0.1)), 2.5);
+    let tone = 1.0 + (g01(ghash(ch ^ 0x11u)) - 0.5) * 2.0 * gu.look.z;
+    let hue = (g01(ghash(ch ^ 0x22u)) - 0.5) * gu.look.z;
+    let tint = f.rgb * tone * vec3(1.0 - hue * 0.5, 1.0 + hue * 0.3, 1.0 - hue);
+    let idx = atomicAdd(&args.instance_count, 1u);
+    if (idx >= u32(gu.lod.w)) { return; }
+    var b: Blade;
+    b.pos = vec3(xz.x, y, xz.y);
+    b.height = height;
+    b.yaw = yaw;
+    b.width = width;
+    b.tint = pack_tint(tint);
+    b.seed = h0;
+    blades[idx] = b;
+}

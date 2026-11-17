@@ -84,7 +84,9 @@ _Last updated: 2026-11-17 (session 3: SSGI, TOD, GTAO, perf, editor spike; G1 st
 1. G2 done (tag g2; docs/LOOKDEV_G2.md "G2 pass"): 87 s scripted sculpt, landforms read, SSGI contour lines fixed
    (G1 shifts ΔE 1.4: wrong bounce removed), critic 3/2.5/1/3. Carried to G3: grass palette vs the noon reference,
    fine ground detail, grass over rock feet; open nits: dotted seam at a wall foot, ramp end lip, cliff banding.
-   Next: G3 grass & flowers — research first (docs/STUDY/NATURE.md), then GPU instanced blades.
+   G3 in progress (docs/LOOKDEV_G3.md, ADR-017): research note; CPU grass field + `TerrainQuery::grass`; GPU blade
+   spawn + indirect draw (clumps, wind, LOD by focus); live editing. Next: wind check in motion, blade shadows,
+   flowers, trample/push texture, density brush, LOD far patches; palette question open (yellow vs green).
 2. Perf: 6.85 ms at 1080p vs ≤4 ms working budget (docs/BENCH.md); 0.25 m terrain mesh gen 53 ms (full rebuilds only on
    undo/redo).
 3. Editor: egui dev panel (look/TOD/brush sliders), in-window frame-time overlay, render scale for HiDPI.

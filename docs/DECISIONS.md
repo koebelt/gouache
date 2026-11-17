@@ -283,3 +283,24 @@ undo and conform hooks for future buildings and grass.
    each stroke when pads exist. `TerrainQuery::pad_coverage` is the grass-flattening / scatter-exclusion query for G3.
 **Consequences.** Water is still only a mask feature (no surface until G5). Pads use the mean ground under the
 footprint; a building tool (G7) may pass its own target height.
+
+## ADR-017 Grass: CPU grass field + per-frame GPU blade spawn + indirect draw into the G-buffer (accepted, 2026-11-17)
+**Context.** G3 asks for dense, soft, wind-animated grass that follows the world rules, with stable placement and a
+bounded cost at any zoom. Research: docs/STUDY/NATURE.md (Ghost of Tsushima, Horizon, BotW, our clean-room study §7).
+**Decision.**
+1. *Where grass grows is CPU truth* (`gouache_procgen::grass`): per terrain sample a density (removed by rock past
+   the 35° mask edge, paths, water, shore bands, painted dirt/sand/mud, building pads) and a tint (the terrain colour).
+   `TerrainSpec.grass_field` holds the rules; `TerrainQuery::grass` reads the same field. Uploaded as an
+   Rgba8UnormSrgb texture (tint + density) plus heights; live sculpting/painting re-derives dirty rectangles (grown by
+   the vertex stencil reach, since the tint uses curvature).
+2. *Blades are generated every frame on the GPU* (`grass_spawn.wgsl`): a world-anchored jittered grid around the
+   camera focus, hashed per world cell (no swimming), keep probability = density × distance LOD, Voronoi clumps
+   (1.6 m) for height/tone/facing, frustum cull, atomic append → `draw_indirect` (core WebGPU, Metal-safe). Spacing,
+   radius and blade width scale with the focus distance (zoomed-out views keep a bounded count, bolder blades).
+3. *Blades render into the G-buffer* (`grass.wgsl`): a 7-vertex strip per instance (3 segments + tip), lean + wind
+   (gusts + flutter, tips bend most), half-facing the camera, shading normal mostly up (soft field read), root-to-tip
+   gradient over the ground tint, root AO, translucency 0.6. Deferred lighting, shadows (received) and GI apply.
+4. Look calibration in `Look.grass` (`GrassLook`), not serialized while at defaults. Wind time freezes while frames
+   accumulate (sharp still shots).
+**Not yet.** Blades do not cast sun shadows; no motion vectors (TAA reprojects camera motion only); no far splats
+(beyond the LOD end the terrain colour carries); flowers, trample/push texture and the density brush come next.

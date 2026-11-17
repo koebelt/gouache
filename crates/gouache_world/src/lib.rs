@@ -8,7 +8,7 @@ pub mod query;
 pub mod scene;
 pub mod tod;
 
-pub use look::{FillLight, Look, RockLook};
+pub use look::{FillLight, GrassLook, Look, RockLook};
 pub use query::TerrainQuery;
 pub use scene::{Bookmark, CameraSpec, Primitive, SceneDoc, WallSpec};
 pub use tod::{TimeOfDay, TodKey, TodSequence, solar_position};
