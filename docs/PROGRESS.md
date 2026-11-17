@@ -59,7 +59,7 @@ _Last updated: 2026-11-17 (session 3: SSGI, TOD, GTAO, perf, editor spike; G1 st
 - Done: automatic rock mask (ground steeper than 35° is rock, banks rocky, paths win; no per-stroke parameter) + `TerrainQuery::is_rock`;
   rock surface revision 3 (ADR-015 am. 3): continuous displaced grid with warped anisotropic 3D Voronoi rocks, sparse
   4 m tiles at 6 vertices/cell, live updates while sculpting; flat tilted slabs with chamfers, ledges, hairline/varied
-  joints, whole rocks with a clean foot (am. 4); columnar cells, two-pass drape (am. 5); bisector joints, no sliver cells (am. 6); clay view; scene `g2_rocks` + bookmarks; bench rows.
+  joints, whole rocks with a clean foot (am. 4); columnar cells, two-pass drape (am. 5); bisector joints, no sliver cells (am. 6); larger merged rocks with dings and chipped edges, no ground between rocks (am. 7); clay view; scene `g2_rocks` + bookmarks; bench rows.
 - Not yet: spawner exclusions (no grass/plant/pebble/tree spawners exist: G3/G4 must call `is_rock`); drape cost
   (tile LOD); LOOKDEV top-5 after columns (deep narrow joints, crisp planar faces, two-scale cells).
 

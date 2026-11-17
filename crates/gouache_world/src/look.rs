@@ -99,7 +99,8 @@ impl Default for Look {
 pub struct RockLook {
     /// Rock bulge along the terrain normal (m), min..max per rock.
     pub thickness: [f32; 2],
-    /// Crack depth below the terrain at rock boundaries (m).
+    /// Joint floor depth below the terrain (m); negative keeps the joint floor above the ground, so neighbouring rocks
+    /// merge into one mass and the ground never shows through.
     pub crack_depth: f32,
     /// Width over which a rock rounds from crack to full bulge (m).
     pub rim_width: f32,
@@ -117,6 +118,10 @@ pub struct RockLook {
     pub size_jitter: f32,
     /// Joint width (m): hairline minimum, wider clefts in places.
     pub gap: [f32; 2],
+    /// Dings on rock faces (m): dents, bumps and fracture creases.
+    pub dings: f32,
+    /// Chipped, irregular rock outlines (m of edge wobble).
+    pub edge_chip: f32,
     /// Paths push rock down this far (m): paths always win.
     pub path_sink: f32,
     /// Shore band dips rock this far (m): banks sit at the waterline.
@@ -144,14 +149,16 @@ impl Default for RockLook {
     fn default() -> Self {
         Self {
             thickness: [0.3, 0.6],
-            crack_depth: 0.06,
+            crack_depth: -0.05,
             rim_width: 0.55,
-            rock_size: [4.0, 6.0],
+            rock_size: [7.0, 10.0],
             warp: 1.0,
             tilt: 0.25,
             steepen: 0.15,
             size_jitter: 0.0,
-            gap: [0.03, 0.15],
+            gap: [0.05, 0.14],
+            dings: 0.09,
+            edge_chip: 0.18,
             lump: 0.12,
             path_sink: 0.8,
             shore_dip: 0.06,

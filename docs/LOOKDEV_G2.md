@@ -200,3 +200,20 @@ Critic round 6 (blind): mass 3, shape 2, cracks 2, artefacts 2 (round 5: 2 / 2 /
    terrain shape (a terrace/plateau sculpt), but rocks could snap faces toward vertical on very steep ground.
 5. Artefacts: residual teeth along some horizontal joints and slab feet at close range; faint isoline banding on faces
    (the `fs_rock` vein/strata pattern) in the 1440p editor capture; thin slivers at the pond ring and one hill edge.
+
+### User feedback: "larger rocks, more dings, rocks closer together / merging so the ground never shows"
+m1: cells 7 × 10 m, joint floor 5 cm above the ground (rocks merge), dents + creases + chipped outlines → large merged
+rocks, no ground between them; joints too faint. m2: joint darkening in albedo + AO, 5-14 cm flat joint floor (the
+V-crease zipper calmed). m3: narrower dark band. Evidence: docs/shots/g2/rocks/rock_merged_vs_ref.png (ref | close |
+hill | clay | path | pond | mid crop), editor_rock_merged.png.
+Critic round 7 (blind): mass 3, shape 2, cracks 2, artefacts 2.
+
+### Top 5 differences after m3 (vs rock_hill_closeup)
+1. Faces read soft: the dings are low-frequency dents/lumps (clay view: "blobby"); the reference has flat facets with
+   crisp sub-facets. Next: dings as small planar chips (cellular, flat) rather than smooth noise.
+2. Closed honeycomb joint network; reference joints run down the slope, taper and sometimes end open. Next: let some
+   cell boundaries fade out (no joint where two neighbours' planes nearly agree).
+3. Joints uniformly dark with soft halos; reference: thin, varying, with a lit bevel lip.
+4. Silhouette still the smooth sculpted cone (offsets small vs the hill).
+5. Artefacts: teeth along ledge rims and at the foot skirt, thin flaps on the shadowed left side and a small dark
+   puncture in the 1440p editor capture, a notch in the pond ring.

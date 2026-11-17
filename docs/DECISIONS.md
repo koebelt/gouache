@@ -246,3 +246,10 @@ whose whole interior is chamfer. Crack depth stays shallow (a deeper crack widen
 is where the rock surface dips under the ground). Paths cut rock only where the path mask passes 0.35 (the filtered
 falloff was sinking rocks beside the trodden strip). The lump noise is added before the thickness clamp. Drape
 1.3 ms per re-drape (two Voronoi passes).
+
+**Amendment 7 (2026-11-17, user: "generally larger rocks, more dings, rocks closer together / merging so the ground
+never shows").** Cells 7 × 10 m. `crack_depth` is now −0.05: the joint floor stays 5 cm *above* the ground, so
+neighbouring rocks merge into one mass and the ground never shows between them; the crack reads through a narrow
+darkening of albedo + AO from the drape's joint profile (pass 2), with a 5-14 cm flat joint floor (a V-crease
+stair-steps across the grid). Faces get dings (`dings`: two-octave dents/bumps plus ridged-noise fracture creases,
+faded out toward the chamfer) and chipped outlines (`edge_chip`: two-octave wobble of the boundary distance).

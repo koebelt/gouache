@@ -73,5 +73,8 @@ drape; editor smoke test back to 18.4 ms/frame at 1440p while sculpting (36 ms b
 Bisector joints (amendment 6): rocks 1.30 ms, shadow 0.72, G-buffer 1.27, p50 10.16 ms with the forced drape;
 editor 17.9 ms/frame while sculpting.
 
+Merged rocks with dings (amendment 7): rocks 1.43 ms, shadow 0.72, G-buffer 1.40, p50 10.08 ms with the forced
+drape; editor 18.7 ms/frame while sculpting.
+
 **Status: over the 4 ms working budget.** Next: SSGI ~2 ms (screen march + SDF fallback), lighting ~2 ms (PCSS still
 ~1.5 ms: try a blocker-depth min/max mip so the search is one tap), GTAO ~1.1 ms.

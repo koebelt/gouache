@@ -30,8 +30,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let j2 = h01(hash_u32(id * 6271u + 3u)) - 0.5;
     var albedo = ru.color.rgb * (1.0 + j1 * 2.0 * ru.color.w) + vec3(j2 * 0.6, j2 * 0.5, j2 * 0.2) * ru.color.w;
     albedo = mix(albedo, ru.dust.rgb, smoothstep(0.75, 0.97, n.y) * ru.dust.w);
+    // Joint shading in the albedo too (the AO channel alone is subtle): a narrow dark crack between merged rocks.
+    albedo *= mix(0.3, 1.0, smoothstep(0.0, 0.25, profile));
     albedo = clamp(albedo, vec3(0.02), vec3(0.98));
-    let ao = mix(0.45, 1.0, profile);
+    // Dark, narrow joints: the rocks merge (no ground between them), so the crack reads through AO.
+    let ao = mix(0.3, 1.0, smoothstep(0.0, 0.35, profile));
     out_v[o + 3u] = bitcast<u32>(n.x);
     out_v[o + 4u] = bitcast<u32>(n.y);
     out_v[o + 5u] = bitcast<u32>(n.z);

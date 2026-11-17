@@ -8,8 +8,8 @@ struct RockUniforms {
     misc: vec4<f32>,      // path sink, shore dip, sink outside rock, seed
     color: vec4<f32>,     // rock sRGB, per-rock jitter
     dust: vec4<f32>,      // dust sRGB, amount
-    form: vec4<f32>,      // slab tilt, steepen, size jitter, -
-    gap: vec4<f32>,       // joint width min, max (m), -, -
+    form: vec4<f32>,      // slab tilt, steepen, size jitter, dings (m)
+    gap: vec4<f32>,       // joint width min, max (m), edge chip (m), -
 };
 
 // Vertices per padded tile side: the tile's vertices plus a one-vertex apron on every side (positions only), so the

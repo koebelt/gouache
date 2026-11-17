@@ -219,9 +219,16 @@ fn rock_point(xz: vec2<f32>) -> RockPoint {
     let rim = 0.5 * max(ru.shape.w, 14.0 * ru.rgrid.z / max(n.y, 0.15));
     let cleft = max(vnoise3(p * 0.12, 61u), 0.0);
     let gap = mix(ru.gap.x, ru.gap.y, cleft * cleft);
-    let edge = c.edge - 0.5 * gap;
+    // Chipped outlines: the boundary distance wobbles at two scales, so edges are irregular rather than smooth curves.
+    let chip = ru.gap.z * (0.65 * vnoise3(p * 0.9, 71u) + 0.35 * vnoise3(p * 1.6, 73u));
+    let edge = c.edge - 0.5 * gap + chip;
     let chamfer = -ru.shape.z + max(edge, 0.0) / rim * (ru.shape.y + ru.shape.z);
-    let disp_rock = smin(top, chamfer, 0.04);
+    // Dings on the faces: dents and bumps at two scales plus sharp fracture creases (ridged noise), fading out
+    // toward the chamfer so they never cut through a joint.
+    let dent = 0.6 * vnoise3(p * 0.8, 81u) + 0.4 * vnoise3(p * 1.9, 83u);
+    let crease = pow(1.0 - abs(vnoise3(p * 0.45, 87u)), 8.0);
+    let ding = ru.form.w * (dent - 1.2 * crease) * smoothstep(0.0, rim, edge);
+    let disp_rock = smin(top + ding, chamfer, 0.04);
     let disp = mix(-ru.misc.z, disp_rock, rock) - ru.misc.y * m.z - ru.misc.x * path;
     var rp: RockPoint;
     rp.pos = p + n * disp;
