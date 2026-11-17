@@ -125,6 +125,14 @@ pub struct GrassLook {
     pub lod_end: f32,
     /// Spawn cell spacing (m): one blade candidate per cell (~1/spacing² blades per m²).
     pub spacing: f32,
+    /// Flower drift coverage 0..1 (share of the meadow in flower patches).
+    pub flowers: f32,
+    /// Flower head radius (m).
+    pub flower_size: f32,
+    /// Flower stem height range (m).
+    pub flower_stem: [f32; 2],
+    /// Flower candidate spacing (m).
+    pub flower_spacing: f32,
 }
 
 impl GrassLook {
@@ -149,6 +157,10 @@ impl Default for GrassLook {
             lod_full: 16.0,
             lod_end: 48.0,
             spacing: 0.1,
+            flowers: 0.35,
+            flower_size: 0.08,
+            flower_stem: [0.38, 0.62],
+            flower_spacing: 0.3,
         }
     }
 }

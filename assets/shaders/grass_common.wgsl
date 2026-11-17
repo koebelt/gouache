@@ -7,6 +7,8 @@ struct GrassUniforms {
     look: vec4<f32>,    // tip lightening, tip warmth, per-clump jitter, root darkening
     wind: vec4<f32>,    // direction x, direction z, strength, time (s)
     lod: vec4<f32>,     // full-density distance, end distance (m), cells per side, capacity
+    flowers: vec4<f32>, // cell spacing (m), drift coverage 0..1, head size (m), capacity
+    fsize: vec4<f32>,   // stem height min, max (m), cells per side, -
 };
 
 // One blade: base position + height, then yaw, width, packed linear tint (rgba8), seed.
@@ -16,6 +18,16 @@ struct Blade {
     yaw: f32,
     width: f32,
     tint: u32,
+    seed: u32,
+};
+
+// One flower: base position + stem height, yaw, head size, species index, seed.
+struct Flower {
+    pos: vec3<f32>,
+    height: f32,
+    yaw: f32,
+    size: f32,
+    species: u32,
     seed: u32,
 };
 

@@ -131,6 +131,9 @@ struct Pipelines {
     grass_spawn: wgpu::ComputePipeline,
     grass: wgpu::RenderPipeline,
     grass_shadow: wgpu::RenderPipeline,
+    flower_spawn: wgpu::ComputePipeline,
+    flowers: wgpu::RenderPipeline,
+    flower_shadow: wgpu::RenderPipeline,
     gi_update: wgpu::ComputePipeline,
     ssao: wgpu::ComputePipeline,
     lighting: wgpu::ComputePipeline,
@@ -271,10 +274,14 @@ struct GrassUniforms {
     look: [f32; 4],
     wind: [f32; 4],
     lod: [f32; 4],
+    flowers: [f32; 4],
+    fsize: [f32; 4],
 }
 
 /// Blade capacity (32 B each).
 const GRASS_CAP: u32 = 400_000;
+/// Flower capacity (32 B each).
+const FLOWER_CAP: u32 = 60_000;
 
 /// GPU resources of the grass (ADR-017): the CPU grass field and heights, the per-frame blade list and its indirect
 /// draw arguments.
@@ -287,6 +294,8 @@ struct GrassGpu {
     field_view: wgpu::TextureView,
     blades: wgpu::Buffer,
     args: wgpu::Buffer,
+    flowers: wgpu::Buffer,
+    fargs: wgpu::Buffer,
     uniforms: wgpu::Buffer,
 }
 
@@ -626,7 +635,69 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
+        let fm = lib.module(d, "flowers.wgsl")?;
+        let gsm = lib.module(d, "grass_spawn.wgsl")?;
+        let flower_spawn = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("flower_spawn"),
+            layout: None,
+            module: &gsm,
+            entry_point: Some("spawn_flowers"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let flowers = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("flowers"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &fm,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Greater),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &fm,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::TextureFormat::Rgba8UnormSrgb.into()), Some(HDR.into())],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let flower_shadow = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("flower_shadow"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &fm,
+                entry_point: Some("vs_shadow"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: wgpu::DepthBiasState { constant: 2, slope_scale: 2.0, clamp: 0.0 },
+            }),
+            multisample: Default::default(),
+            fragment: None,
+            multiview_mask: None,
+            cache: None,
+        });
         Ok(Pipelines {
+            flower_spawn,
+            flowers,
+            flower_shadow,
             grass_spawn: compute(lib, "grass_spawn.wgsl")?,
             grass,
             grass_shadow,
@@ -909,6 +980,18 @@ impl Renderer {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let flowers = d.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("flowers"),
+            size: u64::from(FLOWER_CAP) * 32,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
+        let fargs = d.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("flower_args"),
+            size: 16,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let uniforms = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("grass_uniforms"),
             size: std::mem::size_of::<GrassUniforms>() as u64,
@@ -924,6 +1007,8 @@ impl Renderer {
             field: field_t,
             blades,
             args,
+            flowers,
+            fargs,
             uniforms,
         });
         self.update_grass_rect(ctx, [0, 0, n, n], heights, field);
@@ -1177,6 +1262,7 @@ impl Renderer {
             let spacing = gl.spacing * zoom;
             let radius = gl.lod_end * zoom;
             let side = (2.0 * radius / spacing).ceil() as u32;
+            let fside = (2.0 * radius / (gl.flower_spacing * zoom)).ceil() as u32;
             let (ws, wc) = gl.wind_dir_deg.to_radians().sin_cos();
             let u = GrassUniforms {
                 grid: [g.grid[0], g.grid[1], g.grid[2], g.n as f32],
@@ -1185,10 +1271,18 @@ impl Renderer {
                 look: [gl.tip_light, gl.tip_warm, gl.jitter, gl.root_dark],
                 wind: [wc, ws, gl.wind, self.wind_time],
                 lod: [gl.lod_full * zoom, gl.lod_end * zoom, side as f32, GRASS_CAP as f32],
+                flowers: [
+                    gl.flower_spacing * zoom,
+                    gl.flowers,
+                    gl.flower_size * zoom.sqrt(),
+                    FLOWER_CAP as f32,
+                ],
+                fsize: [gl.flower_stem[0], gl.flower_stem[1], fside as f32, 0.0],
             };
             ctx.queue.write_buffer(&g.uniforms, 0, bytemuck::bytes_of(&u));
             // Indirect args: 7 strip vertices per blade; the spawn pass counts instances.
             ctx.queue.write_buffer(&g.args, 0, bytemuck::cast_slice(&[7u32, 0, 0, 0]));
+            ctx.queue.write_buffer(&g.fargs, 0, bytemuck::cast_slice(&[36u32, 0, 0, 0]));
             let bg = self.bind(
                 d,
                 &self.pipes.grass_spawn.get_bind_group_layout(0),
@@ -1208,6 +1302,28 @@ impl Renderer {
             p.set_pipeline(&self.pipes.grass_spawn);
             p.set_bind_group(0, &bg, &[]);
             p.dispatch_workgroups(side.div_ceil(8), side.div_ceil(8), 1);
+            // Flowers: same inputs, own list (explicit binding numbers: the entry uses 0-3 and 6-7).
+            let fbg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("flower_spawn"),
+                layout: &self.pipes.flower_spawn.get_bind_group_layout(0),
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: ub.clone() },
+                    wgpu::BindGroupEntry { binding: 1, resource: g.uniforms.as_entire_binding() },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&g.height_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(&g.field_view),
+                    },
+                    wgpu::BindGroupEntry { binding: 6, resource: g.flowers.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 7, resource: g.fargs.as_entire_binding() },
+                ],
+            });
+            p.set_pipeline(&self.pipes.flower_spawn);
+            p.set_bind_group(0, &fbg, &[]);
+            p.dispatch_workgroups(fside.div_ceil(8), fside.div_ceil(8), 1);
         }
         // Shadow map.
         {
@@ -1254,6 +1370,14 @@ impl Renderer {
                 p.set_pipeline(&self.pipes.grass_shadow);
                 p.set_bind_group(0, &gbg, &[]);
                 p.draw_indirect(&g.args, 0);
+                let fbg = self.bind(
+                    d,
+                    &self.pipes.flower_shadow.get_bind_group_layout(0),
+                    &[ub.clone(), g.uniforms.as_entire_binding(), g.flowers.as_entire_binding()],
+                );
+                p.set_pipeline(&self.pipes.flower_shadow);
+                p.set_bind_group(0, &fbg, &[]);
+                p.draw_indirect(&g.fargs, 0);
             }
         }
         // G-buffer.
@@ -1324,6 +1448,14 @@ impl Renderer {
                 p.set_pipeline(&self.pipes.grass);
                 p.set_bind_group(0, &gbg, &[]);
                 p.draw_indirect(&g.args, 0);
+                let fbg = self.bind(
+                    d,
+                    &self.pipes.flowers.get_bind_group_layout(0),
+                    &[ub.clone(), g.uniforms.as_entire_binding(), g.flowers.as_entire_binding()],
+                );
+                p.set_pipeline(&self.pipes.flowers);
+                p.set_bind_group(0, &fbg, &[]);
+                p.draw_indirect(&g.fargs, 0);
             }
         }
         let groups = (w.div_ceil(8), h.div_ceil(8));

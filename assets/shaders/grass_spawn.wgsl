@@ -18,6 +18,8 @@ struct Args {
 @group(0) @binding(3) var t_field: texture_2d<f32>; // rgb linear tint, a density
 @group(0) @binding(4) var<storage, read_write> blades: array<Blade>;
 @group(0) @binding(5) var<storage, read_write> args: Args;
+@group(0) @binding(6) var<storage, read_write> flowers: array<Flower>;
+@group(0) @binding(7) var<storage, read_write> fargs: Args;
 
 fn texel(xz: vec2<f32>) -> vec4<f32> {
     let n = gu.grid.w;
@@ -114,3 +116,58 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     b.seed = h0;
     blades[idx] = b;
 }
+
+// Flowers: a coarser world grid; they grow only where grass grows, in drifts (low-frequency noise patches), one
+// species per drift, so meadows read as patches of colour rather than confetti.
+fn vnoise(p: vec2<f32>, salt: u32) -> f32 {
+    let i = vec2<i32>(floor(p));
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = g01(ghash2(i, salt));
+    let b = g01(ghash2(i + vec2(1, 0), salt));
+    let c = g01(ghash2(i + vec2(0, 1), salt));
+    let d = g01(ghash2(i + vec2(1, 1), salt));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+@compute @workgroup_size(8, 8)
+fn spawn_flowers(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let side = u32(gu.fsize.z);
+    if (gid.x >= side || gid.y >= side) { return; }
+    let s = gu.flowers.x;
+    let first = vec2<i32>(floor((gu.area.xy - gu.area.z) / s));
+    let cell = first + vec2<i32>(gid.xy);
+    let h0 = ghash2(cell, 0xf10eu);
+    let xz = (vec2<f32>(cell) + vec2(g01(h0), g01(ghash(h0 ^ 0x3a7u)))) * s;
+    let d = distance(xz, gu.area.xy);
+    if (d > gu.area.z) { return; }
+    let lod = 1.0 - smoothstep(gu.lod.x, gu.lod.y, d);
+    let f = field_at(xz);
+    // Only in full meadow: partial density marks rock fringes (whose surface overhangs the mask edge), banks and
+    // path edges, where tall stems would poke through.
+    if (f.a < 0.85) { return; }
+    // Drifts: 2-octave noise over ~12 m (values mostly 0.3-0.7); `coverage` moves the threshold through that range.
+    // Inside a drift ~half of the candidates flower (a few per m²), denser toward its centre.
+    let n = 0.65 * vnoise(xz / 12.0, 0x51u) + 0.35 * vnoise(xz / 4.0, 0x52u);
+    let cov = gu.flowers.y;
+    let drift = smoothstep(0.66 - 0.36 * cov, 0.74 - 0.3 * cov, n);
+    if (g01(ghash(h0 ^ 0x77u)) >= f.a * drift * lod * 0.5) { return; }
+    // Frustum cull.
+    let y = height_at(xz);
+    let pb = frame.view_proj * vec4(xz.x, y, xz.y, 1.0);
+    if (pb.w <= 0.0 || any(abs(pb.xy) > vec2(pb.w * 1.15))) { return; }
+    // Species per drift (noise on a coarse lattice), with a few strays.
+    let pick = select(g01(ghash2(vec2<i32>(floor(xz / 9.0)), 0x5eu)), g01(ghash(h0 ^ 0x9u)), g01(ghash(h0 ^ 0xau)) < 0.12);
+    let species = min(u32(pick * 4.0), 3u);
+    let idx = atomicAdd(&fargs.instance_count, 1u);
+    if (idx >= u32(gu.flowers.w)) { return; }
+    var fl: Flower;
+    fl.pos = vec3(xz.x, y, xz.y);
+    fl.height = mix(gu.fsize.x, gu.fsize.y, g01(ghash(h0 ^ 0x1u))) * select(1.0, 1.5, species == 3u);
+    fl.yaw = g01(ghash(h0 ^ 0x2u)) * 6.2831853;
+    fl.size = gu.flowers.z * mix(0.75, 1.25, g01(ghash(h0 ^ 0x3u)));
+    fl.species = species;
+    fl.seed = h0;
+    flowers[idx] = fl;
+}
+

@@ -25,3 +25,15 @@ Shimmer was aliasing (identical with wind off), not wind. The adopted setting ke
 (docs/shots/g3/grass_prefilter.png: v2 | adopted). Blades now cast sun shadows (shared blade geometry,
 `vs_shadow`). Bench numbers from this session's end are not usable: a user-launched editor was rendering at the
 same time (the G1 reference bench read 18 ms instead of 7) — re-bench later.
+
+## Flowers v1 (2026-11-17)
+Four species (daisy, buttercup, poppy, lavender spikes): a stem + five-petal head (36 vertices), spawned on a 0.3 m
+world grid only in full meadow (field density ≥ 0.85), in drifts (2-octave noise over ~12 m, one species per 9 m
+lattice cell, 12 % strays); petals translucent; they sway and cast shadows. Bug on the way: the drift threshold sat
+above the noise's real range (0.3-0.7), so no flower ever spawned; found with a forced-coverage render.
+Rock fringe: grass and flowers poked through the edge of the rock surface (rock geometry forms wherever the smoothed
+mask is above zero) → grass ends at any rock amount (`rock_fade` 0..0.08) dilated by one sample; three samples left a
+bare 1 m apron. Evidence: docs/shots/g3/grass_flowers_v1.png (noon reference | meadow noon | meadow golden | low view).
+Notes: flowers are small at mid range (the 6 px heads read as specks beyond ~15 m); lavender spikes are thin. The
+palette question (yellow vs green) still stands — at noon the reference meadow is clearly green.
+Timing: another editor window was running during these runs; bench later.

@@ -24,7 +24,8 @@ pub struct GrassSpec {
 
 impl Default for GrassSpec {
     fn default() -> Self {
-        Self { enabled: true, rock_fade: [0.12, 0.4], shore_thin: 0.7, extent: 90.0 }
+        // Rock geometry may extend anywhere the mask is above zero (whole rocks, ADR-015 am. 4): grass ends there.
+        Self { enabled: true, rock_fade: [0.0, 0.08], shore_thin: 0.7, extent: 90.0 }
     }
 }
 
@@ -37,6 +38,10 @@ pub struct GrassSample {
     pub tint: [f32; 3],
 }
 
+/// Rock dilation (samples): the renderer smooths the rock mask over about ±0.6 m before deciding where rock geometry
+/// forms; grass gives way to the rock amount's maximum within this many samples (more leaves a bare apron).
+const ROCK_REACH: usize = 1;
+
 impl Heightfield {
     /// Grass at grid sample (x, z). `pads` are building footprints with their skirt width (grass gives way under them).
     pub fn grass_sample(
@@ -45,6 +50,34 @@ impl Heightfield {
         pads: &[(Footprint, f32)],
         x: usize,
         z: usize,
+    ) -> GrassSample {
+        let [x0, z0, x1, z1] = self.window(x, z, ROCK_REACH);
+        let mut rock_max: f32 = 0.0;
+        for zz in z0..=z1 {
+            for xx in x0..=x1 {
+                rock_max = rock_max.max(self.rock_amount(spec, xx, zz));
+            }
+        }
+        self.grass_sample_with(spec, pads, x, z, rock_max)
+    }
+
+    fn window(&self, x: usize, z: usize, r: usize) -> [usize; 4] {
+        [x.saturating_sub(r), z.saturating_sub(r), (x + r).min(self.n - 1), (z + r).min(self.n - 1)]
+    }
+
+    fn rock_amount(&self, spec: &TerrainSpec, x: usize, z: usize) -> f32 {
+        let wx = self.origin[0] + x as f32 * self.cell;
+        let wz = self.origin[1] + z as f32 * self.cell;
+        self.rock_at(&spec.rocks, wx, wz).amount
+    }
+
+    fn grass_sample_with(
+        &self,
+        spec: &TerrainSpec,
+        pads: &[(Footprint, f32)],
+        x: usize,
+        z: usize,
+        rock_max: f32,
     ) -> GrassSample {
         let wx = self.origin[0] + x as f32 * self.cell;
         let wz = self.origin[1] + z as f32 * self.cell;
@@ -56,7 +89,7 @@ impl Heightfield {
         let paint: f32 = self.paint.get(z * self.n + x).map_or(0.0, |p| p.iter().sum());
         let pad = pads.iter().map(|(fp, m)| fp.coverage(wx, wz, *m)).fold(0.0, f32::max);
         let keep = [
-            1.0 - smoothstep(g.rock_fade[0], g.rock_fade[1], rock.amount),
+            1.0 - smoothstep(g.rock_fade[0], g.rock_fade[1], rock_max),
             1.0 - rock.path,
             1.0 - rock.water,
             1.0 - rock.shore * g.shore_thin,
@@ -76,11 +109,33 @@ impl Heightfield {
         pads: &[(Footprint, f32)],
         [x0, z0, x1, z1]: [usize; 4],
     ) -> Vec<[u8; 4]> {
+        // Rock amounts once over the rectangle grown by the dilation reach, then a windowed max per sample.
+        let [gx0, gz0, gx1, gz1] = [
+            x0.saturating_sub(ROCK_REACH),
+            z0.saturating_sub(ROCK_REACH),
+            (x1 + ROCK_REACH).min(self.n - 1),
+            (z1 + ROCK_REACH).min(self.n - 1),
+        ];
+        let gw = gx1 - gx0 + 1;
+        let mut rock = Vec::with_capacity(gw * (gz1 - gz0 + 1));
+        for z in gz0..=gz1 {
+            for x in gx0..=gx1 {
+                rock.push(self.rock_amount(spec, x, z));
+            }
+        }
         let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
         let mut out = Vec::with_capacity((x1 - x0 + 1) * (z1 - z0 + 1));
         for z in z0..=z1 {
             for x in x0..=x1 {
-                let s = self.grass_sample(spec, pads, x, z);
+                let [wx0, wz0, wx1, wz1] = self.window(x, z, ROCK_REACH);
+                let mut rock_max: f32 = 0.0;
+                for zz in wz0..=wz1 {
+                    let row = (zz - gz0) * gw;
+                    for xx in wx0..=wx1 {
+                        rock_max = rock_max.max(rock[row + xx - gx0]);
+                    }
+                }
+                let s = self.grass_sample_with(spec, pads, x, z, rock_max);
                 out.push([q(s.tint[0]), q(s.tint[1]), q(s.tint[2]), q(s.density)]);
             }
         }
