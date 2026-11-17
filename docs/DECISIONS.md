@@ -249,7 +249,7 @@ falloff was sinking rocks beside the trodden strip). The lump noise is added bef
 
 **Amendment 7 (2026-11-17, user: "generally larger rocks, more dings, rocks closer together / merging so the ground
 never shows").** Cells 7 × 10 m. `crack_depth` is now −0.05: the joint floor stays 5 cm *above* the ground, so
-neighbouring rocks merge into one mass and the ground never shows between them; the crack reads through a narrow
-darkening of albedo + AO from the drape's joint profile (pass 2), with a 5-14 cm flat joint floor (a V-crease
-stair-steps across the grid). Faces get dings (`dings`: two-octave dents/bumps plus ridged-noise fracture creases,
+neighbouring rocks merge into one mass and the ground never shows between them; the crack reads through the AO of
+the drape's joint profile (pass 2, 0.2 at the joint), joint width 0-10 cm. The user picked this state (LOOKDEV
+"big_v2") over darker albedo-shaded joints. Faces get dings (`dings`: two-octave dents/bumps plus ridged-noise fracture creases,
 faded out toward the chamfer) and chipped outlines (`edge_chip`: two-octave wobble of the boundary distance).

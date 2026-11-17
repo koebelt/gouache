@@ -217,3 +217,8 @@ Critic round 7 (blind): mass 3, shape 2, cracks 2, artefacts 2.
 4. Silhouette still the smooth sculpted cone (offsets small vs the hill).
 5. Artefacts: teeth along ledge rims and at the foot skirt, thin flaps on the shadowed left side and a small dark
    puncture in the 1440p editor capture, a notch in the pond ring.
+
+**User choice: m1 + AO-only joints ("big_v2", docs/shots/g2/rocks/rock_merged_user_pick.png) is the preferred look.**
+The m2/m3 albedo-darkened joints and the wider flat joint floor were reverted (render verified equal to big_v2, mean
+ΔE 0.000). This is the rock baseline; later rock work starts from it.
+
