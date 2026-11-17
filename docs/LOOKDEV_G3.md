@@ -11,3 +11,17 @@ Cost (1080p, g2_pass_low): frame p50 9.56 ms, G-buffer 1.79 ms (was ~1.3 without
 palette: the field reads as wheat. docs/shots/g3/palette_question.png compares it with a yellow-green variant (scene
 grass [0.60, 0.72, 0.30], dry [0.80, 0.78, 0.42]) at golden hour and noon; the green variant is much closer to the
 noon reference (sweep_summer_noon_mid). Kept unchanged pending the user's choice (it changes the approved G1 colours).
+
+## Temporal stability and shadows
+`gouache_cli stability` on g2_pass_low (mean abs ΔY per frame; static camera | orbit 0.25°/frame):
+| state | static | orbit |
+|---|---|---|
+| no grass | 0.0019 | 0.0039 |
+| grass v2 | 0.0068 | 0.0230 |
+| grass v2, wind off | 0.0069 | 0.0239 |
+| + blades ≥ 1.5 px on screen, detail prefilter 6-30 m | 0.0035 | 0.0104 |
+| prefilter 10-45 m, ≥ 50 % contrast kept (adopted) | 0.0042 | 0.0146 |
+Shimmer was aliasing (identical with wind off), not wind. The adopted setting keeps blade texture near the camera
+(docs/shots/g3/grass_prefilter.png: v2 | adopted). Blades now cast sun shadows (shared blade geometry,
+`vs_shadow`). Bench numbers from this session's end are not usable: a user-launched editor was rendering at the
+same time (the G1 reference bench read 18 ms instead of 7) — re-bench later.

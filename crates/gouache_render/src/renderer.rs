@@ -130,6 +130,7 @@ struct Pipelines {
     /// Grass (ADR-017): blade spawn compute + indirect blade draw into the G-buffer.
     grass_spawn: wgpu::ComputePipeline,
     grass: wgpu::RenderPipeline,
+    grass_shadow: wgpu::RenderPipeline,
     gi_update: wgpu::ComputePipeline,
     ssao: wgpu::ComputePipeline,
     lighting: wgpu::ComputePipeline,
@@ -599,9 +600,36 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
+        let grass_shadow = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("grass_shadow"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &grm,
+                entry_point: Some("vs_shadow"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleStrip,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: wgpu::DepthBiasState { constant: 2, slope_scale: 2.0, clamp: 0.0 },
+            }),
+            multisample: Default::default(),
+            fragment: None,
+            multiview_mask: None,
+            cache: None,
+        });
         Ok(Pipelines {
             grass_spawn: compute(lib, "grass_spawn.wgsl")?,
             grass,
+            grass_shadow,
             sky_sh: compute(lib, "sky_sh.wgsl")?,
             shadow,
             gbuffer,
@@ -1215,6 +1243,17 @@ impl Renderer {
                         0..1,
                     );
                 }
+            }
+            // Grass casts too (same blades as the camera pass, from the sun).
+            if let Some(g) = &self.grass {
+                let gbg = self.bind(
+                    d,
+                    &self.pipes.grass_shadow.get_bind_group_layout(0),
+                    &[ub.clone(), g.uniforms.as_entire_binding(), g.blades.as_entire_binding()],
+                );
+                p.set_pipeline(&self.pipes.grass_shadow);
+                p.set_bind_group(0, &gbg, &[]);
+                p.draw_indirect(&g.args, 0);
             }
         }
         // G-buffer.

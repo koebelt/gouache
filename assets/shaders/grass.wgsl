@@ -27,14 +27,19 @@ fn vnoise2(p: vec2<f32>) -> f32 {
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y) * 2.0 - 1.0;
 }
 
-@vertex
-fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsOut {
-    var o: VsOut;
-    if (iid >= u32(gu.lod.w)) {
-        o.clip = vec4(0.0, 0.0, -1.0, 1.0);
-        return o;
-    }
-    let b = blades[iid];
+struct BladePoint {
+    p: vec3<f32>,
+    side_dir: vec3<f32>,
+    bend: vec3<f32>,
+    to_cam: vec3<f32>,
+    t: f32,
+    side: f32,
+};
+
+// Strip vertex `vid` of blade `b`: curved by lean and wind, tapered, half-facing the camera, never thinner than
+// ~1.5 px on screen (shared by the camera and shadow passes so shadows match the blades).
+fn blade_point(b: Blade, vid: u32) -> BladePoint {
+    var o: BladePoint;
     let level = min(vid / 2u, 3u);
     let t = f32(level) / 3.0;
     let side = select(-0.5, 0.5, (vid & 1u) == 1u);
@@ -52,19 +57,57 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsO
     let bend = (facing * gu.shape.w * (0.6 + 0.4 * g01(b.seed ^ 0x3u))) + wdir * gu.wind.z * (gust + flutter);
     let lean = bend * t * t * b.height;
     let up = vec3(0.0, b.height * t * (1.0 - 0.25 * t * dot(bend, bend)), 0.0);
-    let width = b.width * pow(1.0 - t, 0.9);
-    let p = b.pos + up + lean + side_dir * side * width;
-    var clip = frame.view_proj * vec4(p, 1.0);
+    // Never thinner than ~1.5 px on screen: sub-pixel blades flicker under TAA jitter (stability test: shimmer was
+    // ~3.5x the no-grass temporal noise with or without wind).
+    let c0 = frame.view_proj * vec4(b.pos, 1.0);
+    let c1 = frame.view_proj * vec4(b.pos + side_dir * b.width, 1.0);
+    let px = length((c1.xy / c1.w - c0.xy / c0.w) * frame.resolution.xy * 0.5);
+    let widen = clamp(1.5 / max(px, 1e-3), 1.0, 4.0);
+    let width = b.width * widen * pow(1.0 - t, 0.9);
+    o.p = b.pos + up + lean + side_dir * side * width;
+    o.side_dir = side_dir;
+    o.bend = bend;
+    o.to_cam = to_cam;
+    o.t = t;
+    o.side = side;
+    return o;
+}
+
+@vertex
+fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsOut {
+    var o: VsOut;
+    if (iid >= u32(gu.lod.w)) {
+        o.clip = vec4(0.0, 0.0, -1.0, 1.0);
+        return o;
+    }
+    let b = blades[iid];
+    let bp = blade_point(b, vid);
+    let t = bp.t;
+    var clip = frame.view_proj * vec4(bp.p, 1.0);
     clip = vec4(clip.xy + frame.jitter.xy * clip.w, clip.zw);
     o.clip = clip;
     // Shading normal: mostly up (the field reads as one soft surface), tilted with the blade and rounded across it.
-    let blade_n = normalize(cross(side_dir, normalize(vec3(0.0, 1.0, 0.0) + bend * t)));
-    o.normal = normalize(vec3(0.0, 1.0, 0.0) * 0.75 + blade_n * 0.25 + side_dir * side * 0.3);
+    // Detail fades with distance (prefilter): per-blade normal rounding and root/tip contrast average out, so far
+    // grass reads as a stable textured surface instead of sub-pixel stripes.
+    let near = 1.0 - smoothstep(10.0, 45.0, length(bp.to_cam));
+    let blade_n = normalize(cross(bp.side_dir, normalize(vec3(0.0, 1.0, 0.0) + bp.bend * t)));
+    o.normal = normalize(vec3(0.0, 1.0, 0.0) * 0.75 + (blade_n * 0.25 + bp.side_dir * bp.side * 0.15) * near);
     let tint = unpack4x8unorm(b.tint).rgb;
     let tip = tint * gu.look.x * vec3(1.0 + gu.look.y, 1.0 + gu.look.y * 0.6, 1.0);
-    o.color = mix(tint * gu.look.w, tip, smoothstep(0.0, 1.0, t));
-    o.t = t;
+    let root = tint * gu.look.w;
+    let avg = mix(root, tip, 0.6);
+    o.color = mix(avg, mix(root, tip, smoothstep(0.0, 1.0, t)), 0.5 + 0.5 * near);
+    o.t = mix(0.6, t, 0.5 + 0.5 * near);
     return o;
+}
+
+// Sun shadow depth (blades cast onto the ground and each other).
+@vertex
+fn vs_shadow(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> @builtin(position) vec4<f32> {
+    if (iid >= u32(gu.lod.w)) {
+        return vec4(0.0, 0.0, -1.0, 1.0);
+    }
+    return frame.sun_view_proj * vec4(blade_point(blades[iid], vid).p, 1.0);
 }
 
 struct GOut {
