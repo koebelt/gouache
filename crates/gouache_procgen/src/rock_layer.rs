@@ -391,7 +391,7 @@ mod tests {
         }
         assert!(border_edges > 0);
         // Every triangle faces up (positive area with our orientation).
-        for t in l.vertices.chunks_exact(3) {
+        for t in l.vertices.as_chunks::<3>().0 {
             let (e1, e2) = (
                 [t[1].xz[0] - t[0].xz[0], t[1].xz[1] - t[0].xz[1]],
                 [t[2].xz[0] - t[0].xz[0], t[2].xz[1] - t[0].xz[1]],
