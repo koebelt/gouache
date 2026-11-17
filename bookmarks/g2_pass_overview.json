@@ -1,0 +1,17 @@
+{
+ "name": "g2_pass_overview",
+ "scene": "scenes/g2_pass.json",
+ "camera": {
+  "eye": [
+   44.0,
+   34.0,
+   52.0
+  ],
+  "target": [
+   0.0,
+   1.0,
+   -8.0
+  ],
+  "fov_y_deg": 40.0
+ }
+}

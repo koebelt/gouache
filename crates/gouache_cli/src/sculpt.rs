@@ -77,6 +77,21 @@ pub fn run(bookmark: &Path, script: &Path, out_scene: &Path, out_png: &Path, w: 
         doc.terrain_edits.push(stroke);
     }
     let dabs: usize = doc.terrain_edits[before..].iter().map(|s| s.dabs.len()).sum();
+    // Interaction time the script stands for (G2 pass: "under 2 minutes"): drags at a brisk 8 m/s, held dabs at the
+    // editor's 30/s dwell rate, 2 s per stroke to pick the tool and aim.
+    let secs: f32 = script
+        .strokes
+        .iter()
+        .map(|s| {
+            let len: f32 = s
+                .path
+                .windows(2)
+                .map(|w| ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2)).sqrt())
+                .sum();
+            2.0 + len * s.repeat.max(1) as f32 / 8.0 + s.dwell as f32 / 30.0
+        })
+        .sum();
+    println!("estimated interaction time: {secs:.0} s ({} strokes)", script.strokes.len());
     let json = serde_json::to_string_pretty(&doc)?;
     std::fs::write(out_scene, json).with_context(|| format!("writing {}", out_scene.display()))?;
     println!("{} strokes ({dabs} dabs) -> {}", doc.terrain_edits.len() - before, out_scene.display());

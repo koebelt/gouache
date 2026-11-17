@@ -240,3 +240,27 @@ Paint brush: sand along the ponds, a dirt track to the ramp, a mud patch (docs/s
 editor dirt stroke right). Painted dirt reads a little grey against the warm golden-hour grass — palette, revisit with
 G3 grass.
 
+
+## G2 pass (2026-11-17)
+Scripted sculpt `scripts/sculpt/g2_pass.json` → scene `g2_pass`: hill, plateau (+ ramp), stepped cliff ridge, winding
+valley, dirt path, roughened hill flank — 11 strokes, **estimated 87 s of interaction** (`gouache_cli sculpt` prints it:
+drags at 8 m/s, dwell at 30 dabs/s, 2 s per stroke). Iteration 1: the 6.4 m hill on a 10 m radius was steeper than 35°
+and turned to a rock dome → 15 m radius. Evidence: docs/shots/g2/g2_pass_views.png (overview lit | clay, low lit |
+clay), g2_pass_vs_refs.png (clay_golden_overview | ours clay, sweep_summer_noon_mid | ours noon, ours golden | low).
+Critic (blind): landforms 3, clay form 2.5, ground colour 1, artefacts 2.
+
+### Top 5 differences (terrain only)
+1. Ground colour: saturated mustard/orange at every time of day vs the reference's light yellow-green (the scene's
+   G1-approved grass palette + no grass blades; the noon keyframe does not cool it). Palette per season is G3 work.
+2. Rock walls read as a separate ring of boulders with a seam at the grass (the 35° switch; the user-approved rock
+   look) — a soft grass-over-rock lip would help (G3 grass at the rock edge).
+3. The hill has a crease/lip at its base: the raise falloff (smootherstep over the radius) ends abruptly at low
+   heights → wider soft shoulder needed for big raises.
+4. The valley is too shallow to read (3 passes ≈ 1.5 m over 12 m width).
+5. Haze/horizon: beige backdrop, no crisp distant hills; a ghost peak (base terrain beyond the glade) shows through
+   the haze.
+Artefacts: a vein-like network of bright lines over the ground (the hollow-dirt curvature rule tracing the base noise
+creases), the painted dirt path reads as a pale stripe, dark slits at the plateau foot (rock fracture creases), cliff
+texture stretched vertically on the plateau walls (fs_rock grain).
+**Verdict: PARTIAL.** Sculpting speed and landform readability pass; the colour/value structure does not match the
+references and several artefacts remain. G2 is not a stop gate: reported to the user, follow-ups listed in PROGRESS.
