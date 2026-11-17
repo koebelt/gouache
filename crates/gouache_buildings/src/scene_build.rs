@@ -18,6 +18,7 @@ pub struct BuiltScene {
 /// The scene's terrain: procedural base + replayed sculpting strokes.
 pub fn terrain(doc: &SceneDoc) -> Heightfield {
     let mut hf = Heightfield::generate(&doc.terrain);
+    hf.features = doc.features.clone();
     for s in &doc.terrain_edits {
         hf.apply_stroke(s);
     }

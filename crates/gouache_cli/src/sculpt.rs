@@ -26,6 +26,9 @@ struct ScriptStroke {
     /// Flat core fraction (plateaus).
     #[serde(default)]
     hardness: f32,
+    /// Force rock on the stroke's flanks.
+    #[serde(default)]
+    rockiness: f32,
 }
 
 fn one() -> u32 {
@@ -53,7 +56,14 @@ fn to_stroke(s: &ScriptStroke) -> BrushStroke {
         let last = *s.path.last().unwrap_or(&first);
         dabs.extend(std::iter::repeat_n(last, s.dwell as usize));
     }
-    BrushStroke { brush: s.brush, radius: s.radius, strength: s.strength, dabs, hardness: s.hardness }
+    BrushStroke {
+        brush: s.brush,
+        radius: s.radius,
+        strength: s.strength,
+        dabs,
+        hardness: s.hardness,
+        rockiness: s.rockiness,
+    }
 }
 
 /// Apply `script` to the bookmark's scene, write `out_scene`, render `out_png`.

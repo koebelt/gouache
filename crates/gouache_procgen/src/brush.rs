@@ -59,6 +59,9 @@ pub struct BrushStroke {
     /// Flat inner core as a fraction of the radius (0 = fully soft; 0.6 = plateau top with soft rim).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub hardness: f32,
+    /// Raise/terrace/flatten: force rock on the stroke's flanks (0 = rock only where the slope is steep).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub rockiness: f32,
 }
 
 fn is_zero(v: &f32) -> bool {
@@ -188,6 +191,16 @@ impl Heightfield {
                 }
                 let i = z * n + x;
                 let h = self.h[i];
+                // Cliff channel: flank band of the dab (peaks halfway down the falloff), for shaping brushes.
+                if stroke.rockiness > 0.0
+                    && matches!(
+                        stroke.brush,
+                        BrushKind::Raise | BrushKind::Terrace { .. } | BrushKind::Flatten { .. }
+                    )
+                    && let Some(c) = self.cliff.get_mut(i)
+                {
+                    *c = c.max(stroke.rockiness * (4.0 * f * (1.0 - f)).min(1.0));
+                }
                 self.h[i] = match stroke.brush {
                     BrushKind::Raise => h + stroke.strength * f,
                     BrushKind::Lower => h - stroke.strength * f,
@@ -250,11 +263,11 @@ mod tests {
     use crate::TerrainSpec;
 
     fn flat() -> Heightfield {
-        Heightfield { n: 81, cell: 0.5, origin: [-20.0, -20.0], h: vec![0.0; 81 * 81] }
+        Heightfield::flat(81, 0.5, [-20.0, -20.0])
     }
 
     fn stroke(brush: BrushKind, dabs: Vec<[f32; 2]>) -> BrushStroke {
-        BrushStroke { brush, radius: 4.0, strength: 0.2, dabs, hardness: 0.0 }
+        BrushStroke { brush, radius: 4.0, strength: 0.2, dabs, hardness: 0.0, rockiness: 0.0 }
     }
 
     #[test]
@@ -310,6 +323,7 @@ mod tests {
             strength: 0.5,
             dabs: vec![[0.0, 0.0]; 40],
             hardness: 0.0,
+            rockiness: 0.0,
         };
         hf.apply_stroke(&s).unwrap();
         assert!((hf.sample(0.0, 0.0) - 1.5).abs() < 0.01);
@@ -324,6 +338,7 @@ mod tests {
             strength: 0.5,
             dabs: vec![[0.0, 0.0]; 200],
             hardness: 0.0,
+            rockiness: 0.0,
         };
         hf.apply_stroke(&s).unwrap();
         // Weight is capped by the falloff: height at 0.75 R stays at falloff(0.75 R) * 3, not 3.
@@ -383,13 +398,14 @@ mod drag_regression {
     }
 
     fn drag(brush: BrushKind) -> (f32, f32) {
-        let mut hf = Heightfield { n: 241, cell: 0.25, origin: [-30.0, -30.0], h: vec![0.0; 241 * 241] };
+        let mut hf = Heightfield::flat(241, 0.25, [-30.0, -30.0]);
         let raise = BrushStroke {
             brush: BrushKind::Raise,
             radius: 8.0,
             strength: 0.14,
             dabs: vec![[0.0, 0.0]; 40],
             hardness: 0.0,
+            rockiness: 0.0,
         };
         hf.apply_stroke(&raise);
         let path: Vec<[f32; 2]> = (0..=40)
@@ -400,7 +416,14 @@ mod drag_regression {
             .collect();
         let mut dabs = vec![path[0]];
         dabs.extend(resample_path(&path, 8.0 * DAB_SPACING, 0.0).0);
-        hf.apply_stroke(&BrushStroke { brush, radius: 8.0, strength: 1.2, dabs, hardness: 0.55 });
+        hf.apply_stroke(&BrushStroke {
+            brush,
+            radius: 8.0,
+            strength: 1.2,
+            dabs,
+            hardness: 0.55,
+            rockiness: 0.0,
+        });
         (ring_variation(&hf, 6.0), ring_variation(&hf, 11.0))
     }
 

@@ -148,6 +148,9 @@ fn brush_ui(ui: &mut egui::Ui, s: &mut Sculptor, stats: &Stats, actions: &mut Ve
     if matches!(s.tool, Tool::Flatten | Tool::Raise | Tool::Lower | Tool::Terrace) {
         ui.add(egui::Slider::new(&mut s.hardness, 0.0..=0.9).text("Plateau core"));
     }
+    if matches!(s.tool, Tool::Raise | Tool::Flatten | Tool::Terrace) {
+        ui.add(egui::Slider::new(&mut s.rockiness, 0.0..=1.0).text("Rocky flanks"));
+    }
     if s.tool == Tool::Terrace {
         ui.add(egui::Slider::new(&mut s.terrace_step, 0.3..=4.0).text("Step height").suffix(" m"));
     }

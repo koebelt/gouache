@@ -34,6 +34,8 @@ pub struct TerrainSpec {
     pub dirt: Srgb,
     /// Rock colour on steep slopes.
     pub rock: Srgb,
+    /// Automatic rock slabs on steep ground (mask + cell layer).
+    pub rocks: crate::rocks::RockSpec,
 }
 
 impl Default for TerrainSpec {
@@ -49,6 +51,7 @@ impl Default for TerrainSpec {
             grass_dry: [0.80, 0.66, 0.32],
             dirt: [0.62, 0.48, 0.34],
             rock: [0.60, 0.57, 0.52],
+            rocks: crate::rocks::RockSpec::default(),
         }
     }
 }
@@ -64,6 +67,10 @@ pub struct Heightfield {
     pub origin: [f32; 2],
     /// Row-major heights (z rows, x columns).
     pub h: Vec<f32>,
+    /// Cliff channel of the rock mask (row-major, same grid), written by strokes with `rockiness`.
+    pub cliff: Vec<f32>,
+    /// Paths and water the masks depend on.
+    pub features: crate::rocks::TerrainFeatures,
 }
 
 impl Heightfield {
@@ -79,7 +86,19 @@ impl Heightfield {
                 h[z * n + x] = base_height(spec, wx, wz);
             }
         }
-        Self { n, cell: spec.cell_m, origin: [-half, -half], h }
+        Self {
+            n,
+            cell: spec.cell_m,
+            origin: [-half, -half],
+            h,
+            cliff: vec![0.0; n * n],
+            features: Default::default(),
+        }
+    }
+
+    /// A flat field (tests, tools).
+    pub fn flat(n: usize, cell: f32, origin: [f32; 2]) -> Self {
+        Self { n, cell, origin, h: vec![0.0; n * n], cliff: vec![0.0; n * n], features: Default::default() }
     }
 
     /// Height at grid sample (clamped).
@@ -135,7 +154,8 @@ impl Heightfield {
         // Painted AO follows hollows (~2-4 m), not per-sample bumps (which read as mottling).
         let r = (2.0 / self.cell).round().max(1.0) as isize;
         let curv = 0.5 * (self.curvature_at(xi, zi, r) + self.curvature_at(xi, zi, 2 * r));
-        let c = terrain_color(spec, wx, wz, slope, curv, self.h[z * self.n + x]);
+        let rock = self.rock_at(&spec.rocks, wx, wz);
+        let c = terrain_color(spec, wx, wz, slope, curv, self.h[z * self.n + x], rock);
         // Concave areas collect a little painted-in occlusion.
         let ao = (1.0 - (curv * 2.0).clamp(0.0, 0.35)).clamp(0.0, 1.0);
         Vertex {
@@ -222,7 +242,15 @@ fn mix3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
 /// Procedural albedo: soft low-frequency blotches of fresh/dry grass, dirt in patches, rock on slopes.
 /// Material rules (G2): fresh/dry grass blotches, drier on higher ground, dirt patches and dirt/mud collecting in
 /// hollows (2-4 m curvature), rock on steep slopes with a noise-broken threshold so edges never follow contours.
-fn terrain_color(spec: &TerrainSpec, x: f32, z: f32, slope: f32, curv: f32, height: f32) -> [f32; 3] {
+fn terrain_color(
+    spec: &TerrainSpec,
+    x: f32,
+    z: f32,
+    slope: f32,
+    curv: f32,
+    height: f32,
+    rock: crate::rocks::RockSample,
+) -> [f32; 3] {
     let blotch = fbm2(x * 0.045, z * 0.045, spec.seed ^ 0xabc, 4, 2.0, 0.5) * 0.5 + 0.5;
     let fine = fbm2(x * 0.35, z * 0.35, spec.seed ^ 0x123, 3, 2.0, 0.5) * 0.5 + 0.5;
     let dry = (smoothstep(0.35, 0.75, blotch) + smoothstep(1.5, 6.0, height) * 0.5).min(1.0);
@@ -234,9 +262,17 @@ fn terrain_color(spec: &TerrainSpec, x: f32, z: f32, slope: f32, curv: f32, heig
     let hollow = smoothstep(0.03, 0.12, curv) * (0.6 + 0.4 * fine);
     let damp = [spec.dirt[0] * 0.8, spec.dirt[1] * 0.78, spec.dirt[2] * 0.8];
     c = mix3(c, mix3(spec.dirt, damp, smoothstep(0.06, 0.16, curv)), hollow * 0.6);
-    // Rock: threshold perturbed by mid-frequency noise (rock outcrops, not contour bands).
-    let jag = fbm2(x * 0.12, z * 0.12, spec.seed ^ 0x2b, 3, 2.0, 0.5) * 0.08;
-    c = mix3(c, spec.rock, smoothstep(0.22 + jag, 0.38 + jag, slope));
+    // Ground under the rock slabs (same mask as the slabs, so they agree): gravelly rock colour. With rocks disabled,
+    // the old slope rule (noise-broken threshold) still gives steep ground a rocky tone.
+    if spec.rocks.enabled {
+        c = mix3(c, spec.rock, smoothstep(0.05, 0.6, rock.amount) * 0.85);
+    } else {
+        let jag = fbm2(x * 0.12, z * 0.12, spec.seed ^ 0x2b, 3, 2.0, 0.5) * 0.08;
+        c = mix3(c, spec.rock, smoothstep(0.22 + jag, 0.38 + jag, slope));
+    }
+    // Paths: packed dirt (paths always win over rock).
+    let packed = [spec.dirt[0] * 0.92, spec.dirt[1] * 0.88, spec.dirt[2] * 0.85];
+    c = mix3(c, packed, rock.path * 0.9);
     let v = 0.92 + fine * 0.16;
     [c[0] * v, c[1] * v, c[2] * v]
 }
