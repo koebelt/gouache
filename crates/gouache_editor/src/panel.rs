@@ -132,7 +132,7 @@ impl Panel {
 }
 
 fn brush_ui(ui: &mut egui::Ui, s: &mut Sculptor, stats: &Stats, actions: &mut Vec<Action>) {
-    ui.label("Brush (keys 1-6)");
+    ui.label("Brush (keys 1-8)");
     for (i, tool) in Tool::ALL.iter().enumerate() {
         let selected = s.tool == *tool;
         if ui.selectable_label(selected, format!("{}  {}", i + 1, tool.label())).clicked() {
@@ -145,11 +145,14 @@ fn brush_ui(ui: &mut egui::Ui, s: &mut Sculptor, stats: &Stats, actions: &mut Ve
     ui.add(
         egui::Slider::new(&mut s.strength_scale, 0.25..=4.0).logarithmic(true).text("Strength").suffix("×"),
     );
-    if matches!(s.tool, Tool::Flatten | Tool::Raise | Tool::Lower | Tool::Terrace) {
+    if matches!(s.tool, Tool::Flatten | Tool::Raise | Tool::Lower | Tool::Terrace | Tool::Ramp | Tool::Pond) {
         ui.add(egui::Slider::new(&mut s.hardness, 0.0..=0.9).text("Plateau core"));
     }
     if s.tool == Tool::Terrace {
         ui.add(egui::Slider::new(&mut s.terrace_step, 0.3..=4.0).text("Step height").suffix(" m"));
+    }
+    if s.tool == Tool::Pond {
+        ui.add(egui::Slider::new(&mut s.pond_depth, 0.3..=5.0).text("Depth").suffix(" m"));
     }
     ui.separator();
     ui.horizontal(|ui| {

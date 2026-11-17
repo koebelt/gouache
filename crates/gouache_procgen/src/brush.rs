@@ -33,6 +33,62 @@ pub enum BrushKind {
         /// Step height (m).
         step: f32,
     },
+    /// Straight slope between two points (world x, height, z): the ground under the stroke is pulled onto the
+    /// line from `from` to `to` (a road or a ramp up a terrace). Dabs run along the segment.
+    Ramp {
+        /// Start (x, h, z).
+        from: [f32; 3],
+        /// End (x, h, z).
+        to: [f32; 3],
+    },
+    /// Carve a flat-bottomed pit down to `floor` (only lowers), and register water at `water` over it: rocky
+    /// banks appear automatically from the water feature (ADR-015).
+    Pond {
+        /// Pit floor height (m).
+        floor: f32,
+        /// Water surface height (m); no water when not above the floor.
+        water: f32,
+    },
+}
+
+/// Dabs along a straight segment from `a` to `b` (both ends included) at `spacing`.
+pub fn segment_dabs(a: [f32; 2], b: [f32; 2], spacing: f32) -> Vec<[f32; 2]> {
+    let mut out = vec![a];
+    out.extend(resample_path(&[a, b], spacing, 0.0).0);
+    if out.last().is_some_and(|l| (l[0] - b[0]).abs() + (l[1] - b[1]).abs() > 1e-4) {
+        out.push(b);
+    }
+    out
+}
+
+/// Height of the ramp line at (x, z): the projection onto the segment, clamped to its ends.
+fn ramp_height(from: [f32; 3], to: [f32; 3], x: f32, z: f32) -> f32 {
+    let (dx, dz) = (to[0] - from[0], to[2] - from[2]);
+    let len2 = dx * dx + dz * dz;
+    let t =
+        if len2 > 1e-8 { (((x - from[0]) * dx + (z - from[2]) * dz) / len2).clamp(0.0, 1.0) } else { 0.0 };
+    from[1] + (to[1] - from[1]) * t
+}
+
+/// The water a pond stroke registers: discs of 70 % of the radius along the stroke (one every half radius, so a
+/// dragged pond is a channel, not one big circle around it), at the stroke's water level. Empty for other brushes or
+/// a dry pit.
+pub fn stroke_water(stroke: &BrushStroke) -> Vec<crate::rocks::WaterIntent> {
+    let BrushKind::Pond { floor, water } = stroke.brush else { return Vec::new() };
+    if water <= floor {
+        return Vec::new();
+    }
+    let step = stroke.radius * 0.5;
+    let mut out: Vec<crate::rocks::WaterIntent> = Vec::new();
+    for d in &stroke.dabs {
+        let far = out
+            .last()
+            .is_none_or(|w| ((d[0] - w.center[0]).powi(2) + (d[1] - w.center[1]).powi(2)).sqrt() >= step);
+        if far {
+            out.push(crate::rocks::WaterIntent { center: *d, radius: stroke.radius * 0.7, level: water });
+        }
+    }
+    out
 }
 
 /// Terrace profile: flat treads, smooth steep risers taking `RISER` of each step.
@@ -206,6 +262,22 @@ impl Heightfield {
                         let b = state.base[i];
                         b + (terrace(b, step) - b) * *w
                     }
+                    BrushKind::Ramp { from, to } => {
+                        let cap = &mut state.reach[i];
+                        *cap = cap.max(f);
+                        let w = &mut state.weight[i];
+                        *w = (*w + (1.0 - *w) * (stroke.strength * f).clamp(0.0, 1.0)).min(*cap);
+                        let b = state.base[i];
+                        b + (ramp_height(from, to, wx, wz) - b) * *w
+                    }
+                    BrushKind::Pond { floor, .. } => {
+                        let cap = &mut state.reach[i];
+                        *cap = cap.max(f);
+                        let w = &mut state.weight[i];
+                        *w = (*w + (1.0 - *w) * (stroke.strength * f).clamp(0.0, 1.0)).min(*cap);
+                        let b = state.base[i];
+                        b + (floor.min(b) - b) * *w
+                    }
                     BrushKind::Roughen { seed } => {
                         let k = 1.0 / (r * 0.35).max(self.cell * 2.0);
                         h + stroke.strength * f * fbm2(wx * k, wz * k, seed, 3, 2.0, 0.5)
@@ -231,7 +303,7 @@ impl Heightfield {
         Some(rect)
     }
 
-    /// Apply every dab of a stroke. Returns the union of touched rectangles.
+    /// Apply every dab of a stroke (and register a pond's water). Returns the union of touched rectangles.
     pub fn apply_stroke(&mut self, stroke: &BrushStroke) -> Option<DirtyRect> {
         let mut state = self.begin_stroke();
         let mut dirty: Option<DirtyRect> = None;
@@ -240,7 +312,21 @@ impl Heightfield {
                 dirty = Some(dirty.map_or(r, |d| d.union(r)));
             }
         }
+        self.features.water.extend(stroke_water(stroke));
         dirty
+    }
+
+    /// Put a rectangle back to the stroke's starting heights and clear its accumulated weights (a stroke that is
+    /// re-applied from scratch while it is being edited, like the ramp whose end follows the cursor).
+    pub fn restore_stroke(&mut self, state: &mut StrokeState, rect: DirtyRect) {
+        for z in rect.z0..=rect.z1 {
+            let row = z * self.n;
+            for i in row + rect.x0..=row + rect.x1 {
+                self.h[i] = state.base[i];
+                state.weight[i] = 0.0;
+                state.reach[i] = 0.0;
+            }
+        }
     }
 }
 
@@ -330,6 +416,69 @@ mod tests {
         let expect = falloff(6.0, 8.0) * 3.0;
         assert!((hf.sample(6.0, 0.0) - expect).abs() < 0.05, "{} vs {expect}", hf.sample(6.0, 0.0));
         assert!((hf.sample(0.0, 0.0) - 3.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn ramp_follows_the_line_between_its_ends() {
+        let mut hf = flat();
+        let (from, to) = ([-10.0, 0.0, 0.0], [10.0, 4.0, 0.0]);
+        let s = BrushStroke {
+            brush: BrushKind::Ramp { from, to },
+            radius: 4.0,
+            strength: 0.6,
+            dabs: segment_dabs([-10.0, 0.0], [10.0, 0.0], 0.6),
+            hardness: 0.5,
+        };
+        hf.apply_stroke(&s).unwrap();
+        for x in [-6.0f32, 0.0, 6.0] {
+            let want = (x + 10.0) / 20.0 * 4.0;
+            assert!((hf.sample(x, 0.0) - want).abs() < 0.05, "x {x}: {} vs {want}", hf.sample(x, 0.0));
+        }
+        assert!(hf.sample(0.0, 4.5).abs() < 1e-6, "outside the ramp untouched");
+    }
+
+    #[test]
+    fn pond_only_lowers_and_registers_water() {
+        let mut hf = flat();
+        hf.apply_stroke(&stroke(BrushKind::Raise, vec![[6.0, 0.0]; 10])).unwrap();
+        let bump = hf.sample(6.0, 0.0);
+        let s = BrushStroke {
+            brush: BrushKind::Pond { floor: -1.0, water: -0.4 },
+            radius: 5.0,
+            strength: 0.5,
+            dabs: vec![[0.0, 0.0]; 30],
+            hardness: 0.5,
+        };
+        hf.apply_stroke(&s).unwrap();
+        assert!((hf.sample(0.0, 0.0) + 1.0).abs() < 0.01, "flat floor");
+        assert!(hf.h.iter().all(|&v| v <= bump + 1e-6), "never raises");
+        assert_eq!(hf.features.water.len(), 1, "a pond stamped in place is one disc");
+        assert!((hf.features.water[0].level + 0.4).abs() < 1e-6);
+    }
+
+    #[test]
+    fn dragged_pond_water_follows_the_stroke() {
+        let s = BrushStroke {
+            brush: BrushKind::Pond { floor: -1.0, water: -0.4 },
+            radius: 4.0,
+            strength: 0.5,
+            dabs: segment_dabs([-10.0, 0.0], [10.0, 0.0], 0.6),
+            hardness: 0.5,
+        };
+        let w = stroke_water(&s);
+        assert!(w.len() >= 8, "{} discs", w.len()); // one per ~half radius of travel (dab-aligned)
+        assert!(w.iter().all(|d| d.center[1] == 0.0 && (d.radius - 2.8).abs() < 1e-6));
+    }
+
+    #[test]
+    fn restore_resets_a_stroke() {
+        let mut hf = flat();
+        let s = stroke(BrushKind::Flatten { height: 2.0 }, Vec::new());
+        let mut st = hf.begin_stroke();
+        let r = hf.apply_dab(&mut st, &s, [0.0, 0.0]).unwrap();
+        assert!(hf.sample(0.0, 0.0) > 0.0);
+        hf.restore_stroke(&mut st, r);
+        assert!(hf.h.iter().all(|v| *v == 0.0));
     }
 
     #[test]

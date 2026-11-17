@@ -1,0 +1,5 @@
+{
+ "name": "g2_brushes",
+ "scene": "scenes/g2_brushes.json",
+ "camera": {"eye": [26.0, 17.0, 30.0], "target": [0.0, 1.5, 2.0], "fov_y_deg": 42.0}
+}

@@ -229,3 +229,11 @@ smooth mask filter, rounded V, per-quad shortest diagonal). Evidence: docs/shots
 (joint and foot crops, before | after), rock_stairs_vs_pick.png (user pick | now: same look), editor_rock_stairs.png.
 Remaining: faint ribs on the steepest foot faces; the dings' fracture creases read as small dark slits up close.
 
+## Ramp and pond brushes (2026-11-17)
+Scene `g2_brushes` (script scripts/sculpt/g2_brushes.json): raised mound flattened to a 4 m plateau (rocky sides by the
+35° rule), a ramp from the ground up onto it, a stamped pond and a dragged channel pond. Evidence:
+docs/shots/g2/brushes_ramp_pond.png (lit | clay), editor_pond_channel.png. Findings: (1) one water disc around a
+dragged pond put the rocky ring far from the carved channel → discs every half radius along the stroke; (2) scripted
+ramp heights must come from the terrain like the editor's, or the ramp digs a pit at a mis-guessed end. Water is not
+rendered yet (G5): the pond floor shows as mud.
+

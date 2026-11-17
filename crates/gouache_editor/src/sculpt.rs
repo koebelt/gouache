@@ -6,12 +6,12 @@ use std::sync::mpsc::{Receiver, channel};
 
 use glam::Vec2;
 use gouache_math::mesh::Vertex;
-use gouache_procgen::brush::{DAB_SPACING, StrokeState, resample_path};
+use gouache_procgen::brush::{DAB_SPACING, StrokeState, resample_path, segment_dabs, stroke_water};
 use gouache_procgen::{BrushKind, BrushStroke, DirtyRect, Heightfield};
 use gouache_render::volume::SceneVolume;
 use gouache_world::SceneDoc;
 
-/// Brush presets (keys 1-6 or the panel).
+/// Brush presets (keys 1-8 or the panel).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
     /// Raise (Shift inverts to lower).
@@ -26,12 +26,24 @@ pub enum Tool {
     Roughen,
     /// Terrace: steps with steep risers (cliffs, strata).
     Terrace,
+    /// Ramp: a straight slope from where the drag starts to where it ends.
+    Ramp,
+    /// Pond: carve a flat-bottomed pit and fill it with water (rocky banks follow).
+    Pond,
 }
 
 impl Tool {
     /// All tools in panel/key order.
-    pub const ALL: [Tool; 6] =
-        [Tool::Raise, Tool::Lower, Tool::Smooth, Tool::Flatten, Tool::Roughen, Tool::Terrace];
+    pub const ALL: [Tool; 8] = [
+        Tool::Raise,
+        Tool::Lower,
+        Tool::Smooth,
+        Tool::Flatten,
+        Tool::Roughen,
+        Tool::Terrace,
+        Tool::Ramp,
+        Tool::Pond,
+    ];
 
     /// Default strength per dab and flat-core hardness.
     fn defaults(self) -> (f32, f32) {
@@ -41,7 +53,17 @@ impl Tool {
             Tool::Flatten => (0.3, 0.55),
             Tool::Roughen => (0.06, 0.0),
             Tool::Terrace => (0.4, 0.0),
+            Tool::Ramp => (0.6, 0.5),
+            Tool::Pond => (0.3, 0.5),
         }
+    }
+
+    /// Tool from its first label word, case-insensitive ("ramp", "pond", ...).
+    pub fn parse(name: &str) -> Option<Tool> {
+        let name = name.trim().to_ascii_lowercase();
+        Tool::ALL
+            .into_iter()
+            .find(|t| t.label().split_whitespace().next().is_some_and(|w| w.to_ascii_lowercase() == name))
     }
 
     /// Panel label.
@@ -53,6 +75,8 @@ impl Tool {
             Tool::Flatten => "Flatten / plateau",
             Tool::Roughen => "Roughen",
             Tool::Terrace => "Terrace / cliff",
+            Tool::Ramp => "Ramp / slope",
+            Tool::Pond => "Pond",
         }
     }
 
@@ -67,6 +91,8 @@ impl Tool {
             }
             Tool::Roughen => "Add rocky relief.",
             Tool::Terrace => "Cut steps into slopes; risers past the rock angle turn to stone automatically.",
+            Tool::Ramp => "Drag from one point to another: the ground between them becomes a straight slope.",
+            Tool::Pond => "Carve a pit and fill it with water; its banks turn rocky by themselves.",
         }
     }
 }
@@ -80,6 +106,8 @@ struct Active {
     last: Vec2,
     carry: f32,
     dwell: f32,
+    /// Area touched so far (the ramp restores it before re-applying itself).
+    touched: Option<DirtyRect>,
 }
 
 /// Rows of vertices to write: (first vertex index, vertices).
@@ -112,6 +140,8 @@ pub struct Sculptor {
     pub hardness: f32,
     /// Terrace step height (m).
     pub terrace_step: f32,
+    /// Pond depth below the ground where the stroke starts (m).
+    pub pond_depth: f32,
     active: Option<Active>,
     redo: Vec<BrushStroke>,
     worker: Option<Receiver<Rebuilt>>,
@@ -132,6 +162,7 @@ impl Sculptor {
             strength_scale: 1.0,
             hardness: 0.0,
             terrace_step: 1.5,
+            pond_depth: 1.5,
             active: None,
             redo: Vec::new(),
             worker: None,
@@ -180,16 +211,57 @@ impl Sculptor {
             // Seed from the stroke count: deterministic and different per stroke.
             Tool::Roughen => BrushKind::Roughen { seed: 0x5eed ^ self.doc.terrain_edits.len() as u32 },
             Tool::Terrace => BrushKind::Terrace { step: self.terrace_step },
+            Tool::Ramp => {
+                let at = [p.x, self.hf.sample(p.x, p.y), p.y];
+                BrushKind::Ramp { from: at, to: at }
+            }
+            Tool::Pond => {
+                // Water fills 65 % of the pit: a visible bank above the waterline.
+                let floor = self.hf.sample(p.x, p.y) - self.pond_depth.max(0.1);
+                BrushKind::Pond { floor, water: floor + 0.65 * self.pond_depth.max(0.1) }
+            }
         };
         let stroke = BrushStroke { brush, radius: self.radius, strength, dabs: Vec::new(), hardness };
-        self.active = Some(Active { stroke, state: self.hf.begin_stroke(), last: p, carry: 0.0, dwell: 0.0 });
+        let state = self.hf.begin_stroke();
+        self.active = Some(Active { stroke, state, last: p, carry: 0.0, dwell: 0.0, touched: None });
         self.redo.clear();
+        if tool == Tool::Ramp {
+            return self.ramp_to(p);
+        }
         self.dab(&[p.to_array()])
+    }
+
+    /// Re-apply the ramp from its start to `p`: restore what the previous preview touched, then lay the slope.
+    fn ramp_to(&mut self, p: Vec2) -> VertexRows {
+        let Some(a) = self.active.as_mut() else { return Vec::new() };
+        let BrushKind::Ramp { from, .. } = a.stroke.brush else { return Vec::new() };
+        if let Some(t) = a.touched {
+            self.hf.restore_stroke(&mut a.state, t);
+        }
+        let to = [p.x, self.hf.sample(p.x, p.y), p.y];
+        a.stroke.brush = BrushKind::Ramp { from, to };
+        a.stroke.dabs = segment_dabs([from[0], from[2]], [to[0], to[2]], a.stroke.radius * DAB_SPACING);
+        let mut dirty = a.touched;
+        for i in 0..a.stroke.dabs.len() {
+            let c = a.stroke.dabs[i];
+            if let Some(r) = self.hf.apply_dab(&mut a.state, &a.stroke, c) {
+                dirty = Some(dirty.map_or(r, |d| d.union(r)));
+            }
+        }
+        a.touched = dirty;
+        a.last = p;
+        if let Some(d) = dirty {
+            self.rock_dirty = Some(self.rock_dirty.map_or(d, |r| r.union(d)));
+        }
+        dirty.map(|d| self.rows(d)).unwrap_or_default()
     }
 
     /// Continue the stroke to `p`; `dt` (s) drives dwell dabs when the cursor is still.
     pub fn drag(&mut self, p: Vec2, dt: f32) -> VertexRows {
         let Some(a) = self.active.as_mut() else { return Vec::new() };
+        if matches!(a.stroke.brush, BrushKind::Ramp { .. }) {
+            return if p.distance(a.last) > 1e-3 { self.ramp_to(p) } else { Vec::new() };
+        }
         let spacing = a.stroke.radius * DAB_SPACING;
         let (mut dabs, carry) = resample_path(&[a.last.to_array(), p.to_array()], spacing, a.carry);
         a.carry = carry;
@@ -259,6 +331,19 @@ impl Sculptor {
         if let Some(a) = self.active.take()
             && !a.stroke.dabs.is_empty()
         {
+            // A pond's water is part of the stroke (replay registers it too); its shore band changes the rock mask.
+            for w in stroke_water(&a.stroke) {
+                let reach = w.radius + self.doc.terrain.rocks.shore_width + self.hf.cell;
+                let g = |v: f32, o: f32| ((v - o) / self.hf.cell).clamp(0.0, (self.hf.n - 1) as f32) as usize;
+                let d = DirtyRect {
+                    x0: g(w.center[0] - reach, self.hf.origin[0]),
+                    z0: g(w.center[1] - reach, self.hf.origin[1]),
+                    x1: g(w.center[0] + reach, self.hf.origin[0]),
+                    z1: g(w.center[1] + reach, self.hf.origin[1]),
+                };
+                self.rock_dirty = Some(self.rock_dirty.map_or(d, |r| r.union(d)));
+                self.hf.features.water.push(w);
+            }
             self.doc.terrain_edits.push(a.stroke);
             self.request_rebuild();
         }

@@ -7,7 +7,8 @@
 //! A "Terrain" panel (top-left) shows the same tools, sliders, undo/redo/save and frame time.
 //! Cmd/Ctrl+Z undo · Cmd/Ctrl+Shift+Z redo · Cmd/Ctrl+S save the scene · R reload shaders.
 //! When the camera stops, frames accumulate (converged GI/AA) and redraws pause after `IDLE_FRAMES`.
-//! Smoke test: `GOUACHE_EDITOR_EXIT_AFTER=N` orbits, sculpts a stroke, undoes it, prints timing and exits.
+//! Smoke test: `GOUACHE_EDITOR_EXIT_AFTER=N` orbits, sculpts a stroke, undoes it, prints timing and exits
+//! (`GOUACHE_EDITOR_TOOL=raise|…|ramp|pond` picks the tool; `GOUACHE_EDITOR_SHOT` captures before the undo).
 
 mod panel;
 mod sculpt;
@@ -250,7 +251,13 @@ impl EditorApp {
             cpu_ms: 0.0,
             exit_after: std::env::var("GOUACHE_EDITOR_EXIT_AFTER").ok().and_then(|v| v.parse().ok()),
             frames: 0,
-            sculptor: Sculptor::new(doc, hf),
+            sculptor: {
+                let mut s = Sculptor::new(doc, hf);
+                if let Some(t) = std::env::var("GOUACHE_EDITOR_TOOL").ok().and_then(|v| Tool::parse(&v)) {
+                    s.set_tool(t);
+                }
+                s
+            },
             scene_path: PathBuf::from(&bm.scene),
             dt: 0.0,
             sculpt_ms: 0.0,
@@ -491,17 +498,20 @@ impl Running {
             if self.frames >= n {
                 let strokes = self.sculptor.doc.terrain_edits.len();
                 let dabs = self.sculptor.doc.terrain_edits.last().map_or(0, |s| s.dabs.len());
+                let water = self.sculptor.hf.features.water.len();
                 self.undo_redo(false);
                 println!(
                     "editor smoke test: {} frames at {}x{}, {:.2} ms/frame (CPU wall, vsync), {:.1} s total; \
-                     sculpt {strokes} stroke(s), last {dabs} dabs, {:.2} ms/frame sculpt CPU; after undo {} stroke(s)",
+                     sculpt {strokes} stroke(s), last {dabs} dabs, {water} water body(ies), {:.2} ms/frame sculpt CPU; \
+                     after undo {} stroke(s), {} water",
                     self.frames,
                     self.config.width,
                     self.config.height,
                     self.cpu_ms,
                     self.t0.elapsed().as_secs_f32(),
                     self.sculpt_ms,
-                    self.sculptor.doc.terrain_edits.len()
+                    self.sculptor.doc.terrain_edits.len(),
+                    self.sculptor.hf.features.water.len()
                 );
                 self.exit_after = Some(0);
                 return Ok(false);
@@ -673,6 +683,8 @@ impl ApplicationHandler for EditorApp {
                     KeyCode::Digit4 => r.sculptor.set_tool(Tool::Flatten),
                     KeyCode::Digit5 => r.sculptor.set_tool(Tool::Roughen),
                     KeyCode::Digit6 => r.sculptor.set_tool(Tool::Terrace),
+                    KeyCode::Digit7 => r.sculptor.set_tool(Tool::Ramp),
+                    KeyCode::Digit8 => r.sculptor.set_tool(Tool::Pond),
                     KeyCode::BracketLeft => r.sculptor.radius = (r.sculptor.radius / 1.15).max(1.0),
                     KeyCode::BracketRight => r.sculptor.radius = (r.sculptor.radius * 1.15).min(40.0),
                     KeyCode::KeyR => {

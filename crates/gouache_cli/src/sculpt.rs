@@ -62,7 +62,20 @@ pub fn run(bookmark: &Path, script: &Path, out_scene: &Path, out_png: &Path, w: 
     let mut doc: SceneDoc = load_json(Path::new(&bm.scene))?;
     let script: Script = load_json(script)?;
     let before = doc.terrain_edits.len();
-    doc.terrain_edits.extend(script.strokes.iter().map(to_stroke));
+    // Tool-input semantics: like the editor, a ramp takes its end heights from the terrain as sculpted so far
+    // (the script gives only the drag; any heights it carries are ignored).
+    let mut hf = gouache_buildings::scene_build::terrain(&doc);
+    for s in &script.strokes {
+        let mut stroke = to_stroke(s);
+        if let (BrushKind::Ramp { .. }, Some(a), Some(b)) = (stroke.brush, s.path.first(), s.path.last()) {
+            let from = [a[0], hf.sample(a[0], a[1]), a[1]];
+            let to = [b[0], hf.sample(b[0], b[1]), b[1]];
+            stroke.brush = BrushKind::Ramp { from, to };
+            stroke.dabs = gouache_procgen::brush::segment_dabs(*a, *b, s.radius * DAB_SPACING);
+        }
+        hf.apply_stroke(&stroke);
+        doc.terrain_edits.push(stroke);
+    }
     let dabs: usize = doc.terrain_edits[before..].iter().map(|s| s.dabs.len()).sum();
     let json = serde_json::to_string_pretty(&doc)?;
     std::fs::write(out_scene, json).with_context(|| format!("writing {}", out_scene.display()))?;
