@@ -1,0 +1,140 @@
+//! Grass field (G3, ADR-017): per terrain sample, how much grass grows (0..1) and its tint. Derived from the same
+//! world state as everything else (rock mask, paths, water, painted materials, building pads), CPU-authoritative and
+//! deterministic; the renderer uploads it and placement queries read it, so drawn grass and queries agree.
+
+use serde::{Deserialize, Serialize};
+
+use crate::conform::Footprint;
+use crate::terrain::{Heightfield, TerrainSpec};
+use gouache_math::smoothstep;
+
+/// Grass rules (scene data: placement depends on them).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GrassSpec {
+    /// Grass on/off.
+    pub enabled: bool,
+    /// Rock amount over which grass fades out (the edge of the rock mass).
+    pub rock_fade: [f32; 2],
+    /// How much a water bank (shore band) thins grass.
+    pub shore_thin: f32,
+    /// Glade extent (m) the renderer covers.
+    pub extent: f32,
+}
+
+impl Default for GrassSpec {
+    fn default() -> Self {
+        Self { enabled: true, rock_fade: [0.12, 0.4], shore_thin: 0.7, extent: 90.0 }
+    }
+}
+
+/// Grass at one point.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GrassSample {
+    /// Density 0..1 (fraction of the full blade count).
+    pub density: f32,
+    /// Ground tint under the grass (sRGB 0..1): blades take it at the root.
+    pub tint: [f32; 3],
+}
+
+impl Heightfield {
+    /// Grass at grid sample (x, z). `pads` are building footprints with their skirt width (grass gives way under them).
+    pub fn grass_sample(
+        &self,
+        spec: &TerrainSpec,
+        pads: &[(Footprint, f32)],
+        x: usize,
+        z: usize,
+    ) -> GrassSample {
+        let wx = self.origin[0] + x as f32 * self.cell;
+        let wz = self.origin[1] + z as f32 * self.cell;
+        let g = &spec.grass_field;
+        if !g.enabled {
+            return GrassSample::default();
+        }
+        let rock = self.rock_at(&spec.rocks, wx, wz);
+        let paint: f32 = self.paint.get(z * self.n + x).map_or(0.0, |p| p.iter().sum());
+        let pad = pads.iter().map(|(fp, m)| fp.coverage(wx, wz, *m)).fold(0.0, f32::max);
+        let keep = [
+            1.0 - smoothstep(g.rock_fade[0], g.rock_fade[1], rock.amount),
+            1.0 - rock.path,
+            1.0 - rock.water,
+            1.0 - rock.shore * g.shore_thin,
+            1.0 - paint.min(1.0),
+            1.0 - pad,
+        ];
+        let density = keep.iter().map(|k| k.clamp(0.0, 1.0)).product();
+        let c = self.vertex(spec, x, z).color;
+        let tint = [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0];
+        GrassSample { density, tint }
+    }
+
+    /// Grass field for an inclusive grid rectangle, row-major, packed for upload: sRGB tint in rgb, density in a.
+    pub fn grass_grid_rect(
+        &self,
+        spec: &TerrainSpec,
+        pads: &[(Footprint, f32)],
+        [x0, z0, x1, z1]: [usize; 4],
+    ) -> Vec<[u8; 4]> {
+        let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        let mut out = Vec::with_capacity((x1 - x0 + 1) * (z1 - z0 + 1));
+        for z in z0..=z1 {
+            for x in x0..=x1 {
+                let s = self.grass_sample(spec, pads, x, z);
+                out.push([q(s.tint[0]), q(s.tint[1]), q(s.tint[2]), q(s.density)]);
+            }
+        }
+        out
+    }
+
+    /// The whole grass field.
+    pub fn grass_grid(&self, spec: &TerrainSpec, pads: &[(Footprint, f32)]) -> Vec<[u8; 4]> {
+        self.grass_grid_rect(spec, pads, [0, 0, self.n - 1, self.n - 1])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::brush::{BrushKind, BrushStroke, PaintMaterial};
+    use crate::rocks::PathIntent;
+
+    fn field() -> (Heightfield, TerrainSpec) {
+        let spec = TerrainSpec { size_m: 40.0, cell_m: 0.5, flat_radius_m: 30.0, ..Default::default() };
+        (Heightfield::generate(&spec), spec)
+    }
+
+    fn density(hf: &Heightfield, spec: &TerrainSpec, pads: &[(Footprint, f32)], x: f32, z: f32) -> f32 {
+        let g = |w: f32, o: f32| ((w - o) / hf.cell).round() as usize;
+        hf.grass_sample(spec, pads, g(x, hf.origin[0]), g(z, hf.origin[1])).density
+    }
+
+    #[test]
+    fn grass_grows_on_open_ground_and_gives_way_to_everything_else() {
+        let (mut hf, spec) = field();
+        assert!(density(&hf, &spec, &[], 5.0, 5.0) > 0.99, "open flat ground is full grass");
+        hf.features.paths.push(PathIntent { points: vec![[-10.0, 0.0], [10.0, 0.0]], width: 3.0 });
+        assert!(density(&hf, &spec, &[], 0.0, 0.0) < 0.01, "paths remove grass");
+        hf.apply_stroke(&BrushStroke {
+            brush: BrushKind::Paint { material: PaintMaterial::Sand },
+            radius: 3.0,
+            strength: 0.6,
+            dabs: vec![[8.0, 8.0]; 20],
+            hardness: 0.5,
+        });
+        assert!(density(&hf, &spec, &[], 8.0, 8.0) < 0.01, "painted sand has no grass");
+        let pad = [(Footprint { center: [-8.0, 8.0], half: [2.0, 2.0], yaw_deg: 0.0 }, 1.0)];
+        assert!(density(&hf, &spec, &pad, -8.0, 8.0) < 0.01, "building pads remove grass");
+        // A steep raise turns to rock: no grass on it.
+        hf.apply_stroke(&BrushStroke {
+            brush: BrushKind::Raise,
+            radius: 4.0,
+            strength: 0.4,
+            dabs: vec![[-8.0, -8.0]; 20],
+            hardness: 0.0,
+        });
+        assert!(density(&hf, &spec, &[], -8.0 + 2.0, -8.0) < 0.05, "steep rock flank has no grass");
+        let g = hf.grass_grid(&spec, &pad);
+        assert_eq!(g.len(), hf.n * hf.n);
+    }
+}

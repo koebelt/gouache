@@ -141,3 +141,10 @@ pub struct SceneDoc {
     #[serde(default)]
     pub look: Look,
 }
+
+impl SceneDoc {
+    /// Building pads (footprint, skirt width) of every primitive that conforms the terrain.
+    pub fn pads(&self) -> Vec<(Footprint, f32)> {
+        self.primitives.iter().filter_map(Primitive::conform_pad).collect()
+    }
+}

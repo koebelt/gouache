@@ -38,6 +38,8 @@ pub struct TerrainSpec {
     pub sand: Srgb,
     /// Automatic rock slabs on steep ground (mask + cell layer).
     pub rocks: crate::rocks::RockSpec,
+    /// Grass field rules (G3).
+    pub grass_field: crate::grass::GrassSpec,
 }
 
 impl Default for TerrainSpec {
@@ -55,6 +57,7 @@ impl Default for TerrainSpec {
             rock: [0.60, 0.57, 0.52],
             sand: [0.90, 0.80, 0.58],
             rocks: crate::rocks::RockSpec::default(),
+            grass_field: crate::grass::GrassSpec::default(),
         }
     }
 }
