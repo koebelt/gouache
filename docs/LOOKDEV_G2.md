@@ -236,4 +236,7 @@ docs/shots/g2/brushes_ramp_pond.png (lit | clay), editor_pond_channel.png. Findi
 dragged pond put the rocky ring far from the carved channel → discs every half radius along the stroke; (2) scripted
 ramp heights must come from the terrain like the editor's, or the ramp digs a pit at a mis-guessed end. Water is not
 rendered yet (G5): the pond floor shows as mud.
+Paint brush: sand along the ponds, a dirt track to the ramp, a mud patch (docs/shots/g2/brushes_paint.png, scene left;
+editor dirt stroke right). Painted dirt reads a little grey against the warm golden-hour grass — palette, revisit with
+G3 grass.
 

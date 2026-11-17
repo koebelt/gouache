@@ -1,9 +1,173 @@
 {
  "strokes": [
-  {"brush": {"kind": "raise"}, "radius": 9, "strength": 0.2, "hardness": 0.4, "path": [[0, -4]], "dwell": 30},
-  {"brush": {"kind": "flatten", "height": 4.0}, "radius": 9, "strength": 0.5, "hardness": 0.6, "path": [[0, -4]], "dwell": 30},
-  {"brush": {"kind": "ramp", "from": [15.0, 0.0, 6.0], "to": [3.5, 4.0, -1.0]}, "radius": 3, "strength": 0.6, "hardness": 0.5, "path": [[15, 6], [3.5, -1]]},
-  {"brush": {"kind": "pond", "floor": -1.5, "water": -0.5}, "radius": 5, "strength": 0.4, "hardness": 0.5, "path": [[-13, 9]], "dwell": 30},
-  {"brush": {"kind": "pond", "floor": -1.2, "water": -0.45}, "radius": 3, "strength": 0.4, "hardness": 0.5, "path": [[-8, 13], [0, 16], [8, 15]], "repeat": 3}
+  {
+   "brush": {
+    "kind": "raise"
+   },
+   "radius": 9,
+   "strength": 0.2,
+   "hardness": 0.4,
+   "path": [
+    [
+     0,
+     -4
+    ]
+   ],
+   "dwell": 30
+  },
+  {
+   "brush": {
+    "kind": "flatten",
+    "height": 4.0
+   },
+   "radius": 9,
+   "strength": 0.5,
+   "hardness": 0.6,
+   "path": [
+    [
+     0,
+     -4
+    ]
+   ],
+   "dwell": 30
+  },
+  {
+   "brush": {
+    "kind": "ramp",
+    "from": [
+     15.0,
+     0.0,
+     6.0
+    ],
+    "to": [
+     3.5,
+     4.0,
+     -1.0
+    ]
+   },
+   "radius": 3,
+   "strength": 0.6,
+   "hardness": 0.5,
+   "path": [
+    [
+     15,
+     6
+    ],
+    [
+     3.5,
+     -1
+    ]
+   ]
+  },
+  {
+   "brush": {
+    "kind": "pond",
+    "floor": -1.5,
+    "water": -0.5
+   },
+   "radius": 5,
+   "strength": 0.4,
+   "hardness": 0.5,
+   "path": [
+    [
+     -13,
+     9
+    ]
+   ],
+   "dwell": 30
+  },
+  {
+   "brush": {
+    "kind": "pond",
+    "floor": -1.2,
+    "water": -0.45
+   },
+   "radius": 3,
+   "strength": 0.4,
+   "hardness": 0.5,
+   "path": [
+    [
+     -8,
+     13
+    ],
+    [
+     0,
+     16
+    ],
+    [
+     8,
+     15
+    ]
+   ],
+   "repeat": 3
+  },
+  {
+   "brush": {
+    "kind": "paint",
+    "material": "sand"
+   },
+   "radius": 4,
+   "strength": 0.35,
+   "hardness": 0.3,
+   "path": [
+    [
+     -19,
+     6
+    ],
+    [
+     -16,
+     14
+    ],
+    [
+     -8,
+     19
+    ],
+    [
+     2,
+     20
+    ],
+    [
+     10,
+     18
+    ]
+   ],
+   "repeat": 2
+  },
+  {
+   "brush": {
+    "kind": "paint",
+    "material": "dirt"
+   },
+   "radius": 1.6,
+   "strength": 0.5,
+   "hardness": 0.4,
+   "path": [
+    [
+     22,
+     10
+    ],
+    [
+     15,
+     6
+    ]
+   ],
+   "repeat": 2
+  },
+  {
+   "brush": {
+    "kind": "paint",
+    "material": "mud"
+   },
+   "radius": 3,
+   "strength": 0.35,
+   "hardness": 0.2,
+   "path": [
+    [
+     -6,
+     6
+    ]
+   ],
+   "dwell": 12
+  }
  ]
 }

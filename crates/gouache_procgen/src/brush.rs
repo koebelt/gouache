@@ -41,6 +41,11 @@ pub enum BrushKind {
         /// End (x, h, z).
         to: [f32; 3],
     },
+    /// Paint a ground material (heights unchanged).
+    Paint {
+        /// Material.
+        material: PaintMaterial,
+    },
     /// Carve a flat-bottomed pit down to `floor` (only lowers), and register water at `water` over it: rocky
     /// banks appear automatically from the water feature (ADR-015).
     Pond {
@@ -89,6 +94,33 @@ pub fn stroke_water(stroke: &BrushStroke) -> Vec<crate::rocks::WaterIntent> {
         }
     }
     out
+}
+
+/// Paintable ground materials (material brush). Grass erases paint back to the automatic rules; rock is never
+/// painted (it follows the 35° rule, ADR-015).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PaintMaterial {
+    /// Erase paint (back to the automatic grass/dirt rules).
+    Grass,
+    /// Packed dirt.
+    Dirt,
+    /// Sand.
+    Sand,
+    /// Dark wet mud.
+    Mud,
+}
+
+impl PaintMaterial {
+    /// Layer index in [`Heightfield::paint`] (`None` for grass, which erases).
+    pub fn layer(self) -> Option<usize> {
+        match self {
+            PaintMaterial::Grass => None,
+            PaintMaterial::Dirt => Some(0),
+            PaintMaterial::Sand => Some(1),
+            PaintMaterial::Mud => Some(2),
+        }
+    }
 }
 
 /// Terrace profile: flat treads, smooth steep risers taking `RISER` of each step.
@@ -243,6 +275,19 @@ impl Heightfield {
                     continue;
                 }
                 let i = z * n + x;
+                if let BrushKind::Paint { material } = stroke.brush {
+                    // Painted weight rises towards 1 for the material; the others fade by the same amount, so layers
+                    // never sum past 1 and repainting replaces cleanly.
+                    if self.paint.len() != self.h.len() {
+                        self.paint = vec![[0.0; 3]; self.h.len()];
+                    }
+                    let a = (stroke.strength * f).clamp(0.0, 1.0);
+                    let p = &mut self.paint[i];
+                    for (k, w) in p.iter_mut().enumerate() {
+                        *w = if material.layer() == Some(k) { *w + (1.0 - *w) * a } else { *w * (1.0 - a) };
+                    }
+                    continue;
+                }
                 let h = self.h[i];
                 self.h[i] = match stroke.brush {
                     BrushKind::Raise => h + stroke.strength * f,
@@ -278,6 +323,7 @@ impl Heightfield {
                         let b = state.base[i];
                         b + (floor.min(b) - b) * *w
                     }
+                    BrushKind::Paint { .. } => h,
                     BrushKind::Roughen { seed } => {
                         let k = 1.0 / (r * 0.35).max(self.cell * 2.0);
                         h + stroke.strength * f * fbm2(wx * k, wz * k, seed, 3, 2.0, 0.5)
@@ -468,6 +514,26 @@ mod tests {
         let w = stroke_water(&s);
         assert!(w.len() >= 8, "{} discs", w.len()); // one per ~half radius of travel (dab-aligned)
         assert!(w.iter().all(|d| d.center[1] == 0.0 && (d.radius - 2.8).abs() < 1e-6));
+    }
+
+    #[test]
+    fn paint_replaces_layers_and_grass_erases() {
+        let mut hf = flat();
+        let paint = |m| BrushStroke {
+            brush: BrushKind::Paint { material: m },
+            radius: 4.0,
+            strength: 0.5,
+            dabs: vec![[0.0, 0.0]; 20],
+            hardness: 0.5,
+        };
+        hf.apply_stroke(&paint(PaintMaterial::Sand)).unwrap();
+        let i = 40 * hf.n + 40; // the centre sample
+        assert!(hf.paint[i][1] > 0.99 && hf.h.iter().all(|v| *v == 0.0), "sand painted, heights untouched");
+        hf.apply_stroke(&paint(PaintMaterial::Mud)).unwrap();
+        assert!(hf.paint[i][2] > 0.99 && hf.paint[i][1] < 0.01, "repaint replaces");
+        assert!(hf.paint.iter().all(|p| p.iter().sum::<f32>() <= 1.0 + 1e-4));
+        hf.apply_stroke(&paint(PaintMaterial::Grass)).unwrap();
+        assert!(hf.paint[i].iter().all(|w| *w < 0.01), "grass erases");
     }
 
     #[test]

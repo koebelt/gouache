@@ -5,6 +5,6 @@ pub mod noise;
 pub mod rocks;
 pub mod terrain;
 
-pub use brush::{BrushKind, BrushStroke, DirtyRect};
+pub use brush::{BrushKind, BrushStroke, DirtyRect, PaintMaterial};
 pub use rocks::{PathIntent, RockSample, RockSpec, TerrainFeatures, WaterIntent};
 pub use terrain::{Heightfield, TerrainSpec};

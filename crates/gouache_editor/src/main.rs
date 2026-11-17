@@ -685,6 +685,7 @@ impl ApplicationHandler for EditorApp {
                     KeyCode::Digit6 => r.sculptor.set_tool(Tool::Terrace),
                     KeyCode::Digit7 => r.sculptor.set_tool(Tool::Ramp),
                     KeyCode::Digit8 => r.sculptor.set_tool(Tool::Pond),
+                    KeyCode::Digit9 => r.sculptor.set_tool(Tool::Paint),
                     KeyCode::BracketLeft => r.sculptor.radius = (r.sculptor.radius / 1.15).max(1.0),
                     KeyCode::BracketRight => r.sculptor.radius = (r.sculptor.radius * 1.15).min(40.0),
                     KeyCode::KeyR => {

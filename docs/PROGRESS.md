@@ -58,6 +58,9 @@ _Last updated: 2026-11-17 (session 3: SSGI, TOD, GTAO, perf, editor spike; G1 st
   stroke snapshot) and pond brush (flat-bottomed pit + water discs along the stroke → rocky banks automatically,
   undo removes the water); editor keys 7/8 + Depth slider; `GOUACHE_EDITOR_TOOL` for smoke tests; CLI scripts sample
   ramp heights like the editor. Scene `g2_brushes` + bookmark; evidence docs/shots/g2/brushes_ramp_pond.png.
+- Done: material paint brush (key 9: dirt, sand, mud; grass erases) — a per-sample paint layer replayed from stroke
+  intent (`Heightfield::paint`, layers never sum past 1); colouring blends it over the automatic rules, rock and paths
+  still win. Evidence docs/shots/g2/brushes_paint.png.
 
 ### G2 rocks (2026-11-17, ADR-015, docs/LOOKDEV_G2.md)
 - Done: automatic rock mask (ground steeper than 35° is rock, banks rocky, paths win; no per-stroke parameter) + `TerrainQuery::is_rock`;
@@ -68,7 +71,7 @@ _Last updated: 2026-11-17 (session 3: SSGI, TOD, GTAO, perf, editor spike; G1 st
   (tile LOD); LOOKDEV top-5 after columns (deep narrow joints, crisp planar faces, two-scale cells).
 
 ### Next
-1. G2 remaining: material paint brush + layer, animated undo,
+1. G2 remaining: animated undo,
    building conform hooks, clay view for form judging, sharper overview (bloom/haze at 100 m); then the G2 pass
    (sculpt hill/valley/cliff/plateau in the editor in < 2 min; evidence + critic).
 2. Perf: 6.85 ms at 1080p vs ≤4 ms working budget (docs/BENCH.md); 0.25 m terrain mesh gen 53 ms (full rebuilds only on

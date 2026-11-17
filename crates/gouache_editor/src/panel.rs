@@ -5,6 +5,7 @@ use egui_wgpu::{Renderer, RendererOptions, ScreenDescriptor};
 use winit::window::Window;
 
 use crate::sculpt::{Sculptor, Tool};
+use gouache_procgen::PaintMaterial;
 
 /// What the user asked for this frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,7 +133,7 @@ impl Panel {
 }
 
 fn brush_ui(ui: &mut egui::Ui, s: &mut Sculptor, stats: &Stats, actions: &mut Vec<Action>) {
-    ui.label("Brush (keys 1-8)");
+    ui.label("Brush (keys 1-9)");
     for (i, tool) in Tool::ALL.iter().enumerate() {
         let selected = s.tool == *tool;
         if ui.selectable_label(selected, format!("{}  {}", i + 1, tool.label())).clicked() {
@@ -150,6 +151,18 @@ fn brush_ui(ui: &mut egui::Ui, s: &mut Sculptor, stats: &Stats, actions: &mut Ve
     }
     if s.tool == Tool::Terrace {
         ui.add(egui::Slider::new(&mut s.terrace_step, 0.3..=4.0).text("Step height").suffix(" m"));
+    }
+    if s.tool == Tool::Paint {
+        ui.horizontal(|ui| {
+            for (m, name) in [
+                (PaintMaterial::Dirt, "Dirt"),
+                (PaintMaterial::Sand, "Sand"),
+                (PaintMaterial::Mud, "Mud"),
+                (PaintMaterial::Grass, "Grass (erase)"),
+            ] {
+                ui.radio_value(&mut s.paint_material, m, name);
+            }
+        });
     }
     if s.tool == Tool::Pond {
         ui.add(egui::Slider::new(&mut s.pond_depth, 0.3..=5.0).text("Depth").suffix(" m"));

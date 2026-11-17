@@ -7,11 +7,11 @@ use std::sync::mpsc::{Receiver, channel};
 use glam::Vec2;
 use gouache_math::mesh::Vertex;
 use gouache_procgen::brush::{DAB_SPACING, StrokeState, resample_path, segment_dabs, stroke_water};
-use gouache_procgen::{BrushKind, BrushStroke, DirtyRect, Heightfield};
+use gouache_procgen::{BrushKind, BrushStroke, DirtyRect, Heightfield, PaintMaterial};
 use gouache_render::volume::SceneVolume;
 use gouache_world::SceneDoc;
 
-/// Brush presets (keys 1-8 or the panel).
+/// Brush presets (keys 1-9 or the panel).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
     /// Raise (Shift inverts to lower).
@@ -30,11 +30,13 @@ pub enum Tool {
     Ramp,
     /// Pond: carve a flat-bottomed pit and fill it with water (rocky banks follow).
     Pond,
+    /// Paint a ground material (dirt, sand, mud; grass erases).
+    Paint,
 }
 
 impl Tool {
     /// All tools in panel/key order.
-    pub const ALL: [Tool; 8] = [
+    pub const ALL: [Tool; 9] = [
         Tool::Raise,
         Tool::Lower,
         Tool::Smooth,
@@ -43,6 +45,7 @@ impl Tool {
         Tool::Terrace,
         Tool::Ramp,
         Tool::Pond,
+        Tool::Paint,
     ];
 
     /// Default strength per dab and flat-core hardness.
@@ -55,6 +58,7 @@ impl Tool {
             Tool::Terrace => (0.4, 0.0),
             Tool::Ramp => (0.6, 0.5),
             Tool::Pond => (0.3, 0.5),
+            Tool::Paint => (0.25, 0.4),
         }
     }
 
@@ -77,6 +81,7 @@ impl Tool {
             Tool::Terrace => "Terrace / cliff",
             Tool::Ramp => "Ramp / slope",
             Tool::Pond => "Pond",
+            Tool::Paint => "Paint material",
         }
     }
 
@@ -93,6 +98,7 @@ impl Tool {
             Tool::Terrace => "Cut steps into slopes; risers past the rock angle turn to stone automatically.",
             Tool::Ramp => "Drag from one point to another: the ground between them becomes a straight slope.",
             Tool::Pond => "Carve a pit and fill it with water; its banks turn rocky by themselves.",
+            Tool::Paint => "Paint dirt, sand or mud; grass erases. Steep ground stays rock.",
         }
     }
 }
@@ -142,6 +148,8 @@ pub struct Sculptor {
     pub terrace_step: f32,
     /// Pond depth below the ground where the stroke starts (m).
     pub pond_depth: f32,
+    /// Material for the paint tool.
+    pub paint_material: PaintMaterial,
     active: Option<Active>,
     redo: Vec<BrushStroke>,
     worker: Option<Receiver<Rebuilt>>,
@@ -163,6 +171,7 @@ impl Sculptor {
             hardness: 0.0,
             terrace_step: 1.5,
             pond_depth: 1.5,
+            paint_material: PaintMaterial::Dirt,
             active: None,
             redo: Vec::new(),
             worker: None,
@@ -215,6 +224,7 @@ impl Sculptor {
                 let at = [p.x, self.hf.sample(p.x, p.y), p.y];
                 BrushKind::Ramp { from: at, to: at }
             }
+            Tool::Paint => BrushKind::Paint { material: self.paint_material },
             Tool::Pond => {
                 // Water fills 65 % of the pit: a visible bank above the waterline.
                 let floor = self.hf.sample(p.x, p.y) - self.pond_depth.max(0.1);
