@@ -161,3 +161,21 @@ same images is kinder on shape (clay view shows flat tilted faces and ledges, no
    stones to the shore band.
 Also noted: lens-shaped slivers near the summit beside the path (small cells cut by the path), and the overview tile was
 a scene without rocks (not an artefact).
+
+### Columns (ADR-015 amendment 5)
+c1: cells 4 × 6 m (taller than wide) → long down-face joints, columnar faces like the reference (path view especially);
+crack ground lightened to 0.62 × rock. c2: clefts ≤ 0.15 m, crack ground 0.5 ×. Evidence:
+docs/shots/g2/rocks/rock_columns_vs_ref.png (ref | close lit | hill | clay | path | pond), editor_rock_columns.png.
+Critic round 5 (blind): mass 2, shape 2, cracks 1.5, artefacts 2 — the lighter crack ground read as wide lit grout
+channels → reverted to the dark tone (0.42 ×). The critic's remaining points:
+1. Grout, not cracks: joints should be narrow V-cuts that fall into shadow/AO, not flat bands showing the ground.
+   Next: deepen the joint (crack depth ↑ with a narrow gap) and darken joint AO.
+2. Faces still soft/pillowy at mid range (wide chamfers + smooth-min); want planar faces with crisp chamfers.
+3. No hierarchy: want 2-3 huge faces + smaller blocks at the foot (two-scale cells).
+4. Silhouette is the smooth hill cone; the reference is a flat-topped block with near-vertical sides and ledges —
+   that is the *terrain shape* (sculpt), but rocks could add more outward ledges.
+5. Artefacts: sawtooth on lower slab edges (clay base, editor ledge), a floating sliver and a serrated cut on the pond
+   ring, a brown teardrop where joints meet, sheer cut faces along the path.
+Scores have not improved over rounds 3-5 (critic sees the same "mosaic" read); the structural change that matters
+next is fewer, larger faces with crisp breaks.
+

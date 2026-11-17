@@ -67,5 +67,8 @@ Flat slabs (amendment 4): drape 3.65 ms when re-draping (extra anchor height/nor
 evaluations per vertex), shadow 0.73, G-buffer 1.32, p50 11.84 ms with the forced drape (~8.2 ms still). Drape
 optimisation is now the first perf item (normals from neighbour outputs: ~5× fewer evaluations).
 
+Two-pass drape (amendment 5): rocks 0.75 ms (was 3.65), shadow 0.89, G-buffer 1.24, p50 9.17 ms with the forced
+drape; editor smoke test back to 18.4 ms/frame at 1440p while sculpting (36 ms before: missed vsync).
+
 **Status: over the 4 ms working budget.** Next: SSGI ~2 ms (screen march + SDF fallback), lighting ~2 ms (PCSS still
 ~1.5 ms: try a blocker-depth min/max mip so the search is one tap), GTAO ~1.1 ms.

@@ -126,6 +126,7 @@ struct Pipelines {
     /// Rock surface: same vertex stage, rock material fragment (ADR-015).
     gbuffer_rock: wgpu::RenderPipeline,
     rocks_drape: wgpu::ComputePipeline,
+    rocks_normals: wgpu::ComputePipeline,
     gi_update: wgpu::ComputePipeline,
     ssao: wgpu::ComputePipeline,
     lighting: wgpu::ComputePipeline,
@@ -198,6 +199,8 @@ const ROCK_TILE_CELLS: u32 = 16;
 /// Quads / vertices per rock tile edge.
 const ROCK_TILE_QUADS: u32 = ROCK_TILE_CELLS * ROCK_SUBDIV;
 const ROCK_TILE_VERTS: u32 = ROCK_TILE_QUADS + 1;
+/// Stored vertices per tile side: the tile plus a one-vertex apron (positions only) for the normal pass.
+const ROCK_TILE_STRIDE: u32 = ROCK_TILE_VERTS + 2;
 /// Mask amount above which a tile carries rock geometry.
 const ROCK_TILE_THRESHOLD: f32 = 0.02;
 
@@ -253,7 +256,7 @@ struct RockGpu {
 
 /// Vertex and tile-list buffers for `cap` rock tiles.
 fn rock_tile_buffers(d: &wgpu::Device, cap: u32) -> (wgpu::Buffer, wgpu::Buffer) {
-    let verts = u64::from(cap) * u64::from(ROCK_TILE_VERTS * ROCK_TILE_VERTS);
+    let verts = u64::from(cap) * u64::from(ROCK_TILE_STRIDE * ROCK_TILE_STRIDE);
     let out = d.create_buffer(&wgpu::BufferDescriptor {
         label: Some("rock_out"),
         size: verts * std::mem::size_of::<Vertex>() as u64,
@@ -525,6 +528,7 @@ impl Renderer {
             gbuffer,
             gbuffer_rock,
             rocks_drape: compute(lib, "rocks_drape.wgsl")?,
+            rocks_normals: compute(lib, "rocks_normals.wgsl")?,
             gi_update: compute(lib, "gi_update.wgsl")?,
             ssao: compute(lib, "ssao.wgsl")?,
             lighting: compute(lib, "lighting.wgsl")?,
@@ -674,12 +678,13 @@ impl Renderer {
             ((rect[0] - origin[0]) / cell).round().max(0.0) as u32,
             ((rect[1] - origin[1]) / cell).round().max(0.0) as u32,
         ];
-        let (tv, tq) = (ROCK_TILE_VERTS, ROCK_TILE_QUADS);
+        let tq = ROCK_TILE_QUADS;
         let mut idx: Vec<u32> = Vec::with_capacity((tq * tq * 6) as usize);
         for z in 0..tq {
             for x in 0..tq {
-                let i = z * tv + x;
-                let (a, b, c, e) = (i, i + 1, i + tv, i + tv + 1);
+                let st = ROCK_TILE_STRIDE;
+                let i = (z + 1) * st + x + 1;
+                let (a, b, c, e) = (i, i + 1, i + st, i + st + 1);
                 // Same winding as the terrain (front faces up). One diagonal direction everywhere: alternating
                 // diagonals zigzag along the sharp slab rims.
                 idx.extend_from_slice(&[a, c, b, b, c, e]);
@@ -972,15 +977,19 @@ impl Renderer {
                 label: Some("rocks_drape"),
                 timestamp_writes: self.profiler.as_ref().map(|p| p.compute(slot::ROCKS)),
             });
+            let nbg = self.bind(
+                d,
+                &self.pipes.rocks_normals.get_bind_group_layout(0),
+                &[r.uniforms.as_entire_binding(), r.out.as_entire_binding()],
+            );
+            let tiles = r.active.len() as u32;
+            // Pass 1: positions over the padded tiles; pass 2: normals + colour from neighbouring positions.
             p.set_pipeline(&self.pipes.rocks_drape);
             p.set_bind_group(0, &bg, &[]);
-            if !r.active.is_empty() {
-                p.dispatch_workgroups(
-                    ROCK_TILE_VERTS.div_ceil(8),
-                    ROCK_TILE_VERTS.div_ceil(8),
-                    r.active.len() as u32,
-                );
-            }
+            p.dispatch_workgroups(ROCK_TILE_STRIDE.div_ceil(8), ROCK_TILE_STRIDE.div_ceil(8), tiles);
+            p.set_pipeline(&self.pipes.rocks_normals);
+            p.set_bind_group(0, &nbg, &[]);
+            p.dispatch_workgroups(ROCK_TILE_VERTS.div_ceil(8), ROCK_TILE_VERTS.div_ceil(8), tiles);
             r.dirty.set(false);
             r.last_look.set(Some(look.rocks));
         }
@@ -1011,7 +1020,7 @@ impl Renderer {
                 p.set_vertex_buffer(0, r.out.slice(..));
                 p.set_index_buffer(r.index.slice(..), wgpu::IndexFormat::Uint32);
                 for k in 0..r.active.len() as i32 {
-                    p.draw_indexed(0..r.index_count, k * (ROCK_TILE_VERTS * ROCK_TILE_VERTS) as i32, 0..1);
+                    p.draw_indexed(0..r.index_count, k * (ROCK_TILE_STRIDE * ROCK_TILE_STRIDE) as i32, 0..1);
                 }
             }
         }
@@ -1066,7 +1075,7 @@ impl Renderer {
                 p.set_vertex_buffer(0, r.out.slice(..));
                 p.set_index_buffer(r.index.slice(..), wgpu::IndexFormat::Uint32);
                 for k in 0..r.active.len() as i32 {
-                    p.draw_indexed(0..r.index_count, k * (ROCK_TILE_VERTS * ROCK_TILE_VERTS) as i32, 0..1);
+                    p.draw_indexed(0..r.index_count, k * (ROCK_TILE_STRIDE * ROCK_TILE_STRIDE) as i32, 0..1);
                 }
             }
         }

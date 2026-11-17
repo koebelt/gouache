@@ -230,3 +230,10 @@ steepened (`steepen`: upper edges stand proud as ledges); the plane is kept betw
 is exactly zero, so rocks dive into the ground at the foot rather than spreading skirts. Rock heights interpolate on
 the terrain mesh's own triangles, and the mask is filtered over ±1.25 cells (bilinear mask kinks made stair-steps
 at the foot).
+
+**Amendment 5 (2026-11-17, critic round 4: "joints run in rows like a dry-stone wall").** Rock cells are taller
+than wide (4 × 6 m), so steep faces fracture into columns with long down-face joints, as in the reference. The drape
+is two passes: positions over tiles padded by a one-vertex apron (`rocks_drape.wgsl`), then normals by central
+differences of the stored neighbours plus colour (`rocks_normals.wgsl`); shared definitions in `rocks_common.wgsl`.
+One surface evaluation per vertex instead of five: 3.65 → 0.75 ms per re-drape. A lighter crack-ground tone was tried
+and reverted (read as grout, critic round 5).

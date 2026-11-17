@@ -1,6 +1,6 @@
 // Rock surface (ADR-015, revision 3): steep ground becomes one continuous mass of organic rocks.
 // One invocation per vertex of a dense grid over the rock zone, allocated in tiles only where the mask has rock
-// (one dispatch layer per active tile). Each vertex sits on the terrain and is pushed
+// (one dispatch layer per active tile). Normals and colour are pass 2 (rocks_normals.wgsl). Each vertex sits on the terrain and is pushed
 // along the terrain normal by a rock displacement:
 //   - rocks = cells of a 3D Voronoi in world space (hashed jittered seeds; wider horizontally than vertically),
 //     so a tall cliff gets proportionally more rocks stacked up its face;
@@ -9,20 +9,11 @@
 //     dark cracks; per-rock thickness and tone vary by seed;
 //   - the displacement follows the CPU rock mask with a margin (covers all rock-tinted ground); outside it the
 //     surface sinks under the terrain, so rocks never end in missing pieces.
-// Normals come from finite differences of the displaced surface (smooth, organic shading).
 // Output: the engine `Vertex` layout (8 words), drawn indexed by the shadow pass and the rock G-buffer pass.
 
-struct RockUniforms {
-    grid: vec4<f32>,      // terrain grid: origin x, origin z, cell (m), samples per side
-    rgrid: vec4<f32>,     // rock zone: origin x, origin z, vertex spacing (m), vertices per tile side
-    shape: vec4<f32>,     // thickness min, thickness max, crack depth, rim width (m)
-    cells: vec4<f32>,     // horizontal rock size, vertical rock size, warp amount (m), lump (m)
-    misc: vec4<f32>,      // path sink, shore dip, sink outside rock, seed
-    color: vec4<f32>,     // rock sRGB, per-rock jitter
-    dust: vec4<f32>,      // dust sRGB, amount
-    form: vec4<f32>,      // slab tilt, steepen, size jitter, -
-    gap: vec4<f32>,       // joint width min, max (m), -, -
-};
+
+
+#import "rocks_common.wgsl"
 
 @group(0) @binding(0) var<uniform> ru: RockUniforms;
 @group(0) @binding(1) var t_height: texture_2d<f32>;
@@ -30,19 +21,11 @@ struct RockUniforms {
 @group(0) @binding(3) var<storage, read_write> out_v: array<u32>;
 @group(0) @binding(4) var<storage, read> tiles: array<u32>; // tx | tz << 16
 
-fn hash_u32(v: u32) -> u32 {
-    var x = v * 747796405u + 2891336453u;
-    let w = ((x >> ((x >> 28u) + 4u)) ^ x) * 277803737u;
-    return (w >> 22u) ^ w;
-}
 
 fn hash3(c: vec3<i32>, salt: u32) -> u32 {
     return hash_u32(u32(c.x) * 73856093u ^ u32(c.y) * 19349663u ^ u32(c.z) * 83492791u ^ salt);
 }
 
-fn h01(v: u32) -> f32 {
-    return f32(v >> 8u) * (1.0 / 16777216.0);
-}
 
 fn grid_coords(xz: vec2<f32>) -> vec4<f32> {
     let n = ru.grid.w;
@@ -225,41 +208,22 @@ fn rock_point(xz: vec2<f32>) -> RockPoint {
     return rp;
 }
 
-fn write_vertex(k: u32, p: vec3<f32>, n: vec3<f32>, color: vec4<f32>, params: vec4<f32>) {
-    let o = k * 8u;
-    out_v[o] = bitcast<u32>(p.x);
-    out_v[o + 1u] = bitcast<u32>(p.y);
-    out_v[o + 2u] = bitcast<u32>(p.z);
-    out_v[o + 3u] = bitcast<u32>(n.x);
-    out_v[o + 4u] = bitcast<u32>(n.y);
-    out_v[o + 5u] = bitcast<u32>(n.z);
-    out_v[o + 6u] = pack4x8unorm(color);
-    out_v[o + 7u] = pack4x8unorm(params);
-}
-
+// Pass 1 of 2: positions over the padded tile (apron included), plus the rock id and crack profile for pass 2.
+// Layout per vertex (8 words, the engine `Vertex`): pos.xyz | id, profile (overwritten by pass 2) | -.
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let tv = u32(ru.rgrid.w);
-    if (gid.x >= tv || gid.y >= tv) { return; }
+    let st = rock_stride();
+    if (gid.x >= st || gid.y >= st) { return; }
     let t = tiles[gid.z];
-    let tile = vec2(t & 0xffffu, t >> 16u);
-    let s = ru.rgrid.z;
-    let xz = ru.rgrid.xy + vec2<f32>(tile * (tv - 1u) + gid.xy) * s;
+    let tile = vec2<i32>(i32(t & 0xffffu), i32(t >> 16u));
+    let tq = i32(ru.rgrid.w) - 1;
+    let local = vec2<i32>(gid.xy) - 1;
+    let xz = ru.rgrid.xy + vec2<f32>(tile * tq + local) * ru.rgrid.z;
     let c = rock_point(xz);
-    // Smooth normal from the displaced neighbours (cross order gives +Y on flat ground).
-    let px = rock_point(xz + vec2(s, 0.0)).pos;
-    let mx = rock_point(xz - vec2(s, 0.0)).pos;
-    let pz = rock_point(xz + vec2(0.0, s)).pos;
-    let mz = rock_point(xz - vec2(0.0, s)).pos;
-    var n = cross(pz - mz, px - mx);
-    let ln = length(n);
-    n = select(terrain_normal(xz), n / max(ln, 1e-12), ln > 1e-12);
-    // Per-rock tone, darker in the cracks (AO), dust on upward faces.
-    let j1 = h01(hash_u32(c.id * 9781u + 17u)) - 0.5;
-    let j2 = h01(hash_u32(c.id * 6271u + 3u)) - 0.5;
-    var albedo = ru.color.rgb * (1.0 + j1 * 2.0 * ru.color.w) + vec3(j2 * 0.6, j2 * 0.5, j2 * 0.2) * ru.color.w;
-    albedo = mix(albedo, ru.dust.rgb, smoothstep(0.75, 0.97, n.y) * ru.dust.w);
-    albedo = clamp(albedo, vec3(0.02), vec3(0.98));
-    let ao = mix(0.45, 1.0, c.profile);
-    write_vertex((gid.z * tv + gid.y) * tv + gid.x, c.pos, n, vec4(albedo, ao), vec4(0.0, 0.0, 0.0, 1.0));
+    let o = ((gid.z * st + gid.y) * st + gid.x) * 8u;
+    out_v[o] = bitcast<u32>(c.pos.x);
+    out_v[o + 1u] = bitcast<u32>(c.pos.y);
+    out_v[o + 2u] = bitcast<u32>(c.pos.z);
+    out_v[o + 3u] = c.id;
+    out_v[o + 4u] = bitcast<u32>(c.profile);
 }
