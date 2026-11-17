@@ -873,10 +873,10 @@
     "sunlit_exposure_stops": 0.5,
     "rocks": {
       "slab": [
-        0.04,
-        0.24
+        0.02,
+        0.14
       ],
-      "ring_pull": 0.08,
+      "ring_pull": 0.05,
       "crack": [
         0.01,
         0.04
@@ -886,7 +886,7 @@
         0.05
       ],
       "path_sink": 0.8,
-      "shore_dip": 0.2,
+      "shore_dip": 0.06,
       "lump": 0.04,
       "keep": 0.06,
       "color": [

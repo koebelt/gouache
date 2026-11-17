@@ -42,6 +42,7 @@ GPU frame time: p50 6.85 ms, p95 6.92 ms, p99 7.70 ms
 | item | ms |
 |---|---|
 | drape compute (186,620 triangles, 64/workgroup) | 0.14 |
+| after per-cell selection + glade extent (129,220 triangles) | drape 0.10, shadow 0.52, G-buffer 0.50, frame p50 7.02 |
 | shadow pass (terrain + rocks) | 0.56 (was 0.16) |
 | G-buffer (terrain + rocks) | 0.53 (was 0.25) |
 | whole frame p50 | 7.08 |

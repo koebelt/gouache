@@ -11,7 +11,7 @@ struct RockUniforms {
     misc: vec4<f32>,      // path sink, shore dip, lump, seed
     color: vec4<f32>,     // rock sRGB, per-cell jitter
     dust: vec4<f32>,      // dust sRGB, amount
-    shape: vec4<f32>,     // corner fillet (m), rim height (dome), -, -
+    shape: vec4<f32>,     // corner fillet (m), rim height (dome), ring fraction, -
     counts: vec4<u32>,    // triangle count
 };
 
@@ -24,8 +24,8 @@ struct RockTri { n0: u32, n1: u32, n2: u32, flags: u32 };
 @group(0) @binding(3) var t_height: texture_2d<f32>;
 @group(0) @binding(4) var t_mask: texture_2d<f32>;
 @group(0) @binding(5) var<storage, read_write> out_v: array<u32>;
-// Per cell: x = rock amount at the centroid, y = kept (CPU-selected, ADR-015).
-@group(0) @binding(6) var<storage, read> cells: array<vec2<f32>>;
+// Per cell: x = rock amount at the centroid, y = kept (CPU-selected, ADR-015), zw = centroid xz.
+@group(0) @binding(6) var<storage, read> cells: array<vec4<f32>>;
 
 const V_RING: u32 = 1u;
 const V_CORNER: u32 = 2u;
@@ -112,6 +112,15 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     var pos: array<vec3<f32>, 3>;
     var tn = vec3(0.0);
     let cw = cells[verts[t * 3u].cell];
+    // Draping a flat XZ layer on a steep slope stretches each cell along the fall line by 1/cos(slope): compress the
+    // cell toward its centroid along the gradient by cos(slope) so slabs keep their proportions on the hill.
+    let c = cw.zw;
+    let e = ru.grid.z;
+    let grad = vec2(height_at(c + vec2(e, 0.0)) - height_at(c - vec2(e, 0.0)),
+                    height_at(c + vec2(0.0, e)) - height_at(c - vec2(0.0, e))) / (2.0 * e);
+    let gl = length(grad);
+    let gdir = select(vec2(1.0, 0.0), grad / max(gl, 1e-6), gl > 1e-4);
+    let squash = inverseSqrt(1.0 + gl * gl) - 1.0;
     // One strength per cell: slabs rise as units (no torn edges); only paths act per vertex. A kept cell is a stone,
     // so it never drops below a visible strength (weak-mask cells, e.g. on banks, would otherwise sink underground).
     let cell_rock = mix(0.6, 1.0, clamp(cw.x, 0.0, 1.0));
@@ -120,8 +129,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let r = hash01(v.cell * 2654435761u ^ u32(ru.misc.w));
         let r2 = hash01(v.cell * 40503u + 977u);
         // Cracks: each cell shrinks toward its centroid; corners round off (fillet) so cells read as stones.
-        var xz = v.xz + v.dir * mix(ru.crack.x, ru.crack.y, r);
-        if ((v.flags & V_CORNER) != 0u) { xz += v.dir * ru.shape.x; }
+        let rel = v.xz - c;
+        var xz = c + rel + gdir * dot(rel, gdir) * squash;
+        xz += v.dir * mix(ru.crack.x, ru.crack.y, r);
+        // Fillet: never further than ~half the ring width (beyond that, ring triangles fold into dark slivers).
+        if ((v.flags & V_CORNER) != 0u) { xz += v.dir * min(ru.shape.x, 0.45 * ru.shape.z * length(rel)); }
         let m = mask_at(xz);
         let rock = cell_rock * (1.0 - clamp(m.y, 0.0, 1.0));
         let n = terrain_normal(xz);
@@ -159,6 +171,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         fnrm = -fnrm;
         order = array<u32, 3>(0u, 2u, 1u);
     }
+    // Top faces shade with a normal leaning to the terrain (soft domes); facet breaks stay at the rims.
+    var snrm = fnrm;
+    if ((tri.flags & T_TOP) != 0u) { snrm = normalize(mix(fnrm, normalize(tn), 0.55)); }
     // Rim edges: top meets border ring across the edge (slab outline). Edge e joins vertices e and e+1.
     let top = (tri.flags & T_TOP) != 0u;
     let nb = array<u32, 3>(tri.n0, tri.n1, tri.n2);
@@ -191,6 +206,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let ao = select(1.0, 0.72, ring);
         let bary = vec2(select(0.0, 1.0, j == 0u), select(0.0, 1.0, j == 1u));
         let params = vec4(bary, f32(bits * 36u) / 255.0, select(0.0, 1.0, top));
-        write_vertex(base + j, pos[i], fnrm, vec4(albedo, ao), params);
+        write_vertex(base + j, pos[i], snrm, vec4(albedo, ao), params);
     }
 }

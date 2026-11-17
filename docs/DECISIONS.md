@@ -158,3 +158,35 @@ Noto, Windows Segoe/Arial); nothing is bundled or redistributed, `cargo deny` st
 (procedural icon bar, §8) remains separate work for G8/G9.
 **Gotchas.** `RendererOptions::default()` has `msaa_samples: 0`, which silently draws nothing → set 1. Texture deltas
 from frames that were never painted must be carried forward (egui sends the font atlas once).
+
+## ADR-015 Automatic rock slabs: generated Voronoi layer + CPU mask + GPU drape (accepted, 2026-11-17)
+**Context.** Steep terrain should break into stone slabs, live while sculpting, with paths cutting rock and rocky water
+banks. Design source: docs/STUDY/CLEANROOM/ROCKS_ON_SLOPES.md (prose + sketches only, ADR-011/012).
+**Decision.**
+1. *Rock mask* in `gouache_procgen::rocks` (CPU): slope (soft threshold on the height gradient), cliff (a per-sample
+   layer written by raise/flatten/terrace dabs with `rockiness`, so stroke replay reproduces it), fBm breakup that only
+   modulates existing rock (flat ground is exactly 0), paths win (×(1−path)), outward shore band near the water level.
+   Paths and water are minimal scene intents (`SceneDoc.features`: polyline+width, disc+level) until the path tool and
+   G5 exist. Mask parameters live in the scene (`TerrainSpec.rocks`) because placement queries depend on them.
+2. *Cell layer* in `gouache_procgen::rock_layer`: Bridson Poisson sites (PCG32 seeded by hash(tile, "rocks")),
+   Voronoi by f64 half-plane clipping, vertices welded (ordered maps) so interior edges are shared exactly; per cell a
+   centroid fan + mid ring (dome) + inset border band; per-vertex rest XZ, cell, ring/corner/mid/centre flags, unit
+   direction to centroid; per-triangle top flag + 3 neighbours. Unit-tested watertight, deterministic, sized.
+3. *Drape* (`rocks_drape.wgsl`, 64 threads, one per triangle) writes the engine `Vertex` layout so the existing shadow
+   pass and G-buffer vertex stage draw it; culled triangles are degenerate (not NaN). Rock material `fs_rock`:
+   solid 3D procedural grain + strata, per-cell jitter, rim accents from barycentrics + neighbour top flags, dust on
+   upward faces; lit by the normal pipeline (PCSS, GTAO, SSGI). Render tunables in `Look.rocks`.
+**Deviations from the guide (and the brief).**
+- *No GPU twin of the mask:* the CPU mask is authoritative and uploaded (full at load, dirty rectangles while
+  sculpting). A WGSL re-implementation would need our fBm bit-for-bit or rendered rocks and `is_rock` queries would
+  disagree at noisy edges; at 601² the CPU cost is ~20 ms full / ~1-2 ms per sculpt frame.
+- *Per-cell selection on the CPU* (`RockLayer::cell_weights`): a cell is a stone with probability
+  `coverage × smoothstep(rock at centroid)`, and kept cells extrude with one strength (≥ a visible minimum). The guide
+  culls per triangle; per-cell selection gives scattered slabs with grass between them on partly rocky ground (blind
+  critic round 1: "paved turtle shell") and whole slabs without torn edges.
+- *Dome profile + corner fillet* (apex > mid ring > rim; corners pulled toward the centroid) instead of flat plates.
+- *Solid 3D noise instead of triplanar texture sampling* (procedural: nothing to project, no stretching).
+- *Rocks are not in the GI SDF volume* (screen-space GI sees them). *Layer limited to the glade* (`extent`, 90 m).
+- *Ground under rock keeps its ground colour* (light gravel tint); a dark crevice tint read as grout (critic).
+**Consumers.** `TerrainQuery::is_rock` (gouache_world) for placement rules; grass/plant/pebble/tree spawners do not
+exist yet (G3/G4) and must call it — tracked in PROGRESS. **Cost.** Drape 0.14 ms for 187k triangles (BENCH.md).

@@ -212,12 +212,13 @@ struct RockGpu {
     tri_count: u32,
     n: u32,
     grid: [f32; 3],
+    ring_fraction: f32,
     height: wgpu::Texture,
     mask: wgpu::Texture,
     height_view: wgpu::TextureView,
     mask_view: wgpu::TextureView,
     uniforms: wgpu::Buffer,
-    /// Per-cell [rock amount, kept] (CPU-selected).
+    /// Per-cell [rock amount, kept, centroid x, centroid z] (CPU-selected).
     cells: wgpu::Buffer,
     /// Inputs changed since the last drape.
     dirty: std::cell::Cell<bool>,
@@ -598,7 +599,7 @@ impl Renderer {
         grid: ([f32; 2], f32, u32),
         heights: &[f32],
         mask: &[[f32; 4]],
-        cell_weights: &[[f32; 2]],
+        cell_weights: &[[f32; 4]],
     ) {
         let d = &ctx.device;
         let (origin, cell, n) = grid;
@@ -614,7 +615,7 @@ impl Renderer {
         let tri_count = layer.tris.len() as u32;
         let cells = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("rock_cells"),
-            size: (layer.cells.max(1) as u64) * 8,
+            size: (layer.cells.max(1) as u64) * 16,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -642,6 +643,7 @@ impl Renderer {
             tri_count,
             n,
             grid: [origin[0], origin[1], cell],
+            ring_fraction: layer.ring_fraction,
             height_view: view(&height),
             mask_view: view(&mask_t),
             height,
@@ -656,10 +658,10 @@ impl Renderer {
     }
 
     /// Replace the per-cell [rock amount, kept] weights (after terrain edits). Re-drapes next frame.
-    pub fn update_rock_cells(&mut self, ctx: &GpuContext, cell_weights: &[[f32; 2]]) {
+    pub fn update_rock_cells(&mut self, ctx: &GpuContext, cell_weights: &[[f32; 4]]) {
         if let Some(r) = &self.rocks
             && !cell_weights.is_empty()
-            && cell_weights.len() as u64 * 8 <= r.cells.size()
+            && cell_weights.len() as u64 * 16 <= r.cells.size()
         {
             ctx.queue.write_buffer(&r.cells, 0, bytemuck::cast_slice(cell_weights));
             r.dirty.set(true);
@@ -874,7 +876,7 @@ impl Renderer {
                 misc: [rl.path_sink, rl.shore_dip, rl.lump, 7.0],
                 color: [rl.color[0], rl.color[1], rl.color[2], rl.jitter],
                 dust: [rl.dust[0], rl.dust[1], rl.dust[2], rl.dust_amount],
-                shape: [rl.fillet, rl.rim_height, 0.0, 0.0],
+                shape: [rl.fillet, rl.rim_height, r.ring_fraction, 0.0],
                 counts: [r.tri_count, 0, 0, 0],
             };
             ctx.queue.write_buffer(&r.uniforms, 0, bytemuck::bytes_of(&u));

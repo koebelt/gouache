@@ -48,3 +48,32 @@ scalloped at the dab spacing. Holding still (scripts used dwell) never showed it
 Fix: cap by the largest falloff any dab of the stroke gave the sample (weight never decreases). Regression test
 `drag_regression`: total variation along rings around a circular drag 6.4 m / 16.7 m before → 0.0 m / 1.6 m after.
 Evidence: docs/shots/g2/flatten_drag_bug.png → flatten_drag_fixed.png (same script).
+
+## 2026-11-17 — automatic rock slabs on steep terrain (ADR-015)
+Scene `scenes/g2_rocks.json` (from `g2_rocks_base.json` + `scripts/sculpt/g2_rocks.json`): steep hill with rocky
+flanks, a path across it, a pond with a bank. Bookmarks `g2_rocks_{hill,path,pond}`. Reference: the only rock
+reference available is the background hillside of `captured/sweep_summer_noon_mid` (distant, moderate slope,
+noon) — crop `ref_rock_hill`; a close capture of a steep rocky hill is still needed. Clay views via `--view clay`.
+
+| iter | change | result |
+|---|---|---|
+| v0 | first drape (3.5 m cells, 0.55 m slabs, 12 cm cracks) | rocks only on steep ground; path cuts; shell-like tiling, pale grout gaps |
+| v1-v3 | tighter cracks, lower slabs, crevice ground tint, 2.5 m cells, wider shore | flagstone paving; bank stones half-buried |
+| critic 1 | blind: 99% WIP; 2 / 1.5 / 2 | paved "turtle shell", grout trenches, proud bevels, torn edges, sharp Voronoi |
+| v4-v7 | **per-cell CPU selection**, dome profile, corner fillet, 1.8 m cells on a 90 m glade layer, no crevice tint, outward shore band, kept cells never weaker than a visible minimum | scattered stones with ground between; rocky bank restored |
+| critic 2 | blind: 99% WIP; 2 / 1.5 / 2.5 | scales aligned downhill, side walls, slivers at corners, bank stones tiny |
+| v8 | **slope squash** (cells compressed along the gradient by cos slope), fillet ≤ 0.45 ring width (no folded slivers), cluster noise in selection, shore drives selection, 2-14 cm slabs, top normals leaning to the terrain | rounded flat stones in proportion, clustered; flat bank stones (docs/shots/g2/rocks/rocks_v8.png, rocks_hill_clay8.png) |
+
+### Top 5 differences after v8 (vs ref_rock_hill + guide)
+1. Coverage/cluster calibration is untested against a *steep* reference: the guide expects stacked slabs on steep
+   flanks, the only reference shows a moderate hill with sparse rocks → need a close steep-hill capture (user).
+2. Relief is low and reads mainly through rims: slab tops are almost flush (by critic request); stacked strata on cliffs
+   (terrace + rockiness) need a separate check with a cliff reference.
+3. Bank stones vary little in size and some are pointed (clipped cells); no water surface yet (G5) to judge the
+   waterline.
+4. Backlit rocks turn saturated purple-blue (the global violet shade tint), darker than the ground: lighting, not the
+   rock palette — revisit with the TOD/grade work.
+5. Very steep freshly raised ridges (editor capture `editor_live_rocks.png`) show edge-on slabs like a comb; a
+   max-slope cut-off or extrusion clamp on near-vertical normals is needed. Also the known SSGI crease glow rings show
+   at the hill base / pond rim in clay views.
+Perf: drape 0.10-0.14 ms (129k triangles); shadow/G-buffer pay ~0.5 ms for drawing culled triangles → compaction next.

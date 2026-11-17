@@ -127,8 +127,8 @@ pub struct RockLook {
 impl Default for RockLook {
     fn default() -> Self {
         Self {
-            slab: [0.04, 0.24],
-            ring_pull: 0.08,
+            slab: [0.02, 0.14],
+            ring_pull: 0.05,
             crack: [0.01, 0.04],
             bias: [-0.12, 0.05],
             path_sink: 0.8,

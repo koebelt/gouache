@@ -86,7 +86,7 @@ struct Active {
 pub type VertexRows = Vec<(u32, Vec<Vertex>)>;
 
 /// Rock inputs to upload after an edit: ([x0, z0, w, h], heights, mask samples, all cell weights).
-pub type RockRect = ([u32; 4], Vec<f32>, Vec<[f32; 4]>, Vec<[f32; 2]>);
+pub type RockRect = ([u32; 4], Vec<f32>, Vec<[f32; 4]>, Vec<[f32; 4]>);
 
 /// Result of the background rebuild after a stroke: the GI volume for the new terrain.
 pub struct Rebuilt {
@@ -262,7 +262,7 @@ impl Sculptor {
     }
 
     /// Per-cell rock weights for the current terrain (empty without a rock layer).
-    pub fn cell_weights(&self) -> Vec<[f32; 2]> {
+    pub fn cell_weights(&self) -> Vec<[f32; 4]> {
         self.rock_layer
             .as_ref()
             .map(|l| l.cell_weights(&self.hf, &self.doc.terrain.rocks))

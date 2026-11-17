@@ -55,8 +55,15 @@ _Last updated: 2026-11-17 (session 3: SSGI, TOD, GTAO, perf, editor spike; G1 st
   sculpting (picking, brush ring, dirty-row vertex uploads ~1.2 ms/frame CPU, undo/redo, save, async GI volume);
   0.25 m cells for G2 scenes; focus-relative haze; material rules (hollow dirt, rock outcrops, height drying).
 
+### G2 rocks (2026-11-17, ADR-015, docs/LOOKDEV_G2.md)
+- Done: CPU rock mask (slope, cliff from stroke `rockiness`, breakup, paths win, shore band) + `TerrainQuery::is_rock`;
+  generated Voronoi cell layer (watertight, deterministic, tested); GPU drape + rock material; per-cell selection,
+  slope squash, dome/fillet; clay view; scene `g2_rocks` + bookmarks; live updates while sculpting; bench rows.
+- Not yet: spawner exclusions (no grass/plant/pebble/tree spawners exist: G3/G4 must call `is_rock`); compaction of
+  culled triangles; steep-cliff calibration (needs a close capture); edge-on slabs on near-vertical ridges.
+
 ### Next
-1. G2 remaining: ramp brush (two points), pit/pond preset, material paint brush + material layer, animated undo,
+1. G2 remaining: rock follow-ups above; ramp brush (two points), pit/pond preset, material paint brush + layer, animated undo,
    building conform hooks, clay view for form judging, sharper overview (bloom/haze at 100 m); then the G2 pass
    (sculpt hill/valley/cliff/plateau in the editor in < 2 min; evidence + critic).
 2. Perf: 6.85 ms at 1080p vs ≤4 ms working budget (docs/BENCH.md); 0.25 m terrain mesh gen 53 ms (full rebuilds only on
