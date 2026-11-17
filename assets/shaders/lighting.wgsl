@@ -181,7 +181,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let vdir = to_cam / max(dist, 1e-3);
         let haze_col = haze_color(vdir, sun, sun_rad);
         let edge_r = length(world.xz - frame.haze.zw);
-        let edge = smoothstep(frame.haze.y * 0.55, frame.haze.y, edge_r);
+        // Diorama edge: fade only at the rim of the play area (an earlier start fogged most of the glade in
+        // overviews).
+        let edge = smoothstep(frame.haze.y * 0.75, frame.haze.y, edge_r);
         // Aerial perspective starts behind the camera's focus (diorama: the subject stays clear at any zoom).
         let haze_start = max(30.0, frame.post.y * 0.6);
         let fog = 1.0 - exp(-max(dist - haze_start, 0.0) * frame.haze.x);

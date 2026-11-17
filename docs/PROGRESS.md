@@ -67,6 +67,10 @@ _Last updated: 2026-11-17 (session 3: SSGI, TOD, GTAO, perf, editor spike; G1 st
 - Done: terrain conform hooks (ADR-016): `Footprint`, `Heightfield::footprint_height`/`conform`, primitives opt in with
   `conform: <skirt m>`, pads applied after strokes in replay (editor re-replays when pads exist),
   `TerrainQuery::pad_coverage` for G3 grass/scatter. Scene `g2_conform`; evidence docs/shots/g2/conform_pads.png.
+- Done: sharper overview — the diorama edge fade started 36 m from the centre (inside the 150 m play area) and fogged
+  most of the glade at 90 m; it now fades over 75-100 % of 0.7 × the scene radius (≈ 56-74 m). Bloom and density were
+  not the cause (isolated renders). Remaining softness is content (colour variation ≥ 3 m; G3 grass adds the fine
+  detail). Evidence docs/shots/g2/overview_edge_fade.png (before | after | brushes | hill).
 
 ### G2 rocks (2026-11-17, ADR-015, docs/LOOKDEV_G2.md)
 - Done: automatic rock mask (ground steeper than 35° is rock, banks rocky, paths win; no per-stroke parameter) + `TerrainQuery::is_rock`;
@@ -77,7 +81,7 @@ _Last updated: 2026-11-17 (session 3: SSGI, TOD, GTAO, perf, editor spike; G1 st
   (tile LOD); LOOKDEV top-5 after columns (deep narrow joints, crisp planar faces, two-scale cells).
 
 ### Next
-1. G2 remaining: sharper overview (bloom/haze at 100 m); then the G2 pass
+1. G2 remaining: the G2 pass
    (sculpt hill/valley/cliff/plateau in the editor in < 2 min; evidence + critic).
 2. Perf: 6.85 ms at 1080p vs ≤4 ms working budget (docs/BENCH.md); 0.25 m terrain mesh gen 53 ms (full rebuilds only on
    undo/redo).

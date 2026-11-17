@@ -896,7 +896,7 @@ impl Renderer {
             ambient_tint: [look.ambient_tint[0], look.ambient_tint[1], look.ambient_tint[2], 0.0],
             sky_tint: [look.sky_tint[0], look.sky_tint[1], look.sky_tint[2], 0.0],
             shade_tint: [look.shade_tint[0], look.shade_tint[1], look.shade_tint[2], 0.0],
-            haze: [look.haze_density, scene.radius * 0.62, scene.center.x, scene.center.z],
+            haze: [look.haze_density, scene.radius * 0.7, scene.center.x, scene.center.z],
             sky_low: v4(srgb_to_linear(look.sky_low), 0.0),
             sky_high: v4(srgb_to_linear(look.sky_high), 0.0),
             fill_dir: look.fill_lights.map(|f| v4(Vec3::from(f.dir()), f.wrap)),
