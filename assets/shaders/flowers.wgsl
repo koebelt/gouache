@@ -1,6 +1,7 @@
-// Flowers (G3): a thin stem and a head of five petals, 36 vertices per instance (triangle list), drawn indirect into
-// the G-buffer. Petals tilt up from the centre; colour runs from the species' centre colour to its petal colour, so a
-// head reads as a soft star with a disc. Lavender (species 3) is a purple spike: its petals stack along the stem.
+// Flowers (G3): a curved stem with a leaf and a head of five petals, 66 vertices per instance (triangle list), drawn
+// indirect into the G-buffer. The stem is an S-curved Bézier that leans and bends in the shared wind; the head faces
+// along the stem's end (nodding). Colour runs from the species' centre colour to its petal colour. Lavender
+// (species 3) is a purple spike: its buds stack along the top of the stem.
 #import "common.wgsl"
 #import "grass_common.wgsl"
 
@@ -39,39 +40,123 @@ struct FlowerPoint {
     c: vec3<f32>,
 };
 
+const STEM_SEGS: u32 = 5u;
+const STEM_VERTS: u32 = 30u; // 5 segments × 2 triangles
+const LEAF_VERTS: u32 = 6u;
+const HEAD_START: u32 = 36u;  // stem + leaf; head: 5 petals × 6 = 30 → 66 vertices per flower
+
+struct Stem {
+    p0: vec3<f32>,
+    p1: vec3<f32>,
+    p2: vec3<f32>,
+    p3: vec3<f32>,
+};
+
+// The stem is a cubic Bézier: it rises, leans to one side and curls back a little (S-curve), bent further by the wind
+// at the top. Flexible: the wind bends the upper stem most.
+fn stem_of(f: Flower) -> Stem {
+    let lean_dir = vec3(cos(f.yaw), 0.0, sin(f.yaw));
+    let lean = mix(0.12, 0.38, g01(f.seed ^ 0x41u));
+    let curl = (g01(f.seed ^ 0x42u) - 0.5) * 0.25;
+    let side = vec3(-lean_dir.z, 0.0, lean_dir.x);
+    let h = f.height;
+    let wind = wind_at(f.pos.xz, f.seed, 0.25).bend;
+    var st: Stem;
+    st.p0 = f.pos;
+    st.p1 = f.pos + vec3(0.0, h * 0.4, 0.0) + lean_dir * h * lean * 0.15 + side * h * curl;
+    st.p2 = f.pos + vec3(0.0, h * 0.75, 0.0) + lean_dir * h * lean * 0.7 + wind * h * 0.35;
+    st.p3 = f.pos + vec3(0.0, h, 0.0) + lean_dir * h * lean + wind * h;
+    // Keep the length roughly constant when bent (tops dip instead of stretching).
+    let bentness = length((st.p3 - st.p0).xz) / max(h, 1e-3);
+    st.p3.y -= h * 0.25 * bentness * bentness;
+    st.p2.y -= h * 0.12 * bentness * bentness;
+    return st;
+}
+
+fn bez(s: Stem, t: f32) -> vec3<f32> {
+    let u = 1.0 - t;
+    return s.p0 * (u * u * u) + s.p1 * (3.0 * u * u * t) + s.p2 * (3.0 * u * t * t) + s.p3 * (t * t * t);
+}
+
+fn bez_tangent(s: Stem, t: f32) -> vec3<f32> {
+    let u = 1.0 - t;
+    let d = (s.p1 - s.p0) * (3.0 * u * u) + (s.p2 - s.p1) * (6.0 * u * t) + (s.p3 - s.p2) * (3.0 * t * t);
+    return normalize(d + vec3(0.0, 1e-5, 0.0));
+}
+
+// Orthonormal basis around `n`.
+fn head_basis(n: vec3<f32>) -> mat2x3<f32> {
+    let a = select(vec3(1.0, 0.0, 0.0), vec3(0.0, 0.0, 1.0), abs(n.x) > 0.9);
+    let b1 = normalize(cross(n, a));
+    return mat2x3<f32>(b1, cross(n, b1));
+}
+
 fn flower_point(f: Flower, vid: u32) -> FlowerPoint {
     var o: FlowerPoint;
-    let sway = vec3(gu.wind.x, 0.0, gu.wind.y) * gu.wind.z * 0.15 *
-        sin(gu.wind.w * 1.7 + f32(f.seed & 255u) * 0.1);
-    let top = f.pos + vec3(0.0, f.height, 0.0) + sway * f.height;
-    // Stem: a thin camera-facing quad (6 vertices).
-    if (vid < 6u) {
-        let to_cam = normalize(frame.camera_pos.xyz - f.pos);
-        let side = normalize(vec3(-to_cam.z, 0.0, to_cam.x) + vec3(1e-4, 0.0, 0.0)) * 0.006;
+    let st = stem_of(f);
+    let to_cam = normalize(frame.camera_pos.xyz - f.pos);
+    let green = vec3(0.16, 0.3, 0.08);
+    // Stem: a camera-facing ribbon along the curve, tapering.
+    if (vid < STEM_VERTS) {
+        let seg = vid / 6u;
         let corner = array<vec2<f32>, 6>(vec2(-1.0, 0.0), vec2(1.0, 0.0), vec2(1.0, 1.0),
                                          vec2(-1.0, 0.0), vec2(1.0, 1.0), vec2(-1.0, 1.0));
-        let c = corner[vid];
-        o.p = mix(f.pos, top, c.y) + side * c.x;
-        o.n = vec3(0.0, 1.0, 0.0);
-        o.c = vec3(0.16, 0.3, 0.08);
+        let c = corner[vid % 6u];
+        let t = (f32(seg) + c.y) / f32(STEM_SEGS);
+        let p = bez(st, t);
+        let tan = bez_tangent(st, t);
+        let side = normalize(cross(tan, to_cam) + vec3(1e-4, 0.0, 0.0));
+        o.p = p + side * c.x * 0.0065 * (1.0 - 0.4 * t);
+        o.n = normalize(vec3(0.0, 1.0, 0.0) + cross(side, tan) * 0.3);
+        o.c = green * (0.8 + 0.3 * t);
         return o;
     }
-    // Head: 5 petals × 2 triangles (centre, left base, tip / centre, tip, right base).
-    let k = (vid - 6u) / 6u;
-    let j = (vid - 6u) % 6u;
-    let a = f.yaw + f32(k) * 1.2566371;
-    let dir = vec3(cos(a), 0.0, sin(a));
-    let perp = vec3(-dir.z, 0.0, dir.x);
-    let r = f.size;
-    var centre = top;
-    var tip = top + dir * r + vec3(0.0, r * 0.35, 0.0);
-    var half_w = r * 0.32;
-    if (f.species == 3u) {
-        // Lavender: small buds stacked up the stem.
-        centre = top - vec3(0.0, f32(k) * r * 0.45, 0.0);
-        tip = centre + dir * r * 0.35 + vec3(0.0, r * 0.5, 0.0);
-        half_w = r * 0.18;
+    // One leaf low on the stem, arching outward.
+    if (vid < HEAD_START) {
+        let j = vid - STEM_VERTS;
+        let lt = mix(0.18, 0.4, g01(f.seed ^ 0x61u));
+        let base = bez(st, lt);
+        let a = f.yaw + 2.2 + g01(f.seed ^ 0x62u) * 1.8;
+        let out = vec3(cos(a), 0.0, sin(a));
+        let len = f.height * 0.28;
+        let tip = base + out * len + vec3(0.0, len * 0.15, 0.0);
+        let mid = base + out * len * 0.5 + vec3(0.0, len * 0.3, 0.0);
+        let perp = vec3(-out.z, 0.0, out.x) * len * 0.12;
+        let k = array<u32, 6>(0u, 1u, 2u, 0u, 2u, 3u)[j];
+        switch k {
+            case 0u: { o.p = base; }
+            case 1u: { o.p = mid - perp; }
+            case 2u: { o.p = tip; }
+            default: { o.p = mid + perp; }
+        }
+        o.n = normalize(vec3(0.0, 1.0, 0.0) + out * 0.3);
+        o.c = green * 1.15;
+        return o;
     }
+    // Head: 5 petals × 2 triangles (centre, left base, tip / centre, tip, right base), facing along the stem's end
+    // tangent (heads nod with the curve and the wind).
+    let k = (vid - HEAD_START) / 6u;
+    let j = (vid - HEAD_START) % 6u;
+    let r = f.size;
+    var centre = st.p3;
+    var hn = normalize(bez_tangent(st, 1.0) + vec3(0.0, 0.6, 0.0));
+    var half_w = r * 0.32;
+    var cup = 0.35;
+    var radius = r;
+    if (f.species == 3u) {
+        // Lavender: small buds stacked along the top of the curved stem.
+        let bt = 1.0 - f32(k) * 0.07;
+        centre = bez(st, bt);
+        hn = bez_tangent(st, bt);
+        radius = r * 0.4;
+        half_w = r * 0.2;
+        cup = 1.2;
+    }
+    let bs = head_basis(hn);
+    let a = f.yaw + f32(k) * 1.2566371;
+    let dir = bs[0] * cos(a) + bs[1] * sin(a);
+    let perp = cross(hn, dir);
+    let tip = centre + dir * radius + hn * radius * cup;
     let mid = mix(centre, tip, 0.45);
     let corner = array<u32, 6>(0u, 1u, 2u, 0u, 2u, 3u);
     switch corner[j] {
@@ -81,7 +166,7 @@ fn flower_point(f: Flower, vid: u32) -> FlowerPoint {
         default: { o.p = mid + perp * half_w; }
     }
     let t = select(1.0, 0.0, corner[j] == 0u);
-    o.n = normalize(vec3(0.0, 1.0, 0.0) + dir * 0.25);
+    o.n = normalize(hn + dir * 0.25);
     o.c = mix(centre_color(f.species), petal_color(f.species), smoothstep(0.0, 0.6, t));
     return o;
 }

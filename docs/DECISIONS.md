@@ -304,3 +304,16 @@ bounded cost at any zoom. Research: docs/STUDY/NATURE.md (Ghost of Tsushima, Hor
    accumulate (sharp still shots).
 **Not yet.** Blades do not cast sun shadows; no motion vectors (TAA reprojects camera motion only); no far splats
 (beyond the LOD end the terrain colour carries); flowers, trample/push texture and the density brush come next.
+
+## ADR-018 One wind field for all foliage (accepted, 2026-11-17)
+**Context.** User: "add a wind system to the foliage". Grass had its own ad-hoc sway; flowers had another.
+**Decision.** `Look.wind` (`WindLook`: direction, strength, gustiness, gust size, gust speed, flutter) is a scene-level
+look value, edited live in the editor's Wind panel and saved with the scene. One WGSL function, `wind_at(xz, seed,
+stiffness)` in grass_common.wgsl, returns the horizontal bend of a plant's top plus the local gust intensity: a steady
+lean, gust fronts travelling downwind (a sine pulse along the wind direction, made wavy and patchy by drifting noise),
+and a per-plant flutter that grows inside gusts. Grass bends fully (stiffness 0) and brightens under gusts (laid-over
+blades show their lit side: light waves roll across the field); flower stems bend at the top (stiffness 0.25), their
+heads nod with the stem. Bushes and trees (G4) will call the same function with higher stiffness. The wind clock
+advances on non-still frames; the editor keeps animating while there is wind (`strength > 0`), CLI shots freeze it
+(`GOUACHE_WIND_TIME` picks a moment). **Not yet:** no motion vectors for wind motion (TAA reprojects the camera only),
+so fast gusts soften a little under TAA.

@@ -60,6 +60,9 @@ pub struct Look {
     /// Grass blades (G3). Not written to files while at its defaults.
     #[serde(skip_serializing_if = "GrassLook::is_default")]
     pub grass: GrassLook,
+    /// Wind for all foliage (grass, flowers, later bushes and trees; ADR-018). Not written to files while at defaults.
+    #[serde(skip_serializing_if = "WindLook::is_default")]
+    pub wind: WindLook,
     /// Time of day. When set, `resolved()` derives sun direction/tint/intensity, sky colours and haze from
     /// the keyframe sequence and the solar position, overriding those fields.
     pub time: Option<TimeOfDay>,
@@ -91,8 +94,40 @@ impl Default for Look {
             sunlit_exposure_stops: 0.5,
             rocks: RockLook::default(),
             grass: GrassLook::default(),
+            wind: WindLook::default(),
             time: None,
         }
+    }
+}
+
+/// Wind over the foliage (ADR-018): a steady lean plus gust fronts that travel downwind, and a per-plant flutter.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WindLook {
+    /// Direction the wind blows toward (degrees, 0 = +X, 90 = +Z).
+    pub dir_deg: f32,
+    /// Strength (lean of a plant's top per unit height at full gust); 0 = calm.
+    pub strength: f32,
+    /// Gustiness 0..1 (how strongly the gust fronts stand out over the steady lean).
+    pub gust: f32,
+    /// Spacing of gust fronts (m).
+    pub gust_size: f32,
+    /// Speed of the gust fronts (m/s).
+    pub gust_speed: f32,
+    /// Per-plant flutter amount.
+    pub flutter: f32,
+}
+
+impl WindLook {
+    /// Whether every value equals the engine default.
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl Default for WindLook {
+    fn default() -> Self {
+        Self { dir_deg: 30.0, strength: 0.45, gust: 0.7, gust_size: 9.0, gust_speed: 4.0, flutter: 0.25 }
     }
 }
 
@@ -115,10 +150,6 @@ pub struct GrassLook {
     pub jitter: f32,
     /// Root brightness (multiplier on the tint).
     pub root_dark: f32,
-    /// Wind direction (degrees, 0 = +X) and strength.
-    pub wind_dir_deg: f32,
-    /// Wind strength (lean of the tips per unit gust).
-    pub wind: f32,
     /// Full density up to this distance from the camera (m), none past `end` (m).
     pub lod_full: f32,
     /// Distance where blades end (terrain colour carries on).
@@ -145,21 +176,19 @@ impl GrassLook {
 impl Default for GrassLook {
     fn default() -> Self {
         Self {
-            height: [0.18, 0.38],
-            width: 0.045,
+            height: [0.32, 0.62],
+            width: 0.05,
             lean: 0.55,
             tip_light: 1.25,
             tip_warm: 0.12,
             jitter: 0.12,
             root_dark: 0.88,
-            wind_dir_deg: 30.0,
-            wind: 0.35,
             lod_full: 16.0,
             lod_end: 48.0,
             spacing: 0.1,
             flowers: 0.35,
             flower_size: 0.08,
-            flower_stem: [0.38, 0.62],
+            flower_stem: [0.5, 0.8],
             flower_spacing: 0.3,
         }
     }

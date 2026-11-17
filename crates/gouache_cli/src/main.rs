@@ -297,6 +297,10 @@ pub(crate) fn render_shot(
     let mut r = Renderer::new(&ctx, RenderSettings { width, height, view, gi_mode, ..Default::default() })?;
     r.set_scene(&ctx, &built.meshes, &vol);
     install_rocks(&mut r, &ctx, &doc, &built.heightfield);
+    // GOUACHE_WIND_TIME=seconds freezes the foliage wind at that moment (documentation shots of gusts).
+    if let Some(t) = std::env::var("GOUACHE_WIND_TIME").ok().and_then(|v| v.parse().ok()) {
+        r.set_wind_time(t);
+    }
     // GOUACHE_BRUSH="x,z,radius" draws the editor's brush ring (documentation shots).
     if let Ok(b) = std::env::var("GOUACHE_BRUSH") {
         let v: Vec<f32> =

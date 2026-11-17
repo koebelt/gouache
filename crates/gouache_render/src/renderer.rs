@@ -276,6 +276,7 @@ struct GrassUniforms {
     lod: [f32; 4],
     flowers: [f32; 4],
     fsize: [f32; 4],
+    wind2: [f32; 4],
 }
 
 /// Blade capacity (32 B each).
@@ -1049,6 +1050,12 @@ impl Renderer {
         write(&g.field, bytemuck::cast_slice(&field[..cells]), 4);
     }
 
+    /// Set the foliage wind clock (s). It advances by itself only on non-still frames; documentation shots set it to
+    /// show a moment of the gusts.
+    pub fn set_wind_time(&mut self, t: f32) {
+        self.wind_time = t;
+    }
+
     /// Brush cursor ring drawn on surfaces: (world x, z, radius), or `None` to hide it.
     pub fn set_brush(&mut self, brush: Option<[f32; 3]>) {
         self.brush = brush;
@@ -1263,13 +1270,15 @@ impl Renderer {
             let radius = gl.lod_end * zoom;
             let side = (2.0 * radius / spacing).ceil() as u32;
             let fside = (2.0 * radius / (gl.flower_spacing * zoom)).ceil() as u32;
-            let (ws, wc) = gl.wind_dir_deg.to_radians().sin_cos();
+            let wl = &look.wind;
+            let (ws, wc) = wl.dir_deg.to_radians().sin_cos();
             let u = GrassUniforms {
                 grid: [g.grid[0], g.grid[1], g.grid[2], g.n as f32],
                 area: [cam.target[0], cam.target[2], radius, spacing],
                 shape: [gl.height[0], gl.height[1], gl.width * zoom, gl.lean],
                 look: [gl.tip_light, gl.tip_warm, gl.jitter, gl.root_dark],
-                wind: [wc, ws, gl.wind, self.wind_time],
+                wind: [wc, ws, wl.strength, self.wind_time],
+                wind2: [wl.gust, wl.gust_size, wl.gust_speed, wl.flutter],
                 lod: [gl.lod_full * zoom, gl.lod_end * zoom, side as f32, GRASS_CAP as f32],
                 flowers: [
                     gl.flower_spacing * zoom,
@@ -1280,9 +1289,9 @@ impl Renderer {
                 fsize: [gl.flower_stem[0], gl.flower_stem[1], fside as f32, 0.0],
             };
             ctx.queue.write_buffer(&g.uniforms, 0, bytemuck::bytes_of(&u));
-            // Indirect args: 7 strip vertices per blade; the spawn pass counts instances.
-            ctx.queue.write_buffer(&g.args, 0, bytemuck::cast_slice(&[7u32, 0, 0, 0]));
-            ctx.queue.write_buffer(&g.fargs, 0, bytemuck::cast_slice(&[36u32, 0, 0, 0]));
+            // Indirect args: 9 strip vertices per blade, 66 per flower; the spawn pass counts instances.
+            ctx.queue.write_buffer(&g.args, 0, bytemuck::cast_slice(&[9u32, 0, 0, 0]));
+            ctx.queue.write_buffer(&g.fargs, 0, bytemuck::cast_slice(&[66u32, 0, 0, 0]));
             let bg = self.bind(
                 d,
                 &self.pipes.grass_spawn.get_bind_group_layout(0),

@@ -1,4 +1,4 @@
-// Grass blades (ADR-017): a 7-vertex triangle strip per instance (3 segments + tip), drawn indirect into the G-buffer.
+// Grass blades (ADR-017): a 9-vertex triangle strip per instance (4 segments + tip), drawn indirect into the G-buffer.
 // The blade curves with its lean and the wind (tips bend most), tapers to a point, half-faces the camera so fields
 // stay full edge-on, and shades with a normal leaning toward the sky (soft, painterly read); root dark, tip light.
 #import "common.wgsl"
@@ -15,18 +15,6 @@ struct VsOut {
     @location(2) t: f32,
 };
 
-// Smooth 2D value noise in [-1, 1] (wind gusts).
-fn vnoise2(p: vec2<f32>) -> f32 {
-    let i = vec2<i32>(floor(p));
-    let f = fract(p);
-    let u = f * f * (3.0 - 2.0 * f);
-    let a = g01(ghash2(i, 0xabcu));
-    let b = g01(ghash2(i + vec2(1, 0), 0xabcu));
-    let c = g01(ghash2(i + vec2(0, 1), 0xabcu));
-    let d = g01(ghash2(i + vec2(1, 1), 0xabcu));
-    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y) * 2.0 - 1.0;
-}
-
 struct BladePoint {
     p: vec3<f32>,
     side_dir: vec3<f32>,
@@ -34,14 +22,15 @@ struct BladePoint {
     to_cam: vec3<f32>,
     t: f32,
     side: f32,
+    gust: f32,
 };
 
 // Strip vertex `vid` of blade `b`: curved by lean and wind, tapered, half-facing the camera, never thinner than
 // ~1.5 px on screen (shared by the camera and shadow passes so shadows match the blades).
 fn blade_point(b: Blade, vid: u32) -> BladePoint {
     var o: BladePoint;
-    let level = min(vid / 2u, 3u);
-    let t = f32(level) / 3.0;
+    let level = min(vid / 2u, 4u);
+    let t = f32(level) / 4.0;
     let side = select(-0.5, 0.5, (vid & 1u) == 1u);
     let facing = vec3(cos(b.yaw), 0.0, sin(b.yaw));
     // Half-face the camera: blades edge-on to the view would vanish into lines.
@@ -49,12 +38,9 @@ fn blade_point(b: Blade, vid: u32) -> BladePoint {
     let cam_side = normalize(vec3(-to_cam.z, 0.0, to_cam.x) + vec3(1e-4, 0.0, 0.0));
     let blade_side = vec3(-facing.z, 0.0, facing.x);
     let side_dir = normalize(mix(blade_side, cam_side * sign(dot(cam_side, blade_side) + 1e-4), 0.5));
-    // Wind: slow travelling gusts + per-blade flutter along the wind direction; lean outward from the clump.
-    let wdir = vec3(gu.wind.x, 0.0, gu.wind.y);
-    let tm = gu.wind.w;
-    let gust = vnoise2(b.pos.xz * 0.06 - gu.wind.xy * tm * 0.35) * 0.5 + 0.5;
-    let flutter = sin(tm * 3.1 + f32(b.seed & 1023u) * 0.37) * 0.15;
-    let bend = (facing * gu.shape.w * (0.6 + 0.4 * g01(b.seed ^ 0x3u))) + wdir * gu.wind.z * (gust + flutter);
+    // Lean outward from the clump + the shared foliage wind (ADR-018).
+    let wind = wind_at(b.pos.xz, b.seed, 0.0);
+    let bend = facing * gu.shape.w * (0.6 + 0.4 * g01(b.seed ^ 0x3u)) + wind.bend;
     let lean = bend * t * t * b.height;
     let up = vec3(0.0, b.height * t * (1.0 - 0.25 * t * dot(bend, bend)), 0.0);
     // Never thinner than ~1.5 px on screen: sub-pixel blades flicker under TAA jitter (stability test: shimmer was
@@ -67,6 +53,7 @@ fn blade_point(b: Blade, vid: u32) -> BladePoint {
     o.p = b.pos + up + lean + side_dir * side * width;
     o.side_dir = side_dir;
     o.bend = bend;
+    o.gust = wind.gust;
     o.to_cam = to_cam;
     o.t = t;
     o.side = side;
@@ -97,6 +84,8 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsO
     let root = tint * gu.look.w;
     let avg = mix(root, tip, 0.6);
     o.color = mix(avg, mix(root, tip, smoothstep(0.0, 1.0, t)), 0.5 + 0.5 * near);
+    // Gusts lay the blades over and show their lighter sides: waves of light roll across the field.
+    o.color *= 1.0 + 0.22 * bp.gust * smoothstep(0.2, 1.0, t);
     o.t = mix(0.6, t, 0.5 + 0.5 * near);
     return o;
 }

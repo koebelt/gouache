@@ -37,3 +37,14 @@ bare 1 m apron. Evidence: docs/shots/g3/grass_flowers_v1.png (noon reference | m
 Notes: flowers are small at mid range (the 6 px heads read as specks beyond ~15 m); lavender spikes are thin. The
 palette question (yellow vs green) still stands — at noon the reference meadow is clearly green.
 Timing: another editor window was running during these runs; bench later.
+
+## User feedback: "blades too short, flowers stand straight up (stems should be organic), add a wind system"
+- Grass 0.32-0.62 m (was 0.18-0.38), 0.05 m wide, 4 segments per blade (smoother curve at the new height).
+- Flowers: stems are S-curved cubic Béziers (random lean 0.12-0.38 of the height, sideways curl), tapering ribbons in
+  5 segments, one arched leaf low on the stem; heads face along the stem's end tangent (nodding); lavender buds follow
+  the curve; stems 0.5-0.8 m so they stand just above the grass; bent stems dip instead of stretching.
+- Wind system (ADR-018): steady lean + travelling gust fronts + flutter, shared by grass and flowers; gusts brighten
+  the grass; editor Wind panel (strength, direction, gusts, speed, size, flutter, Calm), saved with the scene.
+Evidence: docs/shots/g3/grass_tall_flower_stems.png (meadow | close | low), wind_gusts.png (the same view at wind
+times 0, 0.6, 1.2, 1.8 s: lighter laid-over patches travel), editor_wind.png.
+

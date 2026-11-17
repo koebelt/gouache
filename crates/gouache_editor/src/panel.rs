@@ -6,6 +6,7 @@ use winit::window::Window;
 
 use crate::sculpt::{Sculptor, Tool};
 use gouache_procgen::PaintMaterial;
+use gouache_world::WindLook;
 
 /// What the user asked for this frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,7 +69,13 @@ impl Panel {
     }
 
     /// Build the panel for this frame; returns the requested actions. Paint data is kept for `paint`.
-    pub fn run(&mut self, window: &Window, sculptor: &mut Sculptor, stats: &Stats) -> Vec<Action> {
+    pub fn run(
+        &mut self,
+        window: &Window,
+        sculptor: &mut Sculptor,
+        wind: &mut WindLook,
+        stats: &Stats,
+    ) -> Vec<Action> {
         let mut actions = Vec::new();
         let input = self.state.take_egui_input(window);
         let out = self.ctx.run_pass(input, |ctx| {
@@ -76,7 +83,11 @@ impl Panel {
                 .anchor(egui::Align2::LEFT_TOP, [12.0, 12.0])
                 .resizable(false)
                 .collapsible(true)
-                .show(ctx, |ui| brush_ui(ui, sculptor, stats, &mut actions));
+                .show(ctx, |ui| {
+                    brush_ui(ui, sculptor, stats, &mut actions);
+                    ui.separator();
+                    wind_ui(ui, wind);
+                });
         });
         self.state.handle_platform_output(window, out.platform_output);
         let prims = self.ctx.tessellate(out.shapes, out.pixels_per_point);
@@ -186,6 +197,21 @@ fn brush_ui(ui: &mut egui::Ui, s: &mut Sculptor, stats: &Stats, actions: &mut Ve
         ui.small("Right drag or Alt+left: orbit · Middle drag: pan");
         ui.small("Wheel: zoom · Shift+wheel or [ ]: radius");
         ui.small("Cmd/Ctrl+Z undo · +Shift redo · Cmd/Ctrl+S save");
+    });
+}
+
+/// Foliage wind (ADR-018): live, saved with the scene (Cmd/Ctrl+S).
+fn wind_ui(ui: &mut egui::Ui, w: &mut WindLook) {
+    ui.collapsing("Wind", |ui| {
+        ui.add(egui::Slider::new(&mut w.strength, 0.0..=1.5).text("Strength"));
+        ui.add(egui::Slider::new(&mut w.dir_deg, 0.0..=360.0).text("Direction").suffix("°"));
+        ui.add(egui::Slider::new(&mut w.gust, 0.0..=1.0).text("Gusts"));
+        ui.add(egui::Slider::new(&mut w.gust_speed, 0.5..=12.0).text("Gust speed").suffix(" m/s"));
+        ui.add(egui::Slider::new(&mut w.gust_size, 3.0..=30.0).text("Gust size").suffix(" m"));
+        ui.add(egui::Slider::new(&mut w.flutter, 0.0..=1.0).text("Flutter"));
+        if ui.button("Calm").clicked() {
+            w.strength = 0.0;
+        }
     });
 }
 

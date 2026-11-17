@@ -372,7 +372,10 @@ impl Running {
     }
 
     fn save(&self) -> Result<()> {
-        let json = serde_json::to_string_pretty(&self.sculptor.doc)?;
+        // The wind set in the panel is part of the scene's look.
+        let mut doc = self.sculptor.doc.clone();
+        doc.look.wind = self.look.wind;
+        let json = serde_json::to_string_pretty(&doc)?;
         std::fs::write(&self.scene_path, json)
             .with_context(|| format!("saving {}", self.scene_path.display()))?;
         println!("saved {} ({} strokes)", self.scene_path.display(), self.sculptor.doc.terrain_edits.len());
@@ -399,7 +402,12 @@ impl Running {
             state: self.state_label,
             scene: self.scene_path.display().to_string(),
         };
-        for a in self.panel.run(&self.window, &mut self.sculptor, &stats) {
+        let wind_before = self.look.wind;
+        let actions = self.panel.run(&self.window, &mut self.sculptor, &mut self.look.wind, &stats);
+        if self.look.wind != wind_before {
+            self.still_frames = 0;
+        }
+        for a in actions {
             match a {
                 Action::Undo => self.undo_redo(false),
                 Action::Redo => self.undo_redo(true),
@@ -424,8 +432,13 @@ impl Running {
         if moved || sculpting {
             self.still_frames = 0;
         }
-        // Edits render on the moving (clamped TAA) path; the history restarts when the stroke ends.
-        let still = !moved && !self.sculptor.is_active();
+        // Edits render on the moving (clamped TAA) path; the history restarts when the stroke ends. Foliage in the wind
+        // keeps moving: the editor animates continuously while there is wind and grass.
+        let windy = self.look.wind.strength > 0.0 && self.sculptor.doc.terrain.grass_field.enabled;
+        if windy {
+            self.still_frames = 0;
+        }
+        let still = !moved && !self.sculptor.is_active() && !windy;
         self.renderer.render(&self.ctx, &cam, &self.look, still, self.t0.elapsed().as_secs_f32());
 
         let frame = match self.surface.get_current_texture() {
