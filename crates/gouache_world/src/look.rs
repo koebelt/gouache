@@ -149,7 +149,7 @@ impl Default for RockLook {
     fn default() -> Self {
         Self {
             thickness: [0.3, 0.6],
-            crack_depth: -0.05,
+            crack_depth: -0.1,
             rim_width: 0.55,
             rock_size: [7.0, 10.0],
             warp: 1.0,

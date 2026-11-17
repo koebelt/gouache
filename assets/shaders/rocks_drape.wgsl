@@ -62,11 +62,18 @@ fn mask_at(xz: vec2<f32>) -> vec4<f32> {
     return mix(mix(a, b, c.z), mix(d, e, c.z), c.w);
 }
 
-// Mask filtered over one cell (four bilinear taps half a cell apart): bilinear alone kinks at every cell edge, and
-// the rock edge built on it stair-steps along the terrain grid.
+// Mask filtered by a separable (1, 2, 1) kernel of bilinear taps 1.25 cells apart: a smooth (B-spline-like) field.
+// Bilinear alone kinks at every cell edge, and the rock foot built on it wobbles along the terrain grid.
 fn mask_smooth(xz: vec2<f32>) -> vec4<f32> {
     let e = 1.25 * ru.grid.z;
-    return 0.25 * (mask_at(xz + vec2(-e, -e)) + mask_at(xz + vec2(e, -e)) + mask_at(xz + vec2(-e, e)) + mask_at(xz + vec2(e, e)));
+    var acc = vec4(0.0);
+    for (var z = -1; z <= 1; z++) {
+        for (var x = -1; x <= 1; x++) {
+            let w = f32((2 - abs(x)) * (2 - abs(z)));
+            acc += w * mask_at(xz + vec2(f32(x), f32(z)) * e);
+        }
+    }
+    return acc / 16.0;
 }
 
 // Central-difference normal at a terrain texel.
@@ -200,7 +207,7 @@ fn rock_point(xz: vec2<f32>) -> RockPoint {
     // every rock-tinted patch still covered).
     // The extension stops where the mask is exactly zero (gentle ground): rocks dive into the ground at the foot
     // instead of spreading thin skirts onto the flat.
-    let whole = mask_smooth(a_xz).x * smoothstep(0.0, 0.15, m.x);
+    let whole = mask_at(a_xz).x * smoothstep(0.0, 0.15, m.x);
     // Paths cut rock only where the path itself is (its soft falloff, widened by the mask filter, used to sink
     // rocks well beyond the trodden strip and leave dark holes beside it).
     let path = smoothstep(0.35, 0.75, m.y);
@@ -222,7 +229,11 @@ fn rock_point(xz: vec2<f32>) -> RockPoint {
     // Chipped outlines: the boundary distance wobbles at two scales, so edges are irregular rather than smooth curves.
     let chip = ru.gap.z * (0.65 * vnoise3(p * 0.9, 71u) + 0.35 * vnoise3(p * 1.6, 73u));
     let edge = c.edge - 0.5 * gap + chip;
-    let chamfer = -ru.shape.z + max(edge, 0.0) / rim * (ru.shape.y + ru.shape.z);
+    // The V at the bottom of a joint is rounded over ~3 samples (a sharp kink between grid samples zigzags: beads
+    // along joints): smooth max(edge, 0).
+    let kv = 3.0 * ru.rgrid.z / max(n.y, 0.15);
+    let e_pos = 0.5 * (edge + sqrt(edge * edge + kv * kv)) - 0.5 * kv;
+    let chamfer = -ru.shape.z + max(e_pos, 0.0) / rim * (ru.shape.y + ru.shape.z);
     // Dings on the faces: dents and bumps at two scales plus sharp fracture creases (ridged noise), fading out
     // toward the chamfer so they never cut through a joint.
     let dent = 0.6 * vnoise3(p * 0.8, 81u) + 0.4 * vnoise3(p * 1.9, 83u);

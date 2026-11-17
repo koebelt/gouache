@@ -222,3 +222,10 @@ Critic round 7 (blind): mass 3, shape 2, cracks 2, artefacts 2.
 The m2/m3 albedo-darkened joints and the wider flat joint floor were reverted (render verified equal to big_v2, mean
 ΔE 0.000). This is the rock baseline; later rock work starts from it.
 
+### User: "staircase effect on the edges of some rocks" (ADR-015 amendment 8)
+Zoomed 1440p crops: joint "zipper" beads were lit-only (normals smooth) → per-rock albedo interpolation across joints;
+wavy rock foot → per-cell mask kinks; residual beads → sharp V at the joint bottom. Fixed (tone fades at joints,
+smooth mask filter, rounded V, per-quad shortest diagonal). Evidence: docs/shots/g2/rocks/rock_stairs_before_after.png
+(joint and foot crops, before | after), rock_stairs_vs_pick.png (user pick | now: same look), editor_rock_stairs.png.
+Remaining: faint ribs on the steepest foot faces; the dings' fracture creases read as small dark slits up close.
+

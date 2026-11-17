@@ -253,3 +253,12 @@ neighbouring rocks merge into one mass and the ground never shows between them; 
 the drape's joint profile (pass 2, 0.2 at the joint), joint width 0-10 cm. The user picked this state (LOOKDEV
 "big_v2") over darker albedo-shaded joints. Faces get dings (`dings`: two-octave dents/bumps plus ridged-noise fracture creases,
 faded out toward the chamfer) and chipped outlines (`edge_chip`: two-octave wobble of the boundary distance).
+
+**Amendment 8 (2026-11-17, user: "staircase effect on the edges of some rocks").** Three aliasing sources, found with
+zoomed lit/normal/shadow/AO crops: (1) per-rock albedo interpolated across triangles spanning two rocks zigzagged
+along every joint → the tone jitter fades to the base colour at the joint; (2) the rock foot followed the bilinear
+(per-cell kinked) mask → a separable (1,2,1) filter of bilinear taps 1.25 cells apart (smooth) for the point's mask;
+(3) the V at the joint bottom was a kink between samples → rounded over ~3 samples (smooth max). The normal pass also
+writes the index buffer: each quad takes its shorter 3D diagonal. Joint floor 10 cm above the ground (5 cm let concave
+spots dip under it: dark slivers). Tried and reverted: a filtered displacement normal (no visible gain, drape 2.5 ms).
+Drape 1.58 ms.

@@ -232,7 +232,7 @@ struct RockGpu {
     active: Vec<u32>,
     /// Tiles per side over the rock zone.
     tiles_per_side: u32,
-    /// Index buffer of one tile (drawn once per tile with a base vertex).
+    /// Index buffer: one block per active tile (tile-local indices, drawn with a base vertex), written on the GPU.
     index: wgpu::Buffer,
     index_count: u32,
     /// Rock zone origin (x, z) and vertex spacing.
@@ -255,7 +255,7 @@ struct RockGpu {
 }
 
 /// Vertex and tile-list buffers for `cap` rock tiles.
-fn rock_tile_buffers(d: &wgpu::Device, cap: u32) -> (wgpu::Buffer, wgpu::Buffer) {
+fn rock_tile_buffers(d: &wgpu::Device, cap: u32) -> (wgpu::Buffer, wgpu::Buffer, wgpu::Buffer) {
     let verts = u64::from(cap) * u64::from(ROCK_TILE_STRIDE * ROCK_TILE_STRIDE);
     let out = d.create_buffer(&wgpu::BufferDescriptor {
         label: Some("rock_out"),
@@ -269,7 +269,14 @@ fn rock_tile_buffers(d: &wgpu::Device, cap: u32) -> (wgpu::Buffer, wgpu::Buffer)
         usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
-    (out, tiles)
+    // Indices are written by the normal pass: each quad picks its own diagonal (see rocks_normals.wgsl).
+    let index = d.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("rock_index"),
+        size: u64::from(cap) * u64::from(ROCK_TILE_QUADS * ROCK_TILE_QUADS * 6) * 4,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDEX,
+        mapped_at_creation: false,
+    });
+    (out, tiles, index)
 }
 
 impl RockGpu {
@@ -678,23 +685,6 @@ impl Renderer {
             ((rect[0] - origin[0]) / cell).round().max(0.0) as u32,
             ((rect[1] - origin[1]) / cell).round().max(0.0) as u32,
         ];
-        let tq = ROCK_TILE_QUADS;
-        let mut idx: Vec<u32> = Vec::with_capacity((tq * tq * 6) as usize);
-        for z in 0..tq {
-            for x in 0..tq {
-                let st = ROCK_TILE_STRIDE;
-                let i = (z + 1) * st + x + 1;
-                let (a, b, c, e) = (i, i + 1, i + st, i + st + 1);
-                // Same winding as the terrain (front faces up). One diagonal direction everywhere: alternating
-                // diagonals zigzag along the sharp slab rims.
-                idx.extend_from_slice(&[a, c, b, b, c, e]);
-            }
-        }
-        let index = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("rock_index"),
-            contents: bytemuck::cast_slice(&idx),
-            usage: wgpu::BufferUsages::INDEX,
-        });
         let tex = |label: &str, f: wgpu::TextureFormat| {
             tex2d(d, label, n, n, f, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST)
         };
@@ -706,7 +696,7 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let (out, tiles) = rock_tile_buffers(d, 1);
+        let (out, tiles, index) = rock_tile_buffers(d, 1);
         self.rocks = Some(RockGpu {
             out,
             tiles,
@@ -714,7 +704,7 @@ impl Renderer {
             active: Vec::new(),
             tiles_per_side,
             index,
-            index_count: idx.len() as u32,
+            index_count: ROCK_TILE_QUADS * ROCK_TILE_QUADS * 6,
             rgrid: [origin[0] + zone0[0] as f32 * cell, origin[1] + zone0[1] as f32 * cell, spacing],
             zone0,
             amount: vec![0.0; (n * n) as usize],
@@ -783,7 +773,7 @@ impl Renderer {
         if active != r.active {
             if active.len() as u32 > r.tile_cap {
                 r.tile_cap = (active.len() as u32).next_power_of_two();
-                (r.out, r.tiles) = rock_tile_buffers(&ctx.device, r.tile_cap);
+                (r.out, r.tiles, r.index) = rock_tile_buffers(&ctx.device, r.tile_cap);
             }
             if !active.is_empty() {
                 ctx.queue.write_buffer(&r.tiles, 0, bytemuck::cast_slice(&active));
@@ -980,7 +970,7 @@ impl Renderer {
             let nbg = self.bind(
                 d,
                 &self.pipes.rocks_normals.get_bind_group_layout(0),
-                &[r.uniforms.as_entire_binding(), r.out.as_entire_binding()],
+                &[r.uniforms.as_entire_binding(), r.out.as_entire_binding(), r.index.as_entire_binding()],
             );
             let tiles = r.active.len() as u32;
             // Pass 1: positions over the padded tiles; pass 2: normals + colour from neighbouring positions.
@@ -1020,7 +1010,12 @@ impl Renderer {
                 p.set_vertex_buffer(0, r.out.slice(..));
                 p.set_index_buffer(r.index.slice(..), wgpu::IndexFormat::Uint32);
                 for k in 0..r.active.len() as i32 {
-                    p.draw_indexed(0..r.index_count, k * (ROCK_TILE_STRIDE * ROCK_TILE_STRIDE) as i32, 0..1);
+                    let i0 = k as u32 * r.index_count;
+                    p.draw_indexed(
+                        i0..i0 + r.index_count,
+                        k * (ROCK_TILE_STRIDE * ROCK_TILE_STRIDE) as i32,
+                        0..1,
+                    );
                 }
             }
         }
@@ -1075,7 +1070,12 @@ impl Renderer {
                 p.set_vertex_buffer(0, r.out.slice(..));
                 p.set_index_buffer(r.index.slice(..), wgpu::IndexFormat::Uint32);
                 for k in 0..r.active.len() as i32 {
-                    p.draw_indexed(0..r.index_count, k * (ROCK_TILE_STRIDE * ROCK_TILE_STRIDE) as i32, 0..1);
+                    let i0 = k as u32 * r.index_count;
+                    p.draw_indexed(
+                        i0..i0 + r.index_count,
+                        k * (ROCK_TILE_STRIDE * ROCK_TILE_STRIDE) as i32,
+                        0..1,
+                    );
                 }
             }
         }
