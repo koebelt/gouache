@@ -40,3 +40,11 @@ Evidence: docs/shots/g2/sculpt_script_before_after.png (scene g2_base → g2_scu
   captured from the real swapchain (`GOUACHE_EDITOR_SHOT=path` + smoke test) — also confirms window colours match the
   offline renders.
 - Window capture exposed brush-ring ghost trails (ring drawn before TAA) → ring moved into the tonemap pass.
+
+## 2026-11-17 — bug: dragged flatten left washboard ripples (user screenshot)
+Cause (tool logic): flatten/terrace weight was capped by the *current* dab's falloff, so as the brush moved on, later
+dabs pushed samples back toward the stroke-start height; each sample ended at the last passing dab's falloff,
+scalloped at the dab spacing. Holding still (scripts used dwell) never showed it.
+Fix: cap by the largest falloff any dab of the stroke gave the sample (weight never decreases). Regression test
+`drag_regression`: total variation along rings around a circular drag 6.4 m / 16.7 m before → 0.0 m / 1.6 m after.
+Evidence: docs/shots/g2/flatten_drag_bug.png → flatten_drag_fixed.png (same script).

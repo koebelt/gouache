@@ -129,19 +129,21 @@ impl DirtyRect {
     }
 }
 
-/// Per-stroke state. Flatten blends from the heights at stroke start with a weight that accumulates per dab but
-/// is capped by the falloff profile, so holding the brush still converges at the centre while the shoulders stay
-/// soft (repeated dabs never turn the rim into a cliff).
+/// Per-stroke state. Flatten/terrace blend from the heights at stroke start with a weight that accumulates per dab
+/// but is capped by the largest falloff any dab of the stroke has given that sample. Holding still converges at the
+/// centre while the shoulders stay soft, and the weight never decreases: capping by the *current* dab's falloff
+/// pushed samples back down as a dragged brush moved on, leaving washboard ripples at the dab spacing.
 #[derive(Clone, Debug)]
 pub struct StrokeState {
     base: Vec<f32>,
     weight: Vec<f32>,
+    reach: Vec<f32>,
 }
 
 impl Heightfield {
     /// Start a stroke (snapshot for capped brushes).
     pub fn begin_stroke(&self) -> StrokeState {
-        StrokeState { base: self.h.clone(), weight: vec![0.0; self.h.len()] }
+        StrokeState { base: self.h.clone(), weight: vec![0.0; self.h.len()], reach: vec![0.0; self.h.len()] }
     }
 
     /// Grid rectangle covering a disc, clamped to the field; `None` if it misses the field.
@@ -190,13 +192,17 @@ impl Heightfield {
                     BrushKind::Raise => h + stroke.strength * f,
                     BrushKind::Lower => h - stroke.strength * f,
                     BrushKind::Flatten { height } => {
+                        let cap = &mut state.reach[i];
+                        *cap = cap.max(f);
                         let w = &mut state.weight[i];
-                        *w = (*w + (1.0 - *w) * (stroke.strength * f).clamp(0.0, 1.0)).min(f);
+                        *w = (*w + (1.0 - *w) * (stroke.strength * f).clamp(0.0, 1.0)).min(*cap);
                         state.base[i] + (height - state.base[i]) * *w
                     }
                     BrushKind::Terrace { step } => {
+                        let cap = &mut state.reach[i];
+                        *cap = cap.max(f);
                         let w = &mut state.weight[i];
-                        *w = (*w + (1.0 - *w) * (stroke.strength * f).clamp(0.0, 1.0)).min(f);
+                        *w = (*w + (1.0 - *w) * (stroke.strength * f).clamp(0.0, 1.0)).min(*cap);
                         let b = state.base[i];
                         b + (terrace(b, step) - b) * *w
                     }
@@ -358,5 +364,55 @@ mod tests {
         let (a, b) = (run(), run());
         assert!(a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()));
         assert!(a.iter().all(|v| v.is_finite()));
+    }
+}
+
+#[cfg(test)]
+mod drag_regression {
+    use super::*;
+
+    /// Total variation of height along a circle around the (rotationally symmetric) test mound. A circular drag
+    /// should leave it near zero; scallops at the dab spacing make it large.
+    fn ring_variation(hf: &Heightfield, r: f32) -> f32 {
+        let k = 720;
+        let at = |i: usize| {
+            let a = i as f32 / k as f32 * std::f32::consts::TAU;
+            hf.sample(r * a.cos(), r * a.sin())
+        };
+        (0..k).map(|i| (at(i + 1) - at(i)).abs()).sum()
+    }
+
+    fn drag(brush: BrushKind) -> (f32, f32) {
+        let mut hf = Heightfield { n: 241, cell: 0.25, origin: [-30.0, -30.0], h: vec![0.0; 241 * 241] };
+        let raise = BrushStroke {
+            brush: BrushKind::Raise,
+            radius: 8.0,
+            strength: 0.14,
+            dabs: vec![[0.0, 0.0]; 40],
+            hardness: 0.0,
+        };
+        hf.apply_stroke(&raise);
+        let path: Vec<[f32; 2]> = (0..=40)
+            .map(|i| {
+                let a = i as f32 / 40.0 * std::f32::consts::TAU;
+                [6.0 * a.cos(), 6.0 * a.sin()]
+            })
+            .collect();
+        let mut dabs = vec![path[0]];
+        dabs.extend(resample_path(&path, 8.0 * DAB_SPACING, 0.0).0);
+        hf.apply_stroke(&BrushStroke { brush, radius: 8.0, strength: 1.2, dabs, hardness: 0.55 });
+        (ring_variation(&hf, 6.0), ring_variation(&hf, 11.0))
+    }
+
+    #[test]
+    fn dragged_flatten_and_terrace_stay_smooth() {
+        // A dragged stroke must not leave washboard ripples (user report 2026-11-17). The old per-dab cap measured
+        // 6.4 m (path) / 16.7 m (rim) of total variation along these 720-sample rings; the fix 0.0 / 1.6 m (the rim
+        // keeps ~2.5 cm scallops from the discrete dab envelope).
+        for brush in [BrushKind::Flatten { height: 2.0 }, BrushKind::Terrace { step: 1.0 }] {
+            let (path, rim) = drag(brush);
+            println!("{brush:?}: ring variation path {path:.3} m, rim {rim:.3} m");
+            assert!(path < 3.0 && rim < 3.0, "{brush:?} ripples: path {path}, rim {rim}");
+        }
     }
 }
