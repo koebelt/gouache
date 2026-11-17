@@ -100,7 +100,16 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     // 2. World-space fallback against the SDF volume.
     if (!screen_hit) {
-        let st = sdf_march(origin, dir, frame.vol_origin.w * 0.6, SDF_MAX_M);
+        var st = sdf_march(origin, dir, frame.vol_origin.w * 0.6, SDF_MAX_M);
+        // The voxelised terrain is a staircase along height contours: grazing rays from gently rolling ground hit the
+        // step next to their origin and painted warm bounce lines along every contour (G2 pass critic). A nearby hit
+        // on a surface parallel to the origin's is that self-hit: march on past it. (Hits on other surfaces, like
+        // the ground seen from the foot of a wall, are real bounce and stay.)
+        if (st > 0.0 && st < 3.0 && dot(sdf_normal(origin + dir * st), n) > 0.9) {
+            let skip = st + frame.vol_origin.w * 2.0;
+            let st2 = sdf_march(origin + dir * skip, dir, 0.0, SDF_MAX_M - skip);
+            st = select(-1.0, skip + st2, st2 > 0.0);
+        }
         if (st > 0.0) {
             let p = origin + dir * st;
             let hn = sdf_normal(p);

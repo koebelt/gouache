@@ -264,3 +264,21 @@ creases), the painted dirt path reads as a pale stripe, dark slits at the platea
 texture stretched vertically on the plateau walls (fs_rock grain).
 **Verdict: PARTIAL.** Sculpting speed and landform readability pass; the colour/value structure does not match the
 references and several artefacts remain. G2 is not a stop gate: reported to the user, follow-ups listed in PROGRESS.
+
+### G2 pass fixes (after critic round 1)
+- **Bright contour lines** were SSGI, not colour or geometry (indirect view shows them; GOUACHE_GI=probes does not):
+  the world-space fallback marches the 0.5 m voxel SDF, a staircase along height contours, and grazing rays from gently
+  rolling ground hit the step next to their origin. Fix: a hit within 3 m on a surface parallel to the origin's
+  (normals > 0.9 aligned) is skipped and the march continues; wall-to-ground bounce stays. Evidence
+  docs/shots/g2/ssgi_contour_fix.png (G1 before | after; G2 indirect before | after). **G1 shifts by mean ΔE 1.4**:
+  part of the old warmth on the shadowed walls was that wrong ground light bouncing on — reported to the user.
+- Hollow dirt only in real hollows (curvature 0.08-0.2, weight 0.6): no more ring at every hill foot.
+- Painted dirt is trodden earth (darker, redder) instead of a pale stripe.
+- Diorama edge fade dissolves into the exact backdrop colour of the view direction (haze below the horizon, sky
+  gradient above): no ghost peak from terrain beyond the play area.
+- Valley stroke: wider (10 m) and 3 passes — a 6-pass version passed 35° and became a rocky gorge.
+Final: 11 strokes, estimated 87 s.
+Critic round 2 (blind): landforms 3, clay form 2.5, ground colour 1, artefacts 3 (was 2). Remaining: ochre ground vs
+green (palette, G3), no fine ground detail (G3 grass), rock walls without a blended foot, weak valley/track,
+a dotted seam at one plateau wall foot, violet tint on rock tops (global shade tint), banding on ridge cliffs, the
+ramp's end lip. **G2 verdict: pass on sculpting (speed, forms, brushes, live rocks); colour/detail carried to G3.**

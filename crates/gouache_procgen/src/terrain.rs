@@ -263,12 +263,17 @@ fn terrain_color(
         smoothstep(0.62, 0.78, fbm2(x * 0.03, z * 0.03, spec.seed ^ 0x77, 3, 2.0, 0.5) * 0.5 + 0.5);
     c = mix3(c, spec.dirt, dirt_mask * 0.7);
     // Hollows: dirt washes in, a little darker (damp) at the bottom.
-    let hollow = smoothstep(0.03, 0.12, curv) * (0.6 + 0.4 * fine);
+    // Only real hollows (valley floors, pond rims, hill feet stay grassy): a low threshold traced every crease of the
+    // base noise as a network of bright lines and drew a ring at the foot of every raised hill (G2 pass critic).
+    let hollow = smoothstep(0.08, 0.2, curv) * (0.6 + 0.4 * fine) * 0.6;
     let damp = [spec.dirt[0] * 0.8, spec.dirt[1] * 0.78, spec.dirt[2] * 0.8];
-    c = mix3(c, mix3(spec.dirt, damp, smoothstep(0.06, 0.16, curv)), hollow * 0.6);
+    c = mix3(c, mix3(spec.dirt, damp, smoothstep(0.12, 0.25, curv)), hollow);
     // Painted materials (explicit intent) over the automatic grass/dirt rules; rock and paths still win below.
     let mud = [spec.dirt[0] * 0.62, spec.dirt[1] * 0.58, spec.dirt[2] * 0.55];
-    c = mix3(c, spec.dirt, paint[0]);
+    // Painted dirt is trodden earth: darker and a little redder than the pale dirt of the automatic patches, so a
+    // painted track reads as a path, not a pale stripe.
+    let earth = [spec.dirt[0] * 0.8, spec.dirt[1] * 0.68, spec.dirt[2] * 0.56];
+    c = mix3(c, earth, paint[0]);
     c = mix3(c, spec.sand, paint[1]);
     c = mix3(c, mud, paint[2]);
     // Ground under the rock slabs (same mask as the slabs, so they agree): gravelly rock colour. With rocks disabled,

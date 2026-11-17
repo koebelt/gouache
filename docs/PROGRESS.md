@@ -81,9 +81,10 @@ _Last updated: 2026-11-17 (session 3: SSGI, TOD, GTAO, perf, editor spike; G1 st
   (tile LOD); LOOKDEV top-5 after columns (deep narrow joints, crisp planar faces, two-scale cells).
 
 ### Next
-1. G2 pass run (docs/LOOKDEV_G2.md "G2 pass"): PARTIAL — 87 s scripted sculpt, landforms read; follow-ups: hollow-dirt
-   vein pattern, wider raise shoulder (hill base crease), deeper valley preset, painted-dirt tone, ghost peak beyond
-   the glade, ground palette vs noon reference (with G3 grass).
+1. G2 done (tag g2; docs/LOOKDEV_G2.md "G2 pass"): 87 s scripted sculpt, landforms read, SSGI contour lines fixed
+   (G1 shifts ΔE 1.4: wrong bounce removed), critic 3/2.5/1/3. Carried to G3: grass palette vs the noon reference,
+   fine ground detail, grass over rock feet; open nits: dotted seam at a wall foot, ramp end lip, cliff banding.
+   Next: G3 grass & flowers — research first (docs/STUDY/NATURE.md), then GPU instanced blades.
 2. Perf: 6.85 ms at 1080p vs ≤4 ms working budget (docs/BENCH.md); 0.25 m terrain mesh gen 53 ms (full rebuilds only on
    undo/redo).
 3. Editor: egui dev panel (look/TOD/brush sliders), in-window frame-time overlay, render scale for HiDPI.

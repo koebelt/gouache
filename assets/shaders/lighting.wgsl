@@ -187,7 +187,13 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         // Aerial perspective starts behind the camera's focus (diorama: the subject stays clear at any zoom).
         let haze_start = max(30.0, frame.post.y * 0.6);
         let fog = 1.0 - exp(-max(dist - haze_start, 0.0) * frame.haze.x);
-        color = mix(color, haze_col, clamp(max(fog, edge * 0.85), 0.0, 1.0));
+        color = mix(color, haze_col, clamp(fog, 0.0, 1.0));
+        // Past the rim the ground dissolves into exactly the backdrop the sky shows in that direction (the haze colour
+        // below the horizon, the gradient above), so terrain beyond the play area leaves no ghost silhouette.
+        let grad = sky_gradient(vdir, sun, frame.sky_low.rgb, frame.sky_high.rgb, frame.sun_color.rgb)
+            * frame.params.w * frame.sun_color.w * frame.sky_tint.rgb;
+        let backdrop = mix(haze_col, grad, smoothstep(0.0, 0.3, vdir.y));
+        color = mix(color, backdrop, edge);
     }
 
     if (frame.debug.x == 1u) { color = indirect * occl; }
