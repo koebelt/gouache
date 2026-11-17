@@ -56,9 +56,9 @@ _Last updated: 2026-11-17 (session 3: SSGI, TOD, GTAO, perf, editor spike; G1 st
   0.25 m cells for G2 scenes; focus-relative haze; material rules (hollow dirt, rock outcrops, height drying).
 
 ### G2 rocks (2026-11-17, ADR-015, docs/LOOKDEV_G2.md)
-- Done: CPU rock mask (slope, cliff from stroke `rockiness`, breakup, paths win, shore band) + `TerrainQuery::is_rock`;
-  generated Voronoi cell layer (watertight, deterministic, tested); GPU drape + rock material; per-cell selection,
-  slope squash, dome/fillet; clay view; scene `g2_rocks` + bookmarks; live updates while sculpting; bench rows.
+- Done: automatic rock mask (ground steeper than 35° is rock, banks rocky, paths win; no per-stroke parameter) + `TerrainQuery::is_rock`;
+  generated Voronoi cell layer (watertight, deterministic, tested); GPU drape + rock material; every cell on rock
+  is a slab, half slope squash, dome/fillet; clay view; scene `g2_rocks` + bookmarks; live updates while sculpting; bench rows.
 - Not yet: spawner exclusions (no grass/plant/pebble/tree spawners exist: G3/G4 must call `is_rock`); compaction of
   culled triangles; steep-cliff calibration (needs a close capture); edge-on slabs on near-vertical ridges.
 

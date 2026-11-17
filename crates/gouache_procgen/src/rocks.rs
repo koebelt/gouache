@@ -1,9 +1,8 @@
-//! Rock mask (G2, docs/STUDY/CLEANROOM/ROCKS_ON_SLOPES.md §3, adapted): where the terrain breaks into stone slabs.
+//! Rock mask (G2, ADR-015): **any ground steeper than the rock angle is rock**, automatically (no per-stroke setting).
 //!
-//! Channels: **slope** (soft threshold on the height gradient), **cliff** (written by raise/terrace dabs that carry a
-//! `rockiness`, kept on the heightfield so stroke replay reproduces it), fBm **breakup**, **paths** (always win: no
-//! rock) and a **shore** band around water. This CPU function is the single source of truth: the renderer uploads its
-//! samples (ADR-015), so rendered rocks and `is_rock` placement queries agree exactly.
+//! The surface turns to stone past `rock_angle_deg`, with a narrow soft edge whose position is wobbled by noise so the
+//! boundary never follows a contour line exactly. Paths always win (no rock); water banks are rocky. This CPU function
+//! is the single source of truth: the renderer uploads its samples, so the visible slabs and `is_rock` queries agree.
 
 use serde::{Deserialize, Serialize};
 
@@ -17,14 +16,14 @@ use crate::noise::fbm2;
 pub struct RockSpec {
     /// Rocks enabled for this terrain.
     pub enabled: bool,
-    /// Gradient magnitude (rise/run) where rock starts (≈ 0.45 → 24°).
-    pub slope_start: f32,
-    /// Gradient magnitude where rock is full (≈ 1.0 → 45°).
-    pub slope_full: f32,
-    /// Breakup noise frequency (1/m).
+    /// Ground steeper than this angle (degrees from horizontal) is rock.
+    pub rock_angle_deg: f32,
+    /// Half-width of the soft transition around the rock angle (degrees).
+    pub edge_deg: f32,
+    /// Noise wobble of the rock boundary (degrees) and its frequency (1/m).
+    pub edge_noise_deg: f32,
+    /// Boundary noise frequency (1/m).
     pub noise_freq: f32,
-    /// Breakup noise amplitude (mask units).
-    pub noise_amount: f32,
     /// Shore band width around water (m).
     pub shore_width: f32,
     /// Rock amount in the shore band.
@@ -37,8 +36,6 @@ pub struct RockSpec {
     pub ring_fraction: f32,
     /// Layer seed (combined with the tile id).
     pub seed: u32,
-    /// Fraction of cells kept where rock is full (the rest stay grass between slabs).
-    pub coverage: f32,
     /// Side of the square rock layer around the terrain centre (m): the glade, not the whole backdrop.
     pub extent: f32,
 }
@@ -47,17 +44,16 @@ impl Default for RockSpec {
     fn default() -> Self {
         Self {
             enabled: true,
-            slope_start: 0.45,
-            slope_full: 1.0,
-            noise_freq: 0.12,
-            noise_amount: 0.35,
+            rock_angle_deg: 35.0,
+            edge_deg: 3.0,
+            edge_noise_deg: 3.0,
+            noise_freq: 0.15,
             shore_width: 3.0,
             shore_amount: 1.0,
             query_threshold: 0.3,
             cell_size: 1.8,
             ring_fraction: 0.2,
             seed: 1,
-            coverage: 0.85,
             extent: 90.0,
         }
     }
@@ -97,7 +93,7 @@ pub struct TerrainFeatures {
 /// Mask values at one point.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RockSample {
-    /// Rock amount 0..1 (slope/cliff + breakup + shore, already zeroed under paths).
+    /// Rock amount 0..1 (steepness past the rock angle, or a water bank; already zeroed under paths and water).
     pub amount: f32,
     /// Path coverage 0..1.
     pub path: f32,
@@ -161,20 +157,9 @@ impl Heightfield {
         (dx * dx + dz * dz).sqrt()
     }
 
-    /// Cliff channel (bilinear) at world (x, z).
-    pub fn cliff_at(&self, x: f32, z: f32) -> f32 {
-        if self.cliff.is_empty() {
-            return 0.0;
-        }
-        let gx = ((x - self.origin[0]) / self.cell).clamp(0.0, (self.n - 1) as f32);
-        let gz = ((z - self.origin[1]) / self.cell).clamp(0.0, (self.n - 1) as f32);
-        let (x0, z0) = (gx.floor() as usize, gz.floor() as usize);
-        let (x1, z1) = ((x0 + 1).min(self.n - 1), (z0 + 1).min(self.n - 1));
-        let (tx, tz) = (gx - x0 as f32, gz - z0 as f32);
-        let c = |x: usize, z: usize| self.cliff[z * self.n + x];
-        let a = c(x0, z0) + (c(x1, z0) - c(x0, z0)) * tx;
-        let b = c(x0, z1) + (c(x1, z1) - c(x0, z1)) * tx;
-        a + (b - a) * tz
+    /// Ground slope at world (x, z) in degrees from horizontal.
+    pub fn slope_deg_at(&self, x: f32, z: f32) -> f32 {
+        self.gradient_at(x, z).atan().to_degrees()
     }
 
     /// The rock mask at world (x, z) (MASTER source of truth for rendering and placement).
@@ -185,12 +170,12 @@ impl Heightfield {
         if !spec.enabled {
             return RockSample { amount: 0.0, path, shore: 0.0, water };
         }
-        let slope = smooth(spec.slope_start, spec.slope_full, self.gradient_at(x, z));
-        let base = slope.max(self.cliff_at(x, z)).max(shore * spec.shore_amount);
-        // Breakup: noise only modulates existing rock, so flat ground stays exactly zero.
+        // Steeper than the rock angle → rock. Noise only shifts *where* the boundary falls (by a few degrees), so
+        // ground well below the angle is exactly zero and ground well above it is fully rock.
         let n = fbm2(x * spec.noise_freq, z * spec.noise_freq, spec.seed ^ 0x0c0c, 3, 2.0, 0.5);
-        let gate = smooth(0.02, 0.15, base);
-        let amount = ((base + n * spec.noise_amount) * gate).clamp(0.0, 1.0) * (1.0 - path) * (1.0 - water);
+        let a = self.slope_deg_at(x, z) + n * spec.edge_noise_deg;
+        let steep = smooth(spec.rock_angle_deg - spec.edge_deg, spec.rock_angle_deg + spec.edge_deg, a);
+        let amount = steep.max(shore * spec.shore_amount).clamp(0.0, 1.0) * (1.0 - path) * (1.0 - water);
         RockSample { amount, path, shore: shore * (1.0 - path), water }
     }
 
@@ -252,15 +237,17 @@ mod tests {
 
     #[test]
     fn rises_with_slope() {
-        let spec = RockSpec { noise_amount: 0.0, ..Default::default() };
+        let spec = RockSpec { edge_noise_deg: 0.0, ..Default::default() };
         let mean = |s: f32| {
             let hf = ramp(s);
             (0..20).map(|i| hf.rock_at(&spec, -5.0 + i as f32 * 0.5, 0.0).amount).sum::<f32>() / 20.0
         };
-        let (a, b, c, d) = (mean(0.2), mean(0.6), mean(0.8), mean(1.5));
+        // Gradients 0.5 (27°), 0.7 (35°), 0.75 (37°), 1.5 (56°): zero below the angle, full above it.
+        let (a, b, c, d) = (mean(0.5), mean(0.7), mean(0.75), mean(1.5));
         assert_eq!(a, 0.0);
-        assert!(a < b && b < c && c < d, "{a} {b} {c} {d}");
-        assert!(d > 0.95);
+        assert!(a < b && b < c && c <= d, "{a} {b} {c} {d}");
+        assert!((0.3..0.7).contains(&b), "at the rock angle the mask is mid-transition: {b}");
+        assert_eq!(d, 1.0);
     }
 
     #[test]
@@ -277,7 +264,7 @@ mod tests {
     fn shore_band_is_rocky_near_level_only() {
         let mut hf = Heightfield::flat(81, 0.5, [-20.0, -20.0]);
         hf.features.water.push(WaterIntent { center: [0.0, 0.0], radius: 5.0, level: 0.2 });
-        let spec = RockSpec { noise_amount: 0.0, ..Default::default() };
+        let spec = RockSpec { edge_noise_deg: 0.0, ..Default::default() };
         assert!(hf.rock_at(&spec, 5.5, 0.0).amount > 0.5, "bank");
         assert_eq!(hf.rock_at(&spec, 0.0, 0.0).amount, 0.0, "inside water");
         assert_eq!(hf.rock_at(&spec, 12.0, 0.0).amount, 0.0, "far from water");

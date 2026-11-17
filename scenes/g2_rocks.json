@@ -29,17 +29,16 @@
     ],
     "rocks": {
       "enabled": true,
-      "slope_start": 0.45,
-      "slope_full": 1.0,
-      "noise_freq": 0.12,
-      "noise_amount": 0.35,
+      "rock_angle_deg": 35.0,
+      "edge_deg": 3.0,
+      "edge_noise_deg": 3.0,
+      "noise_freq": 0.15,
       "shore_width": 3.0,
       "shore_amount": 1.0,
       "query_threshold": 0.3,
       "cell_size": 1.8,
       "ring_fraction": 0.2,
       "seed": 1,
-      "coverage": 0.85,
       "extent": 90.0
     }
   },
@@ -340,8 +339,7 @@
           0.64849865
         ]
       ],
-      "hardness": 0.25,
-      "rockiness": 0.5
+      "hardness": 0.25
     },
     {
       "brush": {
@@ -543,8 +541,7 @@
           5.929477
         ]
       ],
-      "hardness": 0.2,
-      "rockiness": 0.6
+      "hardness": 0.2
     },
     {
       "brush": {

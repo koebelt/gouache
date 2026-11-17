@@ -66,7 +66,7 @@ impl Tool {
                 "Level to the height where the stroke starts. Raise 'Plateau core' for a flat top."
             }
             Tool::Roughen => "Add rocky relief.",
-            Tool::Terrace => "Cut steps with steep risers (cliffs, strata) into existing slopes.",
+            Tool::Terrace => "Cut steps into slopes; risers past the rock angle turn to stone automatically.",
         }
     }
 }
@@ -112,8 +112,6 @@ pub struct Sculptor {
     pub hardness: f32,
     /// Terrace step height (m).
     pub terrace_step: f32,
-    /// Force rock on the flanks of raise/flatten/terrace strokes (0 = rock only where steep).
-    pub rockiness: f32,
     active: Option<Active>,
     redo: Vec<BrushStroke>,
     worker: Option<Receiver<Rebuilt>>,
@@ -136,7 +134,6 @@ impl Sculptor {
             strength_scale: 1.0,
             hardness: 0.0,
             terrace_step: 1.5,
-            rockiness: 0.0,
             active: None,
             redo: Vec::new(),
             worker: None,
@@ -151,8 +148,6 @@ impl Sculptor {
         if tool != self.tool {
             self.tool = tool;
             self.hardness = tool.defaults().1;
-            // Terraces read as cliffs: rocky flanks by default.
-            self.rockiness = if tool == Tool::Terrace { 0.8 } else { 0.0 };
         }
     }
 
@@ -189,10 +184,7 @@ impl Sculptor {
             Tool::Roughen => BrushKind::Roughen { seed: 0x5eed ^ self.doc.terrain_edits.len() as u32 },
             Tool::Terrace => BrushKind::Terrace { step: self.terrace_step },
         };
-        let rockiness =
-            if matches!(tool, Tool::Raise | Tool::Flatten | Tool::Terrace) { self.rockiness } else { 0.0 };
-        let stroke =
-            BrushStroke { brush, radius: self.radius, strength, dabs: Vec::new(), hardness, rockiness };
+        let stroke = BrushStroke { brush, radius: self.radius, strength, dabs: Vec::new(), hardness };
         self.active = Some(Active { stroke, state: self.hf.begin_stroke(), last: p, carry: 0.0, dwell: 0.0 });
         self.redo.clear();
         self.dab(&[p.to_array()])

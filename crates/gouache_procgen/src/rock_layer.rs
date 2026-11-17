@@ -373,25 +373,16 @@ impl RockLayer {
         }
     }
 
-    /// Per-cell rock weights [amount, kept, centroid x, centroid z] from the mask at each centroid. A cell is kept
-    /// with probability `coverage × smoothstep(amount) × cluster` (deterministic per cell): low-frequency cluster noise
-    /// groups slabs with grass between groups, partly rocky slopes get scattered stones, cliffs stay dense. The shore
-    /// band drives selection directly (rocky banks). Paths over the centroid drop the cell.
+    /// Per-cell rock weights [amount, kept, centroid x, centroid z]: a cell is a slab when the mask at its centroid is
+    /// rock (steep ground or a water bank) and no path crosses it, so steep surfaces are fully slabbed and the rock
+    /// boundary follows cell outlines. Deterministic (no randomness in selection).
     pub fn cell_weights(&self, hf: &crate::Heightfield, spec: &RockSpec) -> Vec<[f32; 4]> {
         self.centroids
             .iter()
-            .enumerate()
-            .map(|(i, c)| {
+            .map(|c| {
                 let s = hf.rock_at(spec, c[0], c[1]);
-                let a = s.amount.max(s.shore * spec.shore_amount * (1.0 - s.water));
-                let t = ((a - 0.15) / 0.7).clamp(0.0, 1.0);
-                let n = crate::noise::fbm2(c[0] * 0.07, c[1] * 0.07, spec.seed ^ 0xc1_u32, 2, 2.0, 0.5);
-                let cluster = ((n + 0.35) / 0.6).clamp(0.0, 1.0);
-                let p = spec.coverage * t * t * (3.0 - 2.0 * t) * cluster.max(s.shore);
-                let r =
-                    f64::from(hash_u32((i as u32).wrapping_mul(0x9e37_79b9) ^ spec.seed) >> 8) / 16_777_216.0;
-                let kept = f64::from(p) > r && s.path < 0.3;
-                [a, if kept { 1.0 } else { 0.0 }, c[0], c[1]]
+                let kept = s.amount > 0.5 && s.path < 0.3;
+                [s.amount, if kept { 1.0 } else { 0.0 }, c[0], c[1]]
             })
             .collect()
     }
@@ -463,7 +454,7 @@ mod tests {
     fn cell_selection_follows_the_mask() {
         let spec = RockSpec::default();
         let l = layer(1);
-        // Flat ground: no cell kept. Steep ramp: a clustered share of cells kept. A path drops the cells under it.
+        // Flat ground: no cell kept. Steep ramp (58°): every cell kept. A path drops the cells under it.
         let flat = crate::Heightfield::flat(121, 0.5, [-30.0, -30.0]);
         assert!(l.cell_weights(&flat, &spec).iter().all(|w| w[1] == 0.0));
         let mut steep = crate::Heightfield::flat(121, 0.5, [-30.0, -30.0]);
@@ -475,8 +466,8 @@ mod tests {
         let kept =
             |hf: &crate::Heightfield| l.cell_weights(hf, &spec).iter().filter(|w| w[1] > 0.0).count() as f32;
         let share = kept(&steep) / l.cells as f32;
-        // Cluster noise leaves grass between slab groups even on fully steep ground.
-        assert!((0.3..=spec.coverage + 0.1).contains(&share), "kept share {share}");
+        // Steep ground is fully slabbed.
+        assert!(share > 0.97, "kept share {share}");
         steep.features.paths.push(crate::PathIntent { points: vec![[0.0, -40.0], [0.0, 40.0]], width: 6.0 });
         let on_path = l
             .centroids

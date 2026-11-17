@@ -67,8 +67,6 @@ pub struct Heightfield {
     pub origin: [f32; 2],
     /// Row-major heights (z rows, x columns).
     pub h: Vec<f32>,
-    /// Cliff channel of the rock mask (row-major, same grid), written by strokes with `rockiness`.
-    pub cliff: Vec<f32>,
     /// Paths and water the masks depend on.
     pub features: crate::rocks::TerrainFeatures,
 }
@@ -86,19 +84,12 @@ impl Heightfield {
                 h[z * n + x] = base_height(spec, wx, wz);
             }
         }
-        Self {
-            n,
-            cell: spec.cell_m,
-            origin: [-half, -half],
-            h,
-            cliff: vec![0.0; n * n],
-            features: Default::default(),
-        }
+        Self { n, cell: spec.cell_m, origin: [-half, -half], h, features: Default::default() }
     }
 
     /// A flat field (tests, tools).
     pub fn flat(n: usize, cell: f32, origin: [f32; 2]) -> Self {
-        Self { n, cell, origin, h: vec![0.0; n * n], cliff: vec![0.0; n * n], features: Default::default() }
+        Self { n, cell, origin, h: vec![0.0; n * n], features: Default::default() }
     }
 
     /// Height at grid sample (clamped).
@@ -265,10 +256,11 @@ fn terrain_color(
     // Ground under the rock slabs (same mask as the slabs, so they agree): gravelly rock colour. With rocks disabled,
     // the old slope rule (noise-broken threshold) still gives steep ground a rocky tone.
     if spec.rocks.enabled {
-        // Ground between and under slabs stays ground (grass shows between scattered stones; joints read through
-        // AO and contact shadow, not a painted trench), with a light gravel tint where rock is strong.
-        let under = smoothstep(0.3, 0.9, rock.amount) * (1.0 - 0.7 * rock.shore);
-        c = mix3(c, spec.rock, under * 0.3);
+        // Steep ground *is* rock: the surface itself takes the (slightly shaded) rock colour, so joints between slabs
+        // read as stone, not grass. Banks keep some mud.
+        let under = smoothstep(0.3, 0.7, rock.amount) * (1.0 - 0.5 * rock.shore);
+        let stone = [spec.rock[0] * 0.8, spec.rock[1] * 0.78, spec.rock[2] * 0.76];
+        c = mix3(c, stone, under);
         let mud = [spec.dirt[0] * 0.62, spec.dirt[1] * 0.58, spec.dirt[2] * 0.55];
         c = mix3(c, mud, rock.shore * 0.6);
     } else {

@@ -77,3 +77,10 @@ noon) — crop `ref_rock_hill`; a close capture of a steep rocky hill is still n
    max-slope cut-off or extrusion clamp on near-vertical normals is needed. Also the known SSGI crease glow rings show
    at the hill base / pond rim in clay views.
 Perf: drape 0.10-0.14 ms (129k triangles); shadow/G-buffer pay ~0.5 ms for drawing culled triangles → compaction next.
+
+### User feedback after v8: "steep surfaces should be rocky, automatically, not a parameter"
+v9: rock = slope past 35° (±3° edge, ±3° noise on the boundary) + water banks, paths win; no stroke `rockiness`;
+every cell on rock is a slab (no random coverage); ground under rock is rock-coloured; squash halved and fillet
+0.12 m so slabs tile. Hill flanks, plateau sides and terrace risers turn to stone by themselves; tops and gentle ground
+stay grass (docs/shots/g2/rocks/auto_rocks.png, auto_rocks_tiled.png, editor_auto_rocks.png). Note: this
+intentionally reverses critic round 2's "sparser, clustered" advice, which was driven by a moderate-slope reference.

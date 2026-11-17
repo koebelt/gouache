@@ -7,7 +7,6 @@
    "radius": 11,
    "strength": 0.16,
    "hardness": 0.25,
-   "rockiness": 0.5,
    "path": [
     [
      3.0,
@@ -119,7 +118,6 @@
    "radius": 7,
    "strength": 0.12,
    "hardness": 0.2,
-   "rockiness": 0.6,
    "path": [
     [
      -4.0,

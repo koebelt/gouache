@@ -139,7 +139,7 @@ impl Default for RockLook {
             jitter: 0.12,
             dust: [0.82, 0.74, 0.55],
             dust_amount: 0.2,
-            fillet: 0.22,
+            fillet: 0.12,
             rim_height: 0.5,
         }
     }

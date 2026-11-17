@@ -190,3 +190,10 @@ banks. Design source: docs/STUDY/CLEANROOM/ROCKS_ON_SLOPES.md (prose + sketches 
 - *Ground under rock keeps its ground colour* (light gravel tint); a dark crevice tint read as grout (critic).
 **Consumers.** `TerrainQuery::is_rock` (gouache_world) for placement rules; grass/plant/pebble/tree spawners do not
 exist yet (G3/G4) and must call it — tracked in PROGRESS. **Cost.** Drape 0.14 ms for 187k triangles (BENCH.md).
+
+**Amendment (2026-11-17, user feedback).** "Steep surfaces should *be* rocky, automatically — not a parameter." Removed
+the per-stroke `rockiness`, the cliff channel and the editor slider. The mask is now purely slope-based: ground steeper
+than `rock_angle_deg` (35°, soft edge ±3°, boundary wobbled ±3° by noise so it never follows a contour) is rock, plus
+water banks; paths still win. Cell selection is deterministic — every cell whose centroid is on rock becomes a slab —
+so steep surfaces are fully slabbed (the random coverage/cluster selection from critic round 2 is gone), the ground
+under rock takes the rock colour, and the downhill squash is half-strength so slabs tile into a continuous face.

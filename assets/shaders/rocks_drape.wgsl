@@ -120,7 +120,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
                     height_at(c + vec2(0.0, e)) - height_at(c - vec2(0.0, e))) / (2.0 * e);
     let gl = length(grad);
     let gdir = select(vec2(1.0, 0.0), grad / max(gl, 1e-6), gl > 1e-4);
-    let squash = inverseSqrt(1.0 + gl * gl) - 1.0;
+    // Half-strength: full compression opens wide gaps; steep ground is meant to read as continuous rock.
+    let squash = (inverseSqrt(1.0 + gl * gl) - 1.0) * 0.5;
     // One strength per cell: slabs rise as units (no torn edges); only paths act per vertex. A kept cell is a stone,
     // so it never drops below a visible strength (weak-mask cells, e.g. on banks, would otherwise sink underground).
     let cell_rock = mix(0.6, 1.0, clamp(cw.x, 0.0, 1.0));
