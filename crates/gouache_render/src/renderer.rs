@@ -123,7 +123,7 @@ struct Pipelines {
     sky_sh: wgpu::ComputePipeline,
     shadow: wgpu::RenderPipeline,
     gbuffer: wgpu::RenderPipeline,
-    /// Rock slabs: same vertex stage, rock material fragment (ADR-015).
+    /// Rock surface: same vertex stage, rock material fragment (ADR-015).
     gbuffer_rock: wgpu::RenderPipeline,
     rocks_drape: wgpu::ComputePipeline,
     gi_update: wgpu::ComputePipeline,
@@ -190,40 +190,103 @@ fn view(t: &wgpu::Texture) -> wgpu::TextureView {
     t.create_view(&wgpu::TextureViewDescriptor::default())
 }
 
+/// Rock grid vertices per terrain cell edge: steep faces stretch one XZ step over a lot of surface, and the
+/// rounded rim between a slab and its crack needs several samples there (fewer leaves stair-step teeth).
+const ROCK_SUBDIV: u32 = 6;
+/// Terrain cells per rock tile edge. Only tiles that contain rock get vertices (sparse grid).
+const ROCK_TILE_CELLS: u32 = 16;
+/// Quads / vertices per rock tile edge.
+const ROCK_TILE_QUADS: u32 = ROCK_TILE_CELLS * ROCK_SUBDIV;
+const ROCK_TILE_VERTS: u32 = ROCK_TILE_QUADS + 1;
+/// Mask amount above which a tile carries rock geometry.
+const ROCK_TILE_THRESHOLD: f32 = 0.02;
+
 /// Rock drape uniforms (must match `RockUniforms` in rocks_drape.wgsl).
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct RockUniforms {
     grid: [f32; 4],
-    slab: [f32; 4],
-    crack: [f32; 4],
+    rgrid: [f32; 4],
+    shape: [f32; 4],
+    cells: [f32; 4],
     misc: [f32; 4],
     color: [f32; 4],
     dust: [f32; 4],
-    shape: [f32; 4],
-    counts: [u32; 4],
 }
 
-/// GPU resources of the rock slabs (ADR-015).
+/// GPU resources of the rock surface (ADR-015 rev 3): a displaced vertex grid over the rock zone, allocated in
+/// tiles only where the mask has rock.
 struct RockGpu {
-    verts: wgpu::Buffer,
-    tris: wgpu::Buffer,
+    /// Vertices of the active tiles (`ROCK_TILE_VERTS`² each, tile-major).
     out: wgpu::Buffer,
-    tri_count: u32,
+    /// Active tile coordinates (tx | tz << 16), indexing `out` in order.
+    tiles: wgpu::Buffer,
+    /// Capacity of `out` / `tiles` in tiles.
+    tile_cap: u32,
+    /// Active tiles (CPU copy, compared on updates).
+    active: Vec<u32>,
+    /// Tiles per side over the rock zone.
+    tiles_per_side: u32,
+    /// Index buffer of one tile (drawn once per tile with a base vertex).
+    index: wgpu::Buffer,
+    index_count: u32,
+    /// Rock zone origin (x, z) and vertex spacing.
+    rgrid: [f32; 3],
+    /// Terrain grid sample offset of the rock zone origin.
+    zone0: [u32; 2],
+    /// CPU mirror of the mask amount (decides the active tiles).
+    amount: Vec<f32>,
     n: u32,
     grid: [f32; 3],
-    ring_fraction: f32,
     height: wgpu::Texture,
     mask: wgpu::Texture,
     height_view: wgpu::TextureView,
     mask_view: wgpu::TextureView,
     uniforms: wgpu::Buffer,
-    /// Per-cell [rock amount, kept, centroid x, centroid z] (CPU-selected).
-    cells: wgpu::Buffer,
     /// Inputs changed since the last drape.
     dirty: std::cell::Cell<bool>,
     /// Look used for the last drape (re-drape when it changes).
     last_look: std::cell::Cell<Option<gouache_world::RockLook>>,
+}
+
+/// Vertex and tile-list buffers for `cap` rock tiles.
+fn rock_tile_buffers(d: &wgpu::Device, cap: u32) -> (wgpu::Buffer, wgpu::Buffer) {
+    let verts = u64::from(cap) * u64::from(ROCK_TILE_VERTS * ROCK_TILE_VERTS);
+    let out = d.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("rock_out"),
+        size: verts * std::mem::size_of::<Vertex>() as u64,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::VERTEX,
+        mapped_at_creation: false,
+    });
+    let tiles = d.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("rock_tiles"),
+        size: u64::from(cap) * 4,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    (out, tiles)
+}
+
+impl RockGpu {
+    /// Tiles whose samples (with a one-sample border) carry any rock, in row-major order.
+    fn active_tiles(&self) -> Vec<u32> {
+        let (n, c) = (self.n as i64, i64::from(ROCK_TILE_CELLS));
+        let mut out = Vec::new();
+        for tz in 0..self.tiles_per_side {
+            for tx in 0..self.tiles_per_side {
+                let x0 = i64::from(self.zone0[0]) + i64::from(tx) * c;
+                let z0 = i64::from(self.zone0[1]) + i64::from(tz) * c;
+                let any = ((z0 - 1).max(0)..=(z0 + c + 1).min(n - 1)).any(|z| {
+                    ((x0 - 1).max(0)..=(x0 + c + 1).min(n - 1))
+                        .any(|x| self.amount[(z * n + x) as usize] > ROCK_TILE_THRESHOLD)
+                });
+                if any {
+                    out.push(tx | (tz << 16));
+                }
+            }
+        }
+        out
+    }
 }
 
 fn rows_f16(mask: &[[f32; 4]]) -> Vec<u16> {
@@ -590,40 +653,40 @@ impl Renderer {
         }
     }
 
-    /// Install the rock layer and its inputs: terrain heights and rock mask samples ([amount, path, shore, water])
-    /// on the same `n`×`n` grid (origin, cell). Re-drapes on the next frame.
+    /// Install the rock surface over `rect` (x0, z0, x1, z1) with its inputs: terrain heights and rock mask samples
+    /// ([amount, path, shore, water]) on the terrain's `n`×`n` grid (origin, cell). Re-drapes on the next frame.
     pub fn set_rocks(
         &mut self,
         ctx: &GpuContext,
-        layer: &gouache_procgen::RockLayer,
+        rect: [f32; 4],
         grid: ([f32; 2], f32, u32),
         heights: &[f32],
         mask: &[[f32; 4]],
-        cell_weights: &[[f32; 4]],
     ) {
         let d = &ctx.device;
         let (origin, cell, n) = grid;
-        let storage = |label: &str, bytes: &[u8]| {
-            d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(label),
-                contents: bytes,
-                usage: wgpu::BufferUsages::STORAGE,
-            })
-        };
-        let verts = storage("rock_verts", bytemuck::cast_slice(&layer.vertices));
-        let tris = storage("rock_tris", bytemuck::cast_slice(&layer.tris));
-        let tri_count = layer.tris.len() as u32;
-        let cells = d.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("rock_cells"),
-            size: (layer.cells.max(1) as u64) * 16,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let out = d.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("rock_out"),
-            size: u64::from(tri_count.max(1)) * 3 * std::mem::size_of::<Vertex>() as u64,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::VERTEX,
-            mapped_at_creation: false,
+        let spacing = cell / ROCK_SUBDIV as f32;
+        let tile_m = cell * ROCK_TILE_CELLS as f32;
+        let tiles_per_side = ((rect[2] - rect[0]) / tile_m).ceil().max(1.0) as u32;
+        let zone0 = [
+            ((rect[0] - origin[0]) / cell).round().max(0.0) as u32,
+            ((rect[1] - origin[1]) / cell).round().max(0.0) as u32,
+        ];
+        let (tv, tq) = (ROCK_TILE_VERTS, ROCK_TILE_QUADS);
+        let mut idx: Vec<u32> = Vec::with_capacity((tq * tq * 6) as usize);
+        for z in 0..tq {
+            for x in 0..tq {
+                let i = z * tv + x;
+                let (a, b, c, e) = (i, i + 1, i + tv, i + tv + 1);
+                // Same winding as the terrain (front faces up). One diagonal direction everywhere: alternating
+                // diagonals zigzag along the sharp slab rims.
+                idx.extend_from_slice(&[a, c, b, b, c, e]);
+            }
+        }
+        let index = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("rock_index"),
+            contents: bytemuck::cast_slice(&idx),
+            usage: wgpu::BufferUsages::INDEX,
         });
         let tex = |label: &str, f: wgpu::TextureFormat| {
             tex2d(d, label, n, n, f, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST)
@@ -636,36 +699,29 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let (out, tiles) = rock_tile_buffers(d, 1);
         self.rocks = Some(RockGpu {
-            verts,
-            tris,
             out,
-            tri_count,
+            tiles,
+            tile_cap: 1,
+            active: Vec::new(),
+            tiles_per_side,
+            index,
+            index_count: idx.len() as u32,
+            rgrid: [origin[0] + zone0[0] as f32 * cell, origin[1] + zone0[1] as f32 * cell, spacing],
+            zone0,
+            amount: vec![0.0; (n * n) as usize],
             n,
             grid: [origin[0], origin[1], cell],
-            ring_fraction: layer.ring_fraction,
             height_view: view(&height),
             mask_view: view(&mask_t),
             height,
             mask: mask_t,
             uniforms,
-            cells,
             dirty: std::cell::Cell::new(true),
             last_look: std::cell::Cell::new(None),
         });
         self.update_rock_rows(ctx, 0, heights, mask);
-        self.update_rock_cells(ctx, cell_weights);
-    }
-
-    /// Replace the per-cell [rock amount, kept] weights (after terrain edits). Re-drapes next frame.
-    pub fn update_rock_cells(&mut self, ctx: &GpuContext, cell_weights: &[[f32; 4]]) {
-        if let Some(r) = &self.rocks
-            && !cell_weights.is_empty()
-            && cell_weights.len() as u64 * 16 <= r.cells.size()
-        {
-            ctx.queue.write_buffer(&r.cells, 0, bytemuck::cast_slice(cell_weights));
-            r.dirty.set(true);
-        }
     }
 
     /// Force a re-drape on the next frame (benchmarks: the worst case of continuous sculpting).
@@ -710,6 +766,23 @@ impl Renderer {
         write(&r.height, bytemuck::cast_slice(&heights[..cells]), 4);
         write(&r.mask, bytemuck::cast_slice(&rows_f16(&mask[..cells])), 8);
         r.dirty.set(true);
+        let Some(r) = &mut self.rocks else { return };
+        for z in 0..h {
+            for x in 0..w {
+                r.amount[((z0 + z) * r.n + x0 + x) as usize] = mask[(z * w + x) as usize][0];
+            }
+        }
+        let active = r.active_tiles();
+        if active != r.active {
+            if active.len() as u32 > r.tile_cap {
+                r.tile_cap = (active.len() as u32).next_power_of_two();
+                (r.out, r.tiles) = rock_tile_buffers(&ctx.device, r.tile_cap);
+            }
+            if !active.is_empty() {
+                ctx.queue.write_buffer(&r.tiles, 0, bytemuck::cast_slice(&active));
+            }
+            r.active = active;
+        }
     }
 
     /// Brush cursor ring drawn on surfaces: (world x, z, radius), or `None` to hide it.
@@ -866,18 +939,18 @@ impl Renderer {
         }
         // Rock drape (only when inputs or the rock look changed).
         if let Some(r) = &self.rocks
+            && !r.active.is_empty()
             && (r.dirty.get() || r.last_look.get() != Some(look.rocks))
         {
             let rl = &look.rocks;
             let u = RockUniforms {
                 grid: [r.grid[0], r.grid[1], r.grid[2], r.n as f32],
-                slab: [rl.slab[0], rl.slab[1], rl.ring_pull, rl.keep],
-                crack: [rl.crack[0], rl.crack[1], rl.bias[0], rl.bias[1]],
-                misc: [rl.path_sink, rl.shore_dip, rl.lump, 7.0],
+                rgrid: [r.rgrid[0], r.rgrid[1], r.rgrid[2], ROCK_TILE_VERTS as f32],
+                shape: [rl.thickness[0], rl.thickness[1], rl.crack_depth, rl.rim_width],
+                cells: [rl.rock_size[0], rl.rock_size[1], rl.warp, rl.lump],
+                misc: [rl.path_sink, rl.shore_dip, rl.sink, 7.0],
                 color: [rl.color[0], rl.color[1], rl.color[2], rl.jitter],
                 dust: [rl.dust[0], rl.dust[1], rl.dust[2], rl.dust_amount],
-                shape: [rl.fillet, rl.rim_height, r.ring_fraction, 0.0],
-                counts: [r.tri_count, 0, 0, 0],
             };
             ctx.queue.write_buffer(&r.uniforms, 0, bytemuck::bytes_of(&u));
             let bg = self.bind(
@@ -885,12 +958,10 @@ impl Renderer {
                 &self.pipes.rocks_drape.get_bind_group_layout(0),
                 &[
                     r.uniforms.as_entire_binding(),
-                    r.verts.as_entire_binding(),
-                    r.tris.as_entire_binding(),
                     wgpu::BindingResource::TextureView(&r.height_view),
                     wgpu::BindingResource::TextureView(&r.mask_view),
                     r.out.as_entire_binding(),
-                    r.cells.as_entire_binding(),
+                    r.tiles.as_entire_binding(),
                 ],
             );
             let mut p = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -899,7 +970,13 @@ impl Renderer {
             });
             p.set_pipeline(&self.pipes.rocks_drape);
             p.set_bind_group(0, &bg, &[]);
-            p.dispatch_workgroups(r.tri_count.div_ceil(64), 1, 1);
+            if !r.active.is_empty() {
+                p.dispatch_workgroups(
+                    ROCK_TILE_VERTS.div_ceil(8),
+                    ROCK_TILE_VERTS.div_ceil(8),
+                    r.active.len() as u32,
+                );
+            }
             r.dirty.set(false);
             r.last_look.set(Some(look.rocks));
         }
@@ -928,7 +1005,10 @@ impl Renderer {
             p.draw_indexed(0..scene.index_count, 0, 0..1);
             if let Some(r) = &self.rocks {
                 p.set_vertex_buffer(0, r.out.slice(..));
-                p.draw(0..r.tri_count * 3, 0..1);
+                p.set_index_buffer(r.index.slice(..), wgpu::IndexFormat::Uint32);
+                for k in 0..r.active.len() as i32 {
+                    p.draw_indexed(0..r.index_count, k * (ROCK_TILE_VERTS * ROCK_TILE_VERTS) as i32, 0..1);
+                }
             }
         }
         // G-buffer.
@@ -980,7 +1060,10 @@ impl Renderer {
                 p.set_pipeline(&self.pipes.gbuffer_rock);
                 p.set_bind_group(0, &rbg, &[]);
                 p.set_vertex_buffer(0, r.out.slice(..));
-                p.draw(0..r.tri_count * 3, 0..1);
+                p.set_index_buffer(r.index.slice(..), wgpu::IndexFormat::Uint32);
+                for k in 0..r.active.len() as i32 {
+                    p.draw_indexed(0..r.index_count, k * (ROCK_TILE_VERTS * ROCK_TILE_VERTS) as i32, 0..1);
+                }
             }
         }
         let groups = (w.div_ceil(8), h.div_ceil(8));

@@ -36,8 +36,6 @@
       "shore_width": 3.0,
       "shore_amount": 1.0,
       "query_threshold": 0.3,
-      "cell_size": 3.2,
-      "ring_fraction": 0.08,
       "seed": 1,
       "extent": 90.0
     }
@@ -868,39 +866,6 @@
     "saturation": 1.3,
     "bloom": 0.12,
     "sunlit_exposure_stops": 0.5,
-    "rocks": {
-      "slab": [
-        0.15,
-        0.45
-      ],
-      "ring_pull": 0.1,
-      "crack": [
-        0.015,
-        0.04
-      ],
-      "bias": [
-        -0.12,
-        0.05
-      ],
-      "path_sink": 0.8,
-      "shore_dip": 0.06,
-      "lump": 0.2,
-      "keep": 0.06,
-      "color": [
-        0.6,
-        0.62,
-        0.55
-      ],
-      "jitter": 0.12,
-      "dust": [
-        0.82,
-        0.74,
-        0.55
-      ],
-      "dust_amount": 0.1,
-      "fillet": 0.05,
-      "rim_height": 0.85
-    },
     "time": null
   }
 }

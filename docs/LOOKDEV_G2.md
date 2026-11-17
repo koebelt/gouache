@@ -97,3 +97,37 @@ silhouette could have triggered it). Evidence: docs/shots/g2/rocks/rock_mass_vs_
 Remaining vs the close-up: our slabs still read a little like shingles on a smooth dome (TG's are bulkier, bulging
 blocks with deeper relief and more value variation); colour judged under different light (golden hour vs TG's
 green-bounced daylight); lower flank cells still show a few edge-on spikes.
+
+### User feedback: "gaps, too geometric, one tall rock on very steep faces, missing base pieces; all brown = rock"
+Revision 3 (ADR-015 amendment 3): continuous displaced surface, warped anisotropic 3D Voronoi rocks (more rocks up a
+taller face), mask margin + sink so all rock-tinted ground is covered. Iterations (docs/shots/tmp, not committed):
+| iter | change | result |
+|---|---|---|
+| r3 v1-v2 | displaced grid at terrain spacing | continuous mass; round boulders, wide gaps — v2 identical to v1 |
+| v3 | **bug:** scene JSON pinned the old `look.rocks`; Look rocks no longer serialized at default | large slabs; sawtooth rims |
+| v4-v5 | grid 3× denser; rim 0.55, rocks 5 × 2.6 m, thickness 0.3-0.6 | organic slabs; comb fringes on downhill walls |
+| v6-v8 | slope-adaptive rim; cell-space Voronoi distance; continuous terrain normal | fewer teeth, still per-column comb |
+| v9 | sparse 4 m tiles at 6 vertices/cell, rim ≥ 5 samples | clean rims at mid range |
+| v10 | crack depth 0.06; uniform triangle diagonal | narrow cracks, smooth rims up close |
+Evidence: docs/shots/g2/rocks/rock_mass_v3_vs_ref.png (ref | close lit | hill | close clay),
+rock_mass_v3_path_pond.png, rock_rim_diagonals.png (alternating vs uniform diagonal), editor_rock_mass_v3.png.
+
+### Top 5 differences after r3 v10 (vs rock_hill_closeup)
+1. Reference slabs are bigger monoliths with fewer, longer cracks that run down the face; ours are a regular
+   5 m mosaic with cracks in every direction (Voronoi cells are isotropic in XZ; no fracture direction).
+2. Reference rocks have flat facets and crisp edges; ours are pillowy (smoothstep profile, rim widened on steep faces
+   for sampling).
+3. Cracks in the reference are thin dark lines with visible depth; ours read as dark bands where the terrain shows
+   through (crack band width tied to the rim width).
+4. Palette/light: reference grey-green stone under daylight; ours is warm beige under golden-hour light and turns
+   violet in shadow (global shade tint, see v8 note).
+5. A faint comb remains on the steepest downhill walls/silhouettes at close range, and the in-editor 1440p capture
+   shows slab undersides darkening sharply (AO + violet shade).
+
+Critic round 3 (blind, images only): mass read 3, slab shape 2.5, cracks 2, artefacts 2.5. Agrees with 1-3 above
+(too many similar cells vs 6-10 huge planar faces; pillow domes → want planar, per-slab tilted tops with a small
+chamfer; even-width "grout" joints → want varied, mostly hairline joints shaded by depth, not colour). Adds: no vertical
+stepping/undercuts (silhouette stays a smooth cone → per-slab outward offsets); ragged slivers along the base and spikes
+at the editor capture's lower-right base; the path slices slabs with no transition rocks; residual rim serration at
+1440p in the editor. Next rock iteration: planar slab tops (per-cell plane instead of a dome profile), larger and more
+varied cells, per-slab outward offset (ledges), hairline joints, clean base cut-off.

@@ -85,8 +85,8 @@ struct Active {
 /// Rows of vertices to write: (first vertex index, vertices).
 pub type VertexRows = Vec<(u32, Vec<Vertex>)>;
 
-/// Rock inputs to upload after an edit: ([x0, z0, w, h], heights, mask samples, all cell weights).
-pub type RockRect = ([u32; 4], Vec<f32>, Vec<[f32; 4]>, Vec<[f32; 4]>);
+/// Rock inputs to upload after an edit: ([x0, z0, w, h], heights, mask samples).
+pub type RockRect = ([u32; 4], Vec<f32>, Vec<[f32; 4]>);
 
 /// Result of the background rebuild after a stroke: the GI volume for the new terrain.
 pub struct Rebuilt {
@@ -117,8 +117,6 @@ pub struct Sculptor {
     worker: Option<Receiver<Rebuilt>>,
     /// Union of grid rectangles edited since the last `take_rock_rect`.
     rock_dirty: Option<DirtyRect>,
-    /// Rock cell layer (per-cell weights are recomputed after edits).
-    pub rock_layer: Option<gouache_procgen::RockLayer>,
     /// Set when another rebuild was requested while one was running.
     rebuild_pending: bool,
 }
@@ -138,7 +136,6 @@ impl Sculptor {
             redo: Vec::new(),
             worker: None,
             rock_dirty: None,
-            rock_layer: None,
             rebuild_pending: false,
         }
     }
@@ -249,16 +246,7 @@ impl Sculptor {
         for z in z0..=z1 {
             heights.extend_from_slice(&self.hf.h[z * n + x0..=z * n + x1]);
         }
-        let cells = self.cell_weights();
-        Some(([x0 as u32, z0 as u32, (x1 - x0 + 1) as u32, (z1 - z0 + 1) as u32], heights, mask, cells))
-    }
-
-    /// Per-cell rock weights for the current terrain (empty without a rock layer).
-    pub fn cell_weights(&self) -> Vec<[f32; 4]> {
-        self.rock_layer
-            .as_ref()
-            .map(|l| l.cell_weights(&self.hf, &self.doc.terrain.rocks))
-            .unwrap_or_default()
+        Some(([x0 as u32, z0 as u32, (x1 - x0 + 1) as u32, (z1 - z0 + 1) as u32], heights, mask))
     }
 
     /// Full heights + mask (after undo/redo replays).

@@ -53,7 +53,9 @@ pub struct Look {
     /// Shadow-aware exposure: stops added per unit of (0.5 - mean sunlit fraction of the frame). Sun-dominated
     /// frames are pulled down, shaded frames lifted (CLEANROOM LIGHTING_AND_TIME §8). 0 = off.
     pub sunlit_exposure_stops: f32,
-    /// Rock slab rendering (drape + material); the rock *mask* lives in the scene (`TerrainSpec.rocks`).
+    /// Rock surface rendering; the rock *mask* lives in the scene (`TerrainSpec.rocks`). Not written to files while
+    /// at its defaults, so engine calibration is not frozen into every saved scene.
+    #[serde(skip_serializing_if = "RockLook::is_default")]
     pub rocks: RockLook,
     /// Time of day. When set, `resolved()` derives sun direction/tint/intensity, sky colours and haze from
     /// the keyframe sequence and the solar position, overriding those fields.
@@ -90,57 +92,62 @@ impl Default for Look {
     }
 }
 
-/// Rock slab look (ROCKS_ON_SLOPES.md §5, §8.7: rough ranges). Calibrated with the Reference-Match Loop.
+/// Rock surface look (ADR-015 rev 3): organic rocks from a warped 3D Voronoi over steep ground. Calibrated with the
+/// Reference-Match Loop against the in-game close-up.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RockLook {
-    /// Slab extrusion along the terrain normal (m) at full rock, min..max per cell ("a fraction of a metre to ~1 m").
-    pub slab: [f32; 2],
-    /// Border-ring pull in/down along the normal (m).
-    pub ring_pull: f32,
-    /// Crack jitter toward the centroid (m), min..max per cell ("centimetres").
-    pub crack: [f32; 2],
-    /// Vertical bias (m) at no rock .. full rock (sink edges into the ground, raise strong rock).
-    pub bias: [f32; 2],
+    /// Rock bulge along the terrain normal (m), min..max per rock.
+    pub thickness: [f32; 2],
+    /// Crack depth below the terrain at rock boundaries (m).
+    pub crack_depth: f32,
+    /// Width over which a rock rounds from crack to full bulge (m).
+    pub rim_width: f32,
+    /// Rock size (m): horizontal, vertical (smaller vertical → stacked strata on cliffs).
+    pub rock_size: [f32; 2],
+    /// Domain-warp amplitude of rock outlines (m).
+    pub warp: f32,
+    /// Low-frequency lumps on rock faces (m).
+    pub lump: f32,
     /// Paths push rock down this far (m): paths always win.
     pub path_sink: f32,
     /// Shore band dips rock this far (m): banks sit at the waterline.
     pub shore_dip: f32,
-    /// Surface lumps on non-corner vertices (m).
-    pub lump: f32,
-    /// Keep a triangle if any vertex has at least this much rock.
-    pub keep: f32,
-    /// Rock base colour (sRGB) and per-cell brightness/hue jitter.
+    /// Where the mask ends, the rock surface sinks this far under the ground (m).
+    pub sink: f32,
+    /// Rock base colour (sRGB).
     pub color: [f32; 3],
-    /// Per-cell colour jitter (fraction).
+    /// Per-rock colour jitter (fraction).
     pub jitter: f32,
-    /// Dust/snow colour on upward faces (sRGB).
+    /// Dust colour on upward faces (sRGB).
     pub dust: [f32; 3],
     /// Dust amount on fully upward faces.
     pub dust_amount: f32,
-    /// Corner rounding: each cell's corner vertices move this far toward its centroid (m).
-    pub fillet: f32,
-    /// Dome profile: rim height relative to the apex (1 = flat plate, lower = rounder stone).
-    pub rim_height: f32,
+}
+
+impl RockLook {
+    /// Whether every value equals the engine default.
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 impl Default for RockLook {
     fn default() -> Self {
         Self {
-            slab: [0.25, 0.6],
-            ring_pull: 0.1,
-            crack: [0.015, 0.04],
-            bias: [-0.12, 0.05],
+            thickness: [0.3, 0.6],
+            crack_depth: 0.06,
+            rim_width: 0.55,
+            rock_size: [5.0, 2.6],
+            warp: 1.0,
+            lump: 0.12,
             path_sink: 0.8,
             shore_dip: 0.06,
-            lump: 0.2,
-            keep: 0.06,
+            sink: 0.3,
             color: [0.60, 0.62, 0.55],
-            jitter: 0.12,
+            jitter: 0.14,
             dust: [0.82, 0.74, 0.55],
             dust_amount: 0.1,
-            fillet: 0.05,
-            rim_height: 0.85,
         }
     }
 }

@@ -25,17 +25,22 @@ pub fn terrain(doc: &SceneDoc) -> Heightfield {
     hf
 }
 
-/// The scene's rock cell layer over the whole terrain tile (`None` when rocks are disabled).
-pub fn rock_layer(doc: &SceneDoc, hf: &Heightfield) -> Option<gouache_procgen::RockLayer> {
+/// The rock zone (x0, z0, x1, z1): the glade (`extent`) centred on the terrain (`None` when rocks are disabled).
+pub fn rock_rect(doc: &SceneDoc, hf: &Heightfield) -> Option<[f32; 4]> {
     if !doc.terrain.rocks.enabled {
         return None;
     }
-    // The layer covers the glade (`extent`), centred on the terrain, clamped to the field.
+    // Snapped to the terrain grid so rock vertices sit exactly on terrain samples.
     let ext = (hf.n - 1) as f32 * hf.cell;
     let half = (doc.terrain.rocks.extent.min(ext) * 0.5).max(1.0);
     let (cx, cz) = (hf.origin[0] + ext * 0.5, hf.origin[1] + ext * 0.5);
-    let rect = [cx - half, cz - half, cx + half, cz + half];
-    Some(gouache_procgen::RockLayer::build(rect, [0, 0], &doc.terrain.rocks))
+    let snap = |v: f32, o: f32| o + ((v - o) / hf.cell).round() * hf.cell;
+    Some([
+        snap(cx - half, hf.origin[0]),
+        snap(cz - half, hf.origin[1]),
+        snap(cx + half, hf.origin[0]),
+        snap(cz + half, hf.origin[1]),
+    ])
 }
 
 /// Build every mesh of a scene deterministically.

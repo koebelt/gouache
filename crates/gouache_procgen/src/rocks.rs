@@ -30,13 +30,9 @@ pub struct RockSpec {
     pub shore_amount: f32,
     /// Mask amount above which a point counts as rock for placement queries.
     pub query_threshold: f32,
-    /// Voronoi cell size of the rock layer (m, "a few metres").
-    pub cell_size: f32,
-    /// Border-ring width as a fraction of the cell (small share).
-    pub ring_fraction: f32,
-    /// Layer seed (combined with the tile id).
+    /// Noise seed (rock boundary wobble).
     pub seed: u32,
-    /// Side of the square rock layer around the terrain centre (m): the glade, not the whole backdrop.
+    /// Side of the square rock zone around the terrain centre (m): the glade, not the whole backdrop.
     pub extent: f32,
 }
 
@@ -51,8 +47,6 @@ impl Default for RockSpec {
             shore_width: 3.0,
             shore_amount: 1.0,
             query_threshold: 0.3,
-            cell_size: 3.2,
-            ring_fraction: 0.08,
             seed: 1,
             extent: 90.0,
         }

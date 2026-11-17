@@ -228,15 +228,7 @@ fn main() -> Result<()> {
             for (i, m) in built.meshes.iter().enumerate() {
                 println!("mesh {i}: tris={} hash={:016x}", m.triangles(), m.content_hash());
             }
-            let t0 = Instant::now();
-            if let Some(l) = gouache_buildings::scene_build::rock_layer(&doc, &built.heightfield) {
-                println!(
-                    "rock layer: cells={} tris={} hash={:016x} ({} ms)",
-                    l.cells,
-                    l.tris.len(),
-                    l.content_hash(),
-                    t0.elapsed().as_millis()
-                );
+            if doc.terrain.rocks.enabled {
                 let mask = built.heightfield.rock_grid(&doc.terrain.rocks);
                 let mut h = 0u64;
                 for s in &mask {
@@ -258,10 +250,9 @@ pub(crate) fn install_rocks(
     doc: &SceneDoc,
     hf: &gouache_procgen::Heightfield,
 ) {
-    if let Some(layer) = gouache_buildings::scene_build::rock_layer(doc, hf) {
+    if let Some(rect) = gouache_buildings::scene_build::rock_rect(doc, hf) {
         let mask = hf.rock_grid(&doc.terrain.rocks);
-        let cells = layer.cell_weights(hf, &doc.terrain.rocks);
-        r.set_rocks(ctx, &layer, (hf.origin, hf.cell, hf.n as u32), &hf.h, &mask, &cells);
+        r.set_rocks(ctx, rect, (hf.origin, hf.cell, hf.n as u32), &hf.h, &mask);
     }
 }
 

@@ -51,5 +51,17 @@ Drawing every layer triangle, including culled (degenerate) ones, costs ~0.4 ms 
 scene. Next: compact kept triangles in the drape (atomic counter + `draw_indirect`, core WebGPU, Metal-safe) and
 restrict the layer to the glade rather than the full 150 m tile.
 
+## Rock surface revision 3 (2026-11-17, scene g2_rocks, bookmark g2_rocks_close, 1080p, M5 Pro)
+Sparse displaced grid: 4 m tiles × 97² vertices, only where the mask has rock; re-drape forced every frame in the bench.
+| item | ms |
+|---|---|
+| rock drape (compute, worst case = continuous sculpting) | 2.41 |
+| shadow (terrain + rocks) | 0.72 |
+| G-buffer (terrain + rocks) | 1.29 |
+| frame p50 / p95 (incl. forced drape) | 10.56 / 11.06 |
+The drape only runs when the heights, mask or rock look change, so a still frame pays ~8.1 ms. Next: compute normals
+from neighbouring outputs instead of 4 extra surface evaluations per vertex (~5× fewer Voronoi lookups) and LOD tiles
+by distance.
+
 **Status: over the 4 ms working budget.** Next: SSGI ~2 ms (screen march + SDF fallback), lighting ~2 ms (PCSS still
 ~1.5 ms: try a blocker-depth min/max mip so the search is one tap), GTAO ~1.1 ms.

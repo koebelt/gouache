@@ -201,3 +201,21 @@ under rock takes the rock colour, and the downhill squash is half-strength so sl
 **Amendment 2 (2026-11-17, user close-up reference).** Steep ground is one rock *mass*, not stones on a painted slope:
 3.2 m cells, ring 8 % of the cell, no downhill squash (elongated slabs are the look), thick faceted plates, crack
 ground dark stone, per-vertex taper at the rock boundary (base slabs dive into the ground).
+
+
+**Amendment 3 / revision 3 (2026-11-17, user feedback: "still gaps, too geometric, one tall rock on very steep
+faces, missing pieces at the base, everything brown should be rock").** The cell layer is gone (`rock_layer.rs`
+deleted, no `cell_size`/`ring_fraction`). The rock surface is now a *displaced grid*: one compute invocation per
+vertex samples the terrain and pushes it along the (texel-interpolated, continuous) terrain normal by
+`thick·profile − crack·(1 − profile)`, where rocks are cells of a domain-warped anisotropic **3D** Voronoi in world
+space (5 m wide × 2.6 m tall) and `profile` is a smoothstep of F2 − F1 over the rim width. Consequences: no gaps by
+construction (one continuous surface); outlines are wavy; a taller cliff crosses more vertical cells, so it gets
+proportionally more rocks; the displacement follows the mask with a margin and sinks under the terrain outside it,
+so every rock-tinted patch is covered and the base never ends in a missing piece.
+Sampling rules found on the way (each caused visible teeth): Voronoi distances measured in *cell space* (a 3×3×3
+search in metres misses the nearest seed of squashed cells); terrain normal interpolated between texel normals
+(differencing bilinear heights jumps at cell edges); rim never narrower than ~5 samples along the surface
+(`10·spacing/n.y`); one triangle diagonal everywhere (alternating diagonals zigzag along rims). This needs ~6 vertices
+per terrain cell, so the grid is *sparse*: 4 m tiles (16 cells × 6) allocated only where the mask has rock (CPU
+mirror of the mask amount decides; recomputed on every live mask upload), one indexed draw per tile.
+Look defaults are not serialized while unchanged (`Look.rocks` skipped at default) so scenes do not freeze calibration.
