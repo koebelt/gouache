@@ -228,6 +228,24 @@ fn main() -> Result<()> {
             for (i, m) in built.meshes.iter().enumerate() {
                 println!("mesh {i}: tris={} hash={:016x}", m.triangles(), m.content_hash());
             }
+            let t0 = Instant::now();
+            if let Some(l) = gouache_buildings::scene_build::rock_layer(&doc, &built.heightfield) {
+                println!(
+                    "rock layer: cells={} tris={} hash={:016x} ({} ms)",
+                    l.cells,
+                    l.tris.len(),
+                    l.content_hash(),
+                    t0.elapsed().as_millis()
+                );
+                let mask = built.heightfield.rock_grid(&doc.terrain.rocks);
+                let mut h = 0u64;
+                for s in &mask {
+                    for v in s {
+                        h = gouache_math::hash_u64(h ^ u64::from(v.to_bits()));
+                    }
+                }
+                println!("rock mask: samples={} hash={h:016x}", mask.len());
+            }
         }
     }
     Ok(())

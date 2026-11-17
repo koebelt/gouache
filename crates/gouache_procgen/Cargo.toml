@@ -13,3 +13,4 @@ workspace = true
 gouache_math.workspace = true
 glam.workspace = true
 serde.workspace = true
+bytemuck.workspace = true

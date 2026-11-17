@@ -25,6 +25,16 @@ pub fn terrain(doc: &SceneDoc) -> Heightfield {
     hf
 }
 
+/// The scene's rock cell layer over the whole terrain tile (`None` when rocks are disabled).
+pub fn rock_layer(doc: &SceneDoc, hf: &Heightfield) -> Option<gouache_procgen::RockLayer> {
+    if !doc.terrain.rocks.enabled {
+        return None;
+    }
+    let ext = (hf.n - 1) as f32 * hf.cell;
+    let rect = [hf.origin[0], hf.origin[1], hf.origin[0] + ext, hf.origin[1] + ext];
+    Some(gouache_procgen::RockLayer::build(rect, [0, 0], &doc.terrain.rocks))
+}
+
 /// Build every mesh of a scene deterministically.
 pub fn build(doc: &SceneDoc) -> BuiltScene {
     build_with(doc, terrain(doc))
