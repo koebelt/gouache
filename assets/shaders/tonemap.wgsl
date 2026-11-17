@@ -7,6 +7,23 @@
 @group(0) @binding(3) var t_bloom: texture_2d<f32>;
 @group(0) @binding(4) var s_lin: sampler;
 @group(0) @binding(5) var<storage, read> exposure: array<vec4<f32>, 1>;
+@group(0) @binding(6) var t_depth: texture_depth_2d;
+
+// Editor brush cursor, drawn after TAA so it never ghosts: soft ring at the radius + faint lift inside.
+fn brush_overlay(o: vec3<f32>, px: vec2<i32>, uv: vec2<f32>) -> vec3<f32> {
+    if (frame.brush.w < 0.5 || frame.debug.x != 0u) { return o; }
+    let d0 = textureLoad(t_depth, px, 0);
+    if (d0 <= 0.0) { return o; }
+    let world = world_from_depth(uv, d0, frame.inv_view_proj);
+    let r = frame.brush.z;
+    let d = length(world.xz - frame.brush.xy);
+    let width = 0.06 + r * 0.015;
+    let ring = 1.0 - smoothstep(0.0, width, abs(d - r));
+    let t = clamp(1.0 - d / max(r, 1e-3), 0.0, 1.0);
+    let inner = t * t * (3.0 - 2.0 * t);
+    let lifted = o * (1.0 + 0.10 * inner);
+    return mix(lifted, vec3(1.0, 0.98, 0.94), ring * 0.65);
+}
 
 // Must match BLOOM_LEVELS in renderer.rs: t_bloom holds the sum of that many pyramid levels.
 const BLOOM_LEVELS: f32 = 6.0;
@@ -68,6 +85,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let uv = (vec2<f32>(gid.xy) + 0.5) * frame.resolution.zw;
     let v = uv - 0.5;
     o *= mix(1.0, 1.0 - dot(v, v) * 0.9, 0.5);
+    o = brush_overlay(o, px, uv);
     var s = linear_to_srgb(clamp(o, vec3(0.0), vec3(1.0)));
     s += (ign(vec2<f32>(gid.xy)) - 0.5) / 255.0;
     textureStore(out_ldr, px, vec4(s, 1.0));

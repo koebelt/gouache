@@ -11,7 +11,7 @@ use gouache_procgen::{BrushKind, BrushStroke, DirtyRect, Heightfield};
 use gouache_render::volume::SceneVolume;
 use gouache_world::SceneDoc;
 
-/// Brush presets selectable with keys 1-5.
+/// Brush presets (keys 1-6 or the panel).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
     /// Raise (Shift inverts to lower).
@@ -24,9 +24,15 @@ pub enum Tool {
     Flatten,
     /// Roughen.
     Roughen,
+    /// Terrace: steps with steep risers (cliffs, strata).
+    Terrace,
 }
 
 impl Tool {
+    /// All tools in panel/key order.
+    pub const ALL: [Tool; 6] =
+        [Tool::Raise, Tool::Lower, Tool::Smooth, Tool::Flatten, Tool::Roughen, Tool::Terrace];
+
     /// Default strength per dab and flat-core hardness.
     fn defaults(self) -> (f32, f32) {
         match self {
@@ -34,6 +40,33 @@ impl Tool {
             Tool::Smooth => (0.35, 0.0),
             Tool::Flatten => (0.3, 0.55),
             Tool::Roughen => (0.06, 0.0),
+            Tool::Terrace => (0.4, 0.0),
+        }
+    }
+
+    /// Panel label.
+    pub fn label(self) -> &'static str {
+        match self {
+            Tool::Raise => "Raise",
+            Tool::Lower => "Lower",
+            Tool::Smooth => "Smooth",
+            Tool::Flatten => "Flatten / plateau",
+            Tool::Roughen => "Roughen",
+            Tool::Terrace => "Terrace / cliff",
+        }
+    }
+
+    /// One-line description for the panel.
+    pub fn hint(self) -> &'static str {
+        match self {
+            Tool::Raise => "Push the ground up. Hold still to keep building; Shift lowers.",
+            Tool::Lower => "Dig down: valleys, ponds. Shift raises.",
+            Tool::Smooth => "Relax bumps while keeping the overall shape.",
+            Tool::Flatten => {
+                "Level to the height where the stroke starts. Raise 'Plateau core' for a flat top."
+            }
+            Tool::Roughen => "Add rocky relief.",
+            Tool::Terrace => "Cut steps with steep risers (cliffs, strata) into existing slopes.",
         }
     }
 }
@@ -70,6 +103,12 @@ pub struct Sculptor {
     pub tool: Tool,
     /// Brush radius (m).
     pub radius: f32,
+    /// Multiplier on the tool's default strength.
+    pub strength_scale: f32,
+    /// Flat core fraction (plateau top); reset to the tool default when the tool changes.
+    pub hardness: f32,
+    /// Terrace step height (m).
+    pub terrace_step: f32,
     active: Option<Active>,
     redo: Vec<BrushStroke>,
     worker: Option<Receiver<Rebuilt>>,
@@ -85,11 +124,32 @@ impl Sculptor {
             hf,
             tool: Tool::Raise,
             radius: 8.0,
+            strength_scale: 1.0,
+            hardness: 0.0,
+            terrace_step: 1.5,
             active: None,
             redo: Vec::new(),
             worker: None,
             rebuild_pending: false,
         }
+    }
+
+    /// Select a tool (resets the plateau core to the tool's default).
+    pub fn set_tool(&mut self, tool: Tool) {
+        if tool != self.tool {
+            self.tool = tool;
+            self.hardness = tool.defaults().1;
+        }
+    }
+
+    /// Strokes recorded so far.
+    pub fn stroke_count(&self) -> usize {
+        self.doc.terrain_edits.len()
+    }
+
+    /// Whether redo has something to reapply.
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
     }
 
     /// Whether a stroke is in progress.
@@ -104,7 +164,8 @@ impl Sculptor {
             (Tool::Lower, true) => Tool::Raise,
             (t, _) => t,
         };
-        let (strength, hardness) = tool.defaults();
+        let strength = tool.defaults().0 * self.strength_scale;
+        let hardness = self.hardness;
         let brush = match tool {
             Tool::Raise => BrushKind::Raise,
             Tool::Lower => BrushKind::Lower,
@@ -112,6 +173,7 @@ impl Sculptor {
             Tool::Flatten => BrushKind::Flatten { height: self.hf.sample(p.x, p.y) },
             // Seed from the stroke count: deterministic and different per stroke.
             Tool::Roughen => BrushKind::Roughen { seed: 0x5eed ^ self.doc.terrain_edits.len() as u32 },
+            Tool::Terrace => BrushKind::Terrace { step: self.terrace_step },
         };
         let stroke = BrushStroke { brush, radius: self.radius, strength, dabs: Vec::new(), hardness };
         self.active = Some(Active { stroke, state: self.hf.begin_stroke(), last: p, carry: 0.0, dwell: 0.0 });

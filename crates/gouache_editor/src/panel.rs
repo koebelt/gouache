@@ -1,0 +1,199 @@
+//! Dev panel (egui, ADR-001): terrain brush selection and settings, undo/redo/save, frame time and shortcut help.
+//! The player-facing icon bar (procedurally drawn icons, MASTER_SPEC §8) replaces this in G8/G9.
+
+use egui_wgpu::{Renderer, RendererOptions, ScreenDescriptor};
+use winit::window::Window;
+
+use crate::sculpt::{Sculptor, Tool};
+
+/// What the user asked for this frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// Undo the last stroke.
+    Undo,
+    /// Redo.
+    Redo,
+    /// Save the scene.
+    Save,
+}
+
+/// Numbers shown in the panel.
+pub struct Stats {
+    /// Smoothed frame time (ms).
+    pub frame_ms: f32,
+    /// Sculpt CPU time per frame (ms).
+    pub sculpt_ms: f32,
+    /// Accumulation state ("moving", "converging", "idle").
+    pub state: &'static str,
+    /// Scene file being edited.
+    pub scene: String,
+}
+
+/// egui context + winit input state + wgpu renderer.
+pub struct Panel {
+    ctx: egui::Context,
+    state: egui_winit::State,
+    renderer: Renderer,
+    paint: Option<(Vec<egui::ClippedPrimitive>, egui::TexturesDelta, f32)>,
+}
+
+impl Panel {
+    /// Create for a window presenting to `format`.
+    pub fn new(window: &Window, device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+        let ctx = egui::Context::default();
+        load_system_font(&ctx);
+        let state = egui_winit::State::new(
+            ctx.clone(),
+            egui::ViewportId::ROOT,
+            window,
+            Some(window.scale_factor() as f32),
+            None,
+            Some(device.limits().max_texture_dimension_2d as usize),
+        );
+        // The default options carry msaa_samples = 0, which draws nothing into a single-sampled swapchain.
+        let renderer =
+            Renderer::new(device, format, RendererOptions { msaa_samples: 1, ..RendererOptions::default() });
+        Self { ctx, state, renderer, paint: None }
+    }
+
+    /// Feed a window event; returns true when egui consumed it (e.g. a click on the panel).
+    pub fn on_event(&mut self, window: &Window, event: &winit::event::WindowEvent) -> bool {
+        self.state.on_window_event(window, event).consumed
+    }
+
+    /// Whether the pointer is over the panel (mouse presses there must not sculpt or orbit).
+    pub fn pointer_over(&self) -> bool {
+        self.ctx.is_pointer_over_egui() || self.ctx.egui_wants_pointer_input()
+    }
+
+    /// Build the panel for this frame; returns the requested actions. Paint data is kept for `paint`.
+    pub fn run(&mut self, window: &Window, sculptor: &mut Sculptor, stats: &Stats) -> Vec<Action> {
+        let mut actions = Vec::new();
+        let input = self.state.take_egui_input(window);
+        let out = self.ctx.run_pass(input, |ctx| {
+            egui::Window::new("Terrain")
+                .anchor(egui::Align2::LEFT_TOP, [12.0, 12.0])
+                .resizable(false)
+                .collapsible(true)
+                .show(ctx, |ui| brush_ui(ui, sculptor, stats, &mut actions));
+        });
+        self.state.handle_platform_output(window, out.platform_output);
+        let prims = self.ctx.tessellate(out.shapes, out.pixels_per_point);
+        // Texture uploads from a frame that was never painted (e.g. the swapchain was outdated) must not be lost:
+        // egui sends the font atlas only once.
+        let mut delta = out.textures_delta;
+        if let Some((_, mut old, _)) = self.paint.take() {
+            old.append(delta);
+            delta = old;
+        }
+        self.paint = Some((prims, delta, out.pixels_per_point));
+        actions
+    }
+
+    /// Draw the panel over `view` (after the scene blit).
+    pub fn paint(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        enc: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        size: [u32; 2],
+    ) {
+        let Some((prims, delta, ppp)) = self.paint.take() else { return };
+        for (id, deltas) in &delta.set {
+            for d in deltas {
+                self.renderer.update_texture(device, queue, *id, d);
+            }
+        }
+        let screen = ScreenDescriptor { size_in_pixels: size, pixels_per_point: ppp };
+        self.renderer.update_buffers(device, queue, enc, &prims, &screen);
+        {
+            let mut p = enc
+                .begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("egui"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                })
+                .forget_lifetime();
+            self.renderer.render(&mut p, &prims, &screen);
+        }
+        for id in &delta.free {
+            self.renderer.free_texture(id);
+        }
+    }
+}
+
+fn brush_ui(ui: &mut egui::Ui, s: &mut Sculptor, stats: &Stats, actions: &mut Vec<Action>) {
+    ui.label("Brush (keys 1-6)");
+    for (i, tool) in Tool::ALL.iter().enumerate() {
+        let selected = s.tool == *tool;
+        if ui.selectable_label(selected, format!("{}  {}", i + 1, tool.label())).clicked() {
+            s.set_tool(*tool);
+        }
+    }
+    ui.small(s.tool.hint());
+    ui.separator();
+    ui.add(egui::Slider::new(&mut s.radius, 1.0..=40.0).logarithmic(true).text("Radius").suffix(" m"));
+    ui.add(
+        egui::Slider::new(&mut s.strength_scale, 0.25..=4.0).logarithmic(true).text("Strength").suffix("×"),
+    );
+    if matches!(s.tool, Tool::Flatten | Tool::Raise | Tool::Lower | Tool::Terrace) {
+        ui.add(egui::Slider::new(&mut s.hardness, 0.0..=0.9).text("Plateau core"));
+    }
+    if s.tool == Tool::Terrace {
+        ui.add(egui::Slider::new(&mut s.terrace_step, 0.3..=4.0).text("Step height").suffix(" m"));
+    }
+    ui.separator();
+    ui.horizontal(|ui| {
+        if ui.add_enabled(s.stroke_count() > 0, egui::Button::new("Undo")).clicked() {
+            actions.push(Action::Undo);
+        }
+        if ui.add_enabled(s.can_redo(), egui::Button::new("Redo")).clicked() {
+            actions.push(Action::Redo);
+        }
+        if ui.button("Save").clicked() {
+            actions.push(Action::Save);
+        }
+    });
+    ui.small(format!("{} strokes · {}", s.stroke_count(), stats.scene));
+    ui.small(format!("{:.1} ms/frame ({}) · sculpt {:.2} ms", stats.frame_ms, stats.state, stats.sculpt_ms));
+    ui.collapsing("Controls", |ui| {
+        ui.small("Left drag: sculpt · Shift: invert raise/lower");
+        ui.small("Right drag or Alt+left: orbit · Middle drag: pan");
+        ui.small("Wheel: zoom · Shift+wheel or [ ]: radius");
+        ui.small("Cmd/Ctrl+Z undo · +Shift redo · Cmd/Ctrl+S save");
+    });
+}
+
+/// The dev panel uses a font already installed on the machine (loaded at runtime, never bundled or shipped), so
+/// the repo carries no font assets or font licences. Without one, text renders as boxes.
+fn load_system_font(ctx: &egui::Context) {
+    const CANDIDATES: [&str; 8] = [
+        "/System/Library/Fonts/Supplemental/Arial.ttf",
+        "/System/Library/Fonts/Supplemental/Verdana.ttf",
+        "/Library/Fonts/Arial Unicode.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+        "C:\\Windows\\Fonts\\segoeui.ttf",
+        "C:\\Windows\\Fonts\\arial.ttf",
+    ];
+    let Some(bytes) = CANDIDATES.iter().find_map(|p| std::fs::read(p).ok()) else {
+        eprintln!("panel: no system font found; text will not render");
+        return;
+    };
+    let mut fonts = egui::FontDefinitions::empty();
+    fonts.font_data.insert("system".to_owned(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
+    for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+        fonts.families.insert(family, vec!["system".to_owned()]);
+    }
+    ctx.set_fonts(fonts);
+}

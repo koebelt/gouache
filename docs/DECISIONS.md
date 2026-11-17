@@ -147,3 +147,14 @@ hour angle, unit-tested against equinox/solstice), moon swap at sun elevation �
 handover. `Look.time: Option<TimeOfDay>` + `Look::resolved()`; the renderer resolves per frame. The primary-light fade is
 applied to the tint (not `sun_intensity`) so sky/ambient stay lit through twilight; fill lights follow the primary light.
 Not yet: ground fog, per-theme grading, moon disc/stars. Evidence: docs/shots/g1/tod_sweep.png (`shot --tod t`).
+
+## ADR-014 Editor dev panel: egui 0.37 with a system font loaded at runtime (accepted)
+**Context.** Brushes were keyboard-only and undiscoverable (user feedback, 2026-11-17). ADR-001 chose egui +
+egui-wgpu + egui-winit for dev panels. egui 0.37's bundled fonts (`default_fonts`) are OFL-1.1 / Ubuntu-font-1.0
+licensed files: a licensing decision (spec §13) and imported assets.
+**Decision.** egui 0.37 / egui-wgpu 0.37 (wgpu 30) / egui-winit 0.37 (no default features: no clipboard, browser or
+winit CSD deps). The panel loads a font already installed on the OS at runtime (macOS Arial/Verdana, Linux DejaVu/
+Noto, Windows Segoe/Arial); nothing is bundled or redistributed, `cargo deny` stays clean. The player-facing UI
+(procedural icon bar, §8) remains separate work for G8/G9.
+**Gotchas.** `RendererOptions::default()` has `msaa_samples: 0`, which silently draws nothing → set 1. Texture deltas
+from frames that were never painted must be carried forward (egui sends the font atlas once).

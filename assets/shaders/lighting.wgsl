@@ -183,18 +183,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         color = mix(color, haze_col, clamp(max(fog, edge * 0.85), 0.0, 1.0));
     }
 
-    // Brush cursor: soft ring at the radius + faint lift following the falloff (editor only; GI never sees it).
-    if (frame.debug.x == 0u && frame.brush.w > 0.5) {
-        let r = frame.brush.z;
-        let d = length(world.xz - frame.brush.xy);
-        let width = 0.08 + r * 0.02;
-        let ring = 1.0 - smoothstep(0.0, width, abs(d - r));
-        let t = clamp(1.0 - d / max(r, 1e-3), 0.0, 1.0);
-        let inner = t * t * (3.0 - 2.0 * t);
-        color *= 1.0 + 0.18 * inner;
-        color = mix(color, max(color * 1.8, vec3(0.35, 0.33, 0.30)), ring * 0.75);
-    }
-
     if (frame.debug.x == 1u) { color = indirect * occl; }
     else if (frame.debug.x == 2u) { color = vec3(occl); }
     else if (frame.debug.x == 3u) { color = vec3(shadow); }

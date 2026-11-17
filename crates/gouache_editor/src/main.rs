@@ -3,11 +3,13 @@
 //!
 //! Usage: `gouache_editor [bookmark.json]` (default `bookmarks/g2_overview.json`).
 //! Left drag: sculpt (Shift inverts raise/lower) · right drag or Alt+left: orbit · middle drag: pan · wheel: zoom
-//! Keys: 1 raise · 2 lower · 3 smooth · 4 flatten/plateau · 5 roughen · [ ] or Shift+wheel: radius
+//! Keys: 1 raise · 2 lower · 3 smooth · 4 flatten/plateau · 5 roughen · 6 terrace · [ ] or Shift+wheel: radius
+//! A "Terrain" panel (top-left) shows the same tools, sliders, undo/redo/save and frame time.
 //! Cmd/Ctrl+Z undo · Cmd/Ctrl+Shift+Z redo · Cmd/Ctrl+S save the scene · R reload shaders.
 //! When the camera stops, frames accumulate (converged GI/AA) and redraws pause after `IDLE_FRAMES`.
 //! Smoke test: `GOUACHE_EDITOR_EXIT_AFTER=N` orbits, sculpts a stroke, undoes it, prints timing and exits.
 
+mod panel;
 mod sculpt;
 
 use std::path::PathBuf;
@@ -19,6 +21,7 @@ use bevy::ecs::prelude::{ResMut, Resource, Schedule, World};
 use glam::{Vec2, Vec3};
 use gouache_render::{GpuContext, RenderSettings, Renderer, ShaderLibrary};
 use gouache_world::{Bookmark, CameraSpec, Look, SceneDoc, load_json};
+use panel::{Action, Panel, Stats};
 use sculpt::{Sculptor, Tool};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, Modifiers, MouseButton, MouseScrollDelta, WindowEvent};
@@ -131,6 +134,8 @@ struct Running {
     dt: f32,
     sculpt_ms: f32,
     modifiers: Modifiers,
+    panel: Panel,
+    state_label: &'static str,
 }
 
 struct EditorApp {
@@ -192,8 +197,10 @@ impl EditorApp {
         // The renderer's output is already display-encoded: present through a non-sRGB format.
         let caps = surface.get_capabilities(&ctx.adapter);
         let format = caps.formats.iter().copied().find(|f| !f.is_srgb()).unwrap_or(caps.formats[0]);
+        // COPY_SRC (when supported) lets the smoke test save exactly what the window shows.
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | (caps.usages & wgpu::TextureUsages::COPY_SRC);
         let config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage,
             format,
             width: w,
             height: h,
@@ -212,6 +219,7 @@ impl EditorApp {
         renderer.set_scene(&ctx, &built.meshes, &vol);
         let mut shaders = ShaderLibrary::new(ShaderLibrary::default_root());
         let blit = build_blit(&ctx.device, &mut shaders, format)?;
+        let panel = Panel::new(&window, &ctx.device, format);
 
         let mut world = World::new();
         world.insert_resource(OrbitCamera::from_spec(&bm.camera));
@@ -243,6 +251,8 @@ impl EditorApp {
             dt: 0.0,
             sculpt_ms: 0.0,
             modifiers: Modifiers::default(),
+            panel,
+            state_label: "converging",
         })
     }
 }
@@ -358,6 +368,23 @@ impl Running {
         self.schedule.run(&mut self.world);
         let moved = self.world.resource::<CameraMoved>().0;
         let cam = self.world.resource::<OrbitCamera>().spec();
+        let stats = Stats {
+            frame_ms: self.cpu_ms,
+            sculpt_ms: self.sculpt_ms,
+            state: self.state_label,
+            scene: self.scene_path.display().to_string(),
+        };
+        for a in self.panel.run(&self.window, &mut self.sculptor, &stats) {
+            match a {
+                Action::Undo => self.undo_redo(false),
+                Action::Redo => self.undo_redo(true),
+                Action::Save => {
+                    if let Err(e) = self.save() {
+                        eprintln!("{e:#}");
+                    }
+                }
+            }
+        }
         let sculpting = self.sculpt(&cam);
         if moved || sculpting {
             self.still_frames = 0;
@@ -414,7 +441,19 @@ impl Running {
             p.set_bind_group(0, &bg, &[]);
             p.draw(0..3, 0..1);
         }
+        let size = [self.config.width, self.config.height];
+        self.panel.paint(&self.ctx.device, &self.ctx.queue, &mut enc, &view, size);
+        let last_smoke_frame = self.exit_after.is_some_and(|n| self.frames + 1 >= n);
+        let capture = match std::env::var("GOUACHE_EDITOR_SHOT") {
+            Ok(path) if last_smoke_frame && self.config.usage.contains(wgpu::TextureUsages::COPY_SRC) => {
+                Some((path, self.copy_frame(&mut enc, &frame.texture)))
+            }
+            _ => None,
+        };
         self.ctx.queue.submit([enc.finish()]);
+        if let Some((path, buf)) = capture {
+            self.save_capture(&path, &buf)?;
+        }
         self.window.pre_present_notify();
         self.ctx.queue.present(frame);
 
@@ -431,6 +470,7 @@ impl Running {
             } else {
                 "converging"
             };
+            self.state_label = state;
             self.window.set_title(&format!(
                 "Gouache — {:?} r={:.1} m — {:.1} ms/frame ({state})",
                 self.sculptor.tool, self.sculptor.radius, self.cpu_ms
@@ -463,6 +503,60 @@ impl Running {
         Ok(true)
     }
 
+    /// Copy the swapchain texture into a mappable buffer (rows padded to 256 bytes).
+    fn copy_frame(&self, enc: &mut wgpu::CommandEncoder, tex: &wgpu::Texture) -> wgpu::Buffer {
+        let (w, h) = (self.config.width, self.config.height);
+        let row = (w * 4).div_ceil(256) * 256;
+        let buf = self.ctx.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("window_capture"),
+            size: u64::from(row * h),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        enc.copy_texture_to_buffer(
+            tex.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buf,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row),
+                    rows_per_image: Some(h),
+                },
+            },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        buf
+    }
+
+    /// Write a captured window frame as PNG (swizzling BGRA formats to RGBA).
+    fn save_capture(&self, path: &str, buf: &wgpu::Buffer) -> Result<()> {
+        let (w, h) = (self.config.width, self.config.height);
+        let row = (w * 4).div_ceil(256) * 256;
+        let slice = buf.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        self.ctx.wait_idle();
+        let data = slice.get_mapped_range().context("mapping window capture")?;
+        let bgra = matches!(
+            self.config.format,
+            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+        );
+        let mut px = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            let r = &data[(y * row) as usize..(y * row + w * 4) as usize];
+            for p in r.as_chunks::<4>().0 {
+                if bgra {
+                    px.extend_from_slice(&[p[2], p[1], p[0], 255]);
+                } else {
+                    px.extend_from_slice(&[p[0], p[1], p[2], 255]);
+                }
+            }
+        }
+        image::save_buffer(path, &px, w, h, image::ExtendedColorType::Rgba8)
+            .with_context(|| format!("writing {path}"))?;
+        println!("captured window frame ({:?}) -> {path}", self.config.format);
+        Ok(())
+    }
+
     fn resize(&mut self, w: u32, h: u32) {
         let (w, h) = (w.max(1), h.max(1));
         self.config.width = w;
@@ -492,6 +586,12 @@ impl ApplicationHandler for EditorApp {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         let Some(r) = self.running.as_mut() else { return };
+        // The panel sees every event first; presses/wheel over it never reach the terrain or camera.
+        let consumed = r.panel.on_event(&r.window, &event);
+        if consumed {
+            r.wake();
+        }
+        let over_panel = r.panel.pointer_over();
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(s) => r.resize(s.width, s.height),
@@ -504,6 +604,9 @@ impl ApplicationHandler for EditorApp {
                 }
             }
             WindowEvent::ModifiersChanged(m) => r.modifiers = m,
+            WindowEvent::MouseInput { state, .. } if state == ElementState::Pressed && over_panel => {}
+            WindowEvent::MouseWheel { .. } if over_panel => {}
+            WindowEvent::KeyboardInput { .. } if consumed => {}
             WindowEvent::MouseInput { state, button, .. } => {
                 let pressed = state == ElementState::Pressed;
                 let alt = r.modifiers.state().alt_key();
@@ -554,11 +657,12 @@ impl ApplicationHandler for EditorApp {
                             eprintln!("{e:#}");
                         }
                     }
-                    KeyCode::Digit1 => r.sculptor.tool = Tool::Raise,
-                    KeyCode::Digit2 => r.sculptor.tool = Tool::Lower,
-                    KeyCode::Digit3 => r.sculptor.tool = Tool::Smooth,
-                    KeyCode::Digit4 => r.sculptor.tool = Tool::Flatten,
-                    KeyCode::Digit5 => r.sculptor.tool = Tool::Roughen,
+                    KeyCode::Digit1 => r.sculptor.set_tool(Tool::Raise),
+                    KeyCode::Digit2 => r.sculptor.set_tool(Tool::Lower),
+                    KeyCode::Digit3 => r.sculptor.set_tool(Tool::Smooth),
+                    KeyCode::Digit4 => r.sculptor.set_tool(Tool::Flatten),
+                    KeyCode::Digit5 => r.sculptor.set_tool(Tool::Roughen),
+                    KeyCode::Digit6 => r.sculptor.set_tool(Tool::Terrace),
                     KeyCode::BracketLeft => r.sculptor.radius = (r.sculptor.radius / 1.15).max(1.0),
                     KeyCode::BracketRight => r.sculptor.radius = (r.sculptor.radius * 1.15).min(40.0),
                     KeyCode::KeyR => {

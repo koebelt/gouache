@@ -979,6 +979,7 @@ impl Renderer {
                     wgpu::BindingResource::TextureView(&t.bloom_up[0]),
                     wgpu::BindingResource::Sampler(&self.s_linear),
                     self.exposure_buf.as_entire_binding(),
+                    wgpu::BindingResource::TextureView(&t.depth),
                 ],
             );
             let mut p = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {

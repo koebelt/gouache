@@ -33,3 +33,10 @@ Evidence: docs/shots/g2/sculpt_script_before_after.png (scene g2_base → g2_scu
 - Open for G2: ramp-between-two-points brush, pit/pond carve preset, material paint brush (needs a material layer),
   animated undo, conform hooks for buildings, a clay (white albedo) view to judge form like TG's clay capture
   (docs/reference/captured/clay_golden_overview), and the frame is soft/hazy at overview distance.
+
+## 2026-11-17 — "Terrain" panel (user: brushes could not be tested without an interface)
+- egui panel (ADR-014): 6 brushes with hints, radius / strength / plateau core / terrace step sliders, Undo/Redo/Save,
+  stroke count, frame time, controls legend; clicks over the panel never sculpt. Evidence: docs/shots/g2/editor_panel.png
+  captured from the real swapchain (`GOUACHE_EDITOR_SHOT=path` + smoke test) — also confirms window colours match the
+  offline renders.
+- Window capture exposed brush-ring ghost trails (ring drawn before TAA) → ring moved into the tonemap pass.
