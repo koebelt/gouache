@@ -237,3 +237,12 @@ is two passes: positions over tiles padded by a one-vertex apron (`rocks_drape.w
 differences of the stored neighbours plus colour (`rocks_normals.wgsl`); shared definitions in `rocks_common.wgsl`.
 One surface evaluation per vertex instead of five: 3.65 → 0.75 ms per re-drape. A lighter crack-ground tone was tried
 and reverted (read as grout, critic round 5).
+
+**Amendment 6 (2026-11-17, critic round 5: "grout, not cracks; brown blobs where joints meet").** The joint is
+measured as the distance to the nearest *bisector* (second pass over the neighbours), not F2 − F1. F2 − F1 never
+exceeds the distance between two seeds, so two close seeds turned the region between them into a wide joint (the
+blobs). The size weighting is off by default (`size_jitter` 0): its linear bisector shift squeezes thin sliver cells
+whose whole interior is chamfer. Crack depth stays shallow (a deeper crack widens the visible joint, because the joint
+is where the rock surface dips under the ground). Paths cut rock only where the path mask passes 0.35 (the filtered
+falloff was sinking rocks beside the trodden strip). The lump noise is added before the thickness clamp. Drape
+1.3 ms per re-drape (two Voronoi passes).

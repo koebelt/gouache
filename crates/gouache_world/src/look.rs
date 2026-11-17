@@ -150,7 +150,7 @@ impl Default for RockLook {
             warp: 1.0,
             tilt: 0.25,
             steepen: 0.15,
-            size_jitter: 0.4,
+            size_jitter: 0.0,
             gap: [0.03, 0.15],
             lump: 0.12,
             path_sink: 0.8,

@@ -109,12 +109,19 @@ fn vnoise3(p: vec3<f32>, salt: u32) -> f32 {
     return mix(x0, x1, u.z) * 2.0 - 1.0;
 }
 
-struct Cell { f1: f32, f2: f32, id: u32, seed: vec3<f32> };
+struct Cell { edge: f32, id: u32, seed: vec3<f32> };
 
-// Anisotropic, additively weighted 3D Voronoi: F1, F2, the nearest seed id and position (m). Distances are taken in
-// cell space (where the 3x3x3 search is exact for unweighted cells) and scaled back to approximate metres; measuring
-// in metres would make the true nearest seed of a squashed cell lie outside the search and break F1/F2 continuity.
-// A per-seed weight (bounded by `size_jitter`, ≤ 0.25 cell so the search stays valid) varies rock sizes.
+fn seed_of(g: vec3<i32>, salt: u32) -> vec4<f32> {
+    let h = hash3(g, salt);
+    let j = vec3(h01(h), h01(hash_u32(h ^ 0x68e31da4u)), h01(hash_u32(h ^ 0xb5297a4du)));
+    return vec4(vec3<f32>(g) + 0.1 + 0.8 * j, h01(hash_u32(h ^ 0x1b873593u)));
+}
+
+// Anisotropic, additively weighted 3D Voronoi: the nearest seed (id, position in m) and the distance to the nearest
+// cell boundary (m). Distances are taken in cell space (where a 3x3x3 search is exact for unweighted cells) and scaled
+// back to approximate metres. The boundary distance is measured to the bisector of each neighbour pair (two passes),
+// not as F2 - F1: F2 - F1 never exceeds the distance between two seeds, so a pair of close seeds turned the whole
+// region between them into a wide joint. A per-seed weight (≤ 0.25 cell) varies rock sizes; it shifts each bisector.
 fn voronoi(p: vec3<f32>) -> Cell {
     let scale = vec3(ru.cells.x, ru.cells.y, ru.cells.x);
     let q = p / scale;
@@ -122,30 +129,43 @@ fn voronoi(p: vec3<f32>) -> Cell {
     let salt = u32(ru.misc.w);
     let metres = pow(scale.x * scale.y * scale.z, 1.0 / 3.0);
     let wmax = clamp(ru.form.z, 0.0, 1.0) * 0.25;
-    var c: Cell;
-    c.f1 = 1e9;
-    c.f2 = 1e9;
-    c.id = 0u;
-    c.seed = p;
+    var best = 1e9;
+    var g1 = base;
+    var s1 = vec4(0.0);
     for (var z = -1; z <= 1; z++) {
         for (var y = -1; y <= 1; y++) {
             for (var x = -1; x <= 1; x++) {
                 let g = base + vec3(x, y, z);
-                let h = hash3(g, salt);
-                let j = vec3(h01(h), h01(hash_u32(h ^ 0x68e31da4u)), h01(hash_u32(h ^ 0xb5297a4du)));
-                let sq = vec3<f32>(g) + 0.1 + 0.8 * j;
-                let d = (distance(q, sq) - wmax * h01(hash_u32(h ^ 0x1b873593u))) * metres;
-                if (d < c.f1) {
-                    c.f2 = c.f1;
-                    c.f1 = d;
-                    c.id = h;
-                    c.seed = sq * scale;
-                } else if (d < c.f2) {
-                    c.f2 = d;
+                let sd = seed_of(g, salt);
+                let d = distance(q, sd.xyz) - wmax * sd.w;
+                if (d < best) {
+                    best = d;
+                    g1 = g;
+                    s1 = sd;
                 }
             }
         }
     }
+    var edge = 1e9;
+    for (var z = -1; z <= 1; z++) {
+        for (var y = -1; y <= 1; y++) {
+            for (var x = -1; x <= 1; x++) {
+                let g = base + vec3(x, y, z);
+                if (all(g == g1)) { continue; }
+                let sd = seed_of(g, salt);
+                let ab = sd.xyz - s1.xyz;
+                let l = length(ab);
+                if (l < 1e-5) { continue; }
+                let dir = ab / l;
+                let e = dot(0.5 * (s1.xyz + sd.xyz) - q, dir) + 0.5 * wmax * (s1.w - sd.w);
+                edge = min(edge, e);
+            }
+        }
+    }
+    var c: Cell;
+    c.edge = edge * metres;
+    c.id = hash3(g1, salt);
+    c.seed = s1.xyz * scale;
     return c;
 }
 
@@ -181,7 +201,10 @@ fn rock_point(xz: vec2<f32>) -> RockPoint {
     // The extension stops where the mask is exactly zero (gentle ground): rocks dive into the ground at the foot
     // instead of spreading thin skirts onto the flat.
     let whole = mask_smooth(a_xz).x * smoothstep(0.0, 0.15, m.x);
-    let rock = smoothstep(0.08, 0.35, max(m.x, whole)) * (1.0 - clamp(m.y, 0.0, 1.0));
+    // Paths cut rock only where the path itself is (its soft falloff, widened by the mask filter, used to sink
+    // rocks well beyond the trodden strip and leave dark holes beside it).
+    let path = smoothstep(0.35, 0.75, m.y);
+    let rock = smoothstep(0.08, 0.35, max(m.x, whole)) * (1.0 - path);
     // Slab plane.
     let horiz = vec3(na.x, 0.0, na.z);
     var face = na + horiz * ru.form.y;
@@ -190,16 +213,16 @@ fn rock_point(xz: vec2<f32>) -> RockPoint {
     let thick = mix(ru.shape.x, ru.shape.y, r);
     let plane = dot(a + na * thick - p, face) / max(dot(n, face), 0.35);
     // Kept between a floor (never dips under the ground: no holes) and a cap (no fins where the hill flattens).
-    let top = clamp(plane, 0.4 * ru.shape.x, 1.4 * ru.shape.y) + ru.cells.w * vnoise3(p * 0.6, 51u);
-    // Chamfer: distance to the rock boundary (F2 - F1 ~ 2 per metre) minus half the joint. On steep ground one grid
+    let top = clamp(plane + ru.cells.w * vnoise3(p * 0.6, 51u), 0.4 * ru.shape.x, 1.4 * ru.shape.y);
+    // Chamfer: distance to the rock boundary minus half the joint. On steep ground one grid
     // step spans 1/n.y metres of surface: the chamfer never gets narrower than ~5 samples (no stair-step rims).
     let rim = 0.5 * max(ru.shape.w, 14.0 * ru.rgrid.z / max(n.y, 0.15));
     let cleft = max(vnoise3(p * 0.12, 61u), 0.0);
     let gap = mix(ru.gap.x, ru.gap.y, cleft * cleft);
-    let edge = 0.5 * (c.f2 - c.f1) - 0.5 * gap;
+    let edge = c.edge - 0.5 * gap;
     let chamfer = -ru.shape.z + max(edge, 0.0) / rim * (ru.shape.y + ru.shape.z);
-    let disp_rock = smin(top, chamfer, 0.08);
-    let disp = mix(-ru.misc.z, disp_rock, rock) - ru.misc.y * m.z - ru.misc.x * m.y;
+    let disp_rock = smin(top, chamfer, 0.04);
+    let disp = mix(-ru.misc.z, disp_rock, rock) - ru.misc.y * m.z - ru.misc.x * path;
     var rp: RockPoint;
     rp.pos = p + n * disp;
     rp.id = c.id;

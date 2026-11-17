@@ -179,3 +179,24 @@ channels → reverted to the dark tone (0.42 ×). The critic's remaining points:
 Scores have not improved over rounds 3-5 (critic sees the same "mosaic" read); the structural change that matters
 next is fewer, larger faces with crisp breaks.
 
+
+### Bisector joints (ADR-015 amendment 6)
+k1: deeper crack (0.2) + smaller chamfer → joints *wider* (the visible joint is where the rock dips under the ground)
+and teeth return → reverted. k2: path cuts only past path mask 0.35. k3: lump before clamp. k4: joints measured to
+the nearest bisector (F2 − F1 blew up between close seed pairs). k5: size weighting off (it made squeezed sliver cells:
+the dark "blob" was a whole cell inside its own chamfer; found by elimination: lifting non-rock, removing the path,
+removing weights). Evidence: docs/shots/g2/rocks/rock_crisp_vs_ref.png (ref | close | hill | clay | path | pond),
+editor_rock_crisp.png.
+Critic round 6 (blind): mass 3, shape 2, cracks 2, artefacts 2 (round 5: 2 / 2 / 1.5 / 2).
+
+### Top 5 differences after k5 (vs rock_hill_closeup)
+1. Too many similar cells (25+) vs 5-8 huge faces in the reference. Tension with the user's earlier requirement that
+   taller hills get more rocks — needs a size hierarchy (few huge faces, finer splitting near the foot/edges), not
+   simply bigger cells. Open question for the user.
+2. Joints still read as a constant-width rounded groove; the reference's are mostly a shadowed *step* between offset
+   planes. Next: per-rock outward offsets so neighbours meet at a step, joint only where planes meet at equal height.
+3. Faces still a little domed at their borders (chamfer ≥ 7 samples on steep ground for anti-aliasing).
+4. Silhouette is the smooth sculpted cone; the reference is a flat-topped block with near-vertical walls. That is mostly
+   terrain shape (a terrace/plateau sculpt), but rocks could snap faces toward vertical on very steep ground.
+5. Artefacts: residual teeth along some horizontal joints and slab feet at close range; faint isoline banding on faces
+   (the `fs_rock` vein/strata pattern) in the 1440p editor capture; thin slivers at the pond ring and one hill edge.
