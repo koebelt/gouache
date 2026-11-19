@@ -83,3 +83,10 @@ Top differences vs the BotW look as we understand it (no reference frames on dis
 0.97-1.03) so blades stay ≈ 0.38-0.55 m instead of 0.19-0.82 m. The mean barely moves (it was ≈ 0.43 m), so the
 change reads as a more even field: no short stubble patches, no tall outliers. Standing height is lower than blade
 length where the lean and wind lay blades over. Evidence: docs/shots/g3/blade_length_40_50.png (before | after).
+
+## User: "create a new brush to set grass height and density" (2026-11-20, ADR-022)
+Script scripts/sculpt/g3_grass_brush.json → scene `g3_grass_brush` + bookmark: a mown strip (0.25×), a tall meadow
+(2.2×), a sparse patch (density 0.3) and a bare spot (density 0). Evidence: docs/shots/g3/grass_brush.png (raised view
+before | after | the g3_meadow view after). Reads: the lawn is short and flowerless, the meadow a darker shaggy band,
+the bare spot shows the ground colour. Note: a bare or mown patch shows the terrain's lime ground colour (bright next
+to grass shaded by its own blades); a mown-lawn ground tint may be wanted later.

@@ -46,6 +46,14 @@ pub enum BrushKind {
         /// Material.
         material: PaintMaterial,
     },
+    /// Set the grass (heights and colours unchanged): pull blade height and density toward these values. The
+    /// automatic rules still win (no grass on rock, paths, water, pads, painted ground).
+    Grass {
+        /// Blade height scale: × the look's blade length (0.2 = mown lawn, 1 = the look, 2.5 = tall meadow).
+        height: f32,
+        /// Density 0..1: fraction of the blades the rules allow (0 = bare).
+        density: f32,
+    },
     /// Carve a flat-bottomed pit down to `floor` (only lowers), and register water at `water` over it: rocky
     /// banks appear automatically from the water feature (ADR-015).
     Pond {
@@ -95,6 +103,9 @@ pub fn stroke_water(stroke: &BrushStroke) -> Vec<crate::rocks::WaterIntent> {
     }
     out
 }
+
+/// Largest blade height scale the grass brush sets (× the look's blade length).
+pub const GRASS_HEIGHT_MAX: f32 = 2.5;
 
 /// Paintable ground materials (material brush). Grass erases paint back to the automatic rules; rock is never
 /// painted (it follows the 35° rule, ADR-015).
@@ -288,6 +299,17 @@ impl Heightfield {
                     }
                     continue;
                 }
+                if let BrushKind::Grass { height, density } = stroke.brush {
+                    // Like paint: each dab moves the layer toward the target by strength × falloff.
+                    if self.grass.len() != self.h.len() {
+                        self.grass = vec![[1.0, 1.0]; self.h.len()];
+                    }
+                    let a = (stroke.strength * f).clamp(0.0, 1.0);
+                    let g = &mut self.grass[i];
+                    g[0] += (height.clamp(0.0, GRASS_HEIGHT_MAX) - g[0]) * a;
+                    g[1] += (density.clamp(0.0, 1.0) - g[1]) * a;
+                    continue;
+                }
                 let h = self.h[i];
                 self.h[i] = match stroke.brush {
                     BrushKind::Raise => h + stroke.strength * f,
@@ -323,7 +345,7 @@ impl Heightfield {
                         let b = state.base[i];
                         b + (floor.min(b) - b) * *w
                     }
-                    BrushKind::Paint { .. } => h,
+                    BrushKind::Paint { .. } | BrushKind::Grass { .. } => h,
                     BrushKind::Roughen { seed } => {
                         let k = 1.0 / (r * 0.35).max(self.cell * 2.0);
                         h + stroke.strength * f * fbm2(wx * k, wz * k, seed, 3, 2.0, 0.5)

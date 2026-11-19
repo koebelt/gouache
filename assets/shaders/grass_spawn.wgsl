@@ -22,6 +22,20 @@ struct Args {
 @group(0) @binding(7) var<storage, read_write> fargs: Args;
 // Push field (ADR-021): xy = horizontal displacement of a plant's top per unit height, zw = its velocity.
 @group(0) @binding(8) var t_push: texture_2d<f32>;
+// Grass brush: blade height scale per terrain sample (r = scale / GRASS_HEIGHT_MAX).
+@group(0) @binding(9) var t_hscale: texture_2d<f32>;
+
+const GRASS_HEIGHT_MAX: f32 = 2.5; // gouache_procgen::GRASS_HEIGHT_MAX
+
+fn hscale_at(xz: vec2<f32>) -> f32 {
+    let c = texel(xz);
+    let i = vec2<i32>(c.xy);
+    let a = textureLoad(t_hscale, i, 0).r;
+    let b = textureLoad(t_hscale, i + vec2(1, 0), 0).r;
+    let d = textureLoad(t_hscale, i + vec2(0, 1), 0).r;
+    let e = textureLoad(t_hscale, i + vec2(1, 1), 0).r;
+    return mix(mix(a, b, c.z), mix(d, e, c.z), c.w) * GRASS_HEIGHT_MAX;
+}
 
 // Push displacement at `xz` (bilinear; zero outside the field).
 fn push_at(xz: vec2<f32>) -> vec2<f32> {
@@ -88,6 +102,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let f = field_at(xz);
     if (g01(ghash(h0 ^ 0x2c1bu)) >= f.a * keep_lod) { return; }
     let y = height_at(xz);
+    let scale = hscale_at(xz);
+    if (scale < 0.02) { return; } // mown to nothing
     // Clump: nearest of the jittered points of a 1.6 m grid (3x3 search).
     let cs = 1.6;
     let cq = xz / cs;
@@ -105,7 +121,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
     // Frustum cull (base and tip, with a margin).
-    let hmax = gu.shape.y * 1.6;
+    let hmax = gu.shape.y * 1.6 * max(scale, 1.0);
     let pb = frame.view_proj * vec4(xz.x, y, xz.y, 1.0);
     let pt = frame.view_proj * vec4(xz.x, y + hmax, xz.y, 1.0);
     let m = 1.15;
@@ -119,6 +135,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let centre = 1.0 - smoothstep(0.0, cs * 0.7, best);
     var height = mix(gu.shape.x, gu.shape.y, r) * clump_h * mix(0.97, 1.03, centre);
     height *= mix(0.6, 1.0, smoothstep(0.15, 0.6, f.a)); // sparse grass is short
+    height *= scale; // grass brush
     height *= grow; // zoom LOD: blades dropped by the next level sink away
     let away = xz - cpos;
     let yaw_clump = atan2(away.y, away.x);
@@ -184,6 +201,9 @@ fn spawn_flowers(@builtin(global_invocation_id) gid: vec3<u32>) {
     let cov = gu.flowers.y;
     let drift = smoothstep(0.66 - 0.36 * cov, 0.74 - 0.3 * cov, n);
     if (g01(ghash(h0 ^ 0x77u)) >= f.a * drift * lod * 0.5) { return; }
+    // Mown grass has no flowers; in tall grass the stems grow with it (heads stay just above the blades).
+    let scale = hscale_at(xz);
+    if (scale < 0.35) { return; }
     // Frustum cull.
     let y = height_at(xz);
     let pb = frame.view_proj * vec4(xz.x, y, xz.y, 1.0);
@@ -195,7 +215,8 @@ fn spawn_flowers(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (idx >= u32(gu.flowers.w)) { return; }
     var fl: Flower;
     fl.pos = vec3(xz.x, y, xz.y);
-    fl.height = mix(gu.fsize.x, gu.fsize.y, g01(ghash(h0 ^ 0x1u))) * select(1.0, 1.5, species == 3u) * grow;
+    fl.height = mix(gu.fsize.x, gu.fsize.y, g01(ghash(h0 ^ 0x1u))) * select(1.0, 1.5, species == 3u) * grow
+        * max(scale, 0.6);
     fl.yaw = g01(ghash(h0 ^ 0x2u)) * 6.2831853;
     fl.size = gu.flowers.z * mix(0.75, 1.25, g01(ghash(h0 ^ 0x3u)));
     fl.species = species;

@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::brush::GRASS_HEIGHT_MAX;
 use crate::conform::Footprint;
 use crate::terrain::{Heightfield, TerrainSpec};
 use gouache_math::smoothstep;
@@ -36,6 +37,8 @@ pub struct GrassSample {
     pub density: f32,
     /// Ground tint under the grass (sRGB 0..1): blades take it at the root.
     pub tint: [f32; 3],
+    /// Blade height scale (× the look's blade length; grass brush, 1 by default).
+    pub height: f32,
 }
 
 /// Rock dilation (samples): the renderer smooths the rock mask over about ±0.6 m before deciding where rock geometry
@@ -83,11 +86,12 @@ impl Heightfield {
         let wz = self.origin[1] + z as f32 * self.cell;
         let g = &spec.grass_field;
         if !g.enabled {
-            return GrassSample::default();
+            return GrassSample { height: 1.0, ..GrassSample::default() };
         }
         let rock = self.rock_at(&spec.rocks, wx, wz);
         let paint: f32 = self.paint.get(z * self.n + x).map_or(0.0, |p| p.iter().sum());
         let pad = pads.iter().map(|(fp, m)| fp.coverage(wx, wz, *m)).fold(0.0, f32::max);
+        let [height, brushed] = self.grass.get(z * self.n + x).copied().unwrap_or([1.0, 1.0]);
         let keep = [
             1.0 - smoothstep(g.rock_fade[0], g.rock_fade[1], rock_max),
             1.0 - rock.path,
@@ -95,11 +99,12 @@ impl Heightfield {
             1.0 - rock.shore * g.shore_thin,
             1.0 - paint.min(1.0),
             1.0 - pad,
+            brushed,
         ];
         let density = keep.iter().map(|k| k.clamp(0.0, 1.0)).product();
         let c = self.vertex(spec, x, z).color;
         let tint = [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0];
-        GrassSample { density, tint }
+        GrassSample { density, tint, height }
     }
 
     /// Grass field for an inclusive grid rectangle, row-major, packed for upload: sRGB tint in rgb, density in a.
@@ -140,6 +145,24 @@ impl Heightfield {
             }
         }
         out
+    }
+
+    /// Blade height scales for an inclusive grid rectangle, row-major, packed for upload (R8: scale /
+    /// `GRASS_HEIGHT_MAX`).
+    pub fn grass_height_rect(&self, [x0, z0, x1, z1]: [usize; 4]) -> Vec<u8> {
+        let mut out = Vec::with_capacity((x1 - x0 + 1) * (z1 - z0 + 1));
+        for z in z0..=z1 {
+            for x in x0..=x1 {
+                let h = self.grass.get(z * self.n + x).map_or(1.0, |g| g[0]);
+                out.push(((h / GRASS_HEIGHT_MAX).clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+            }
+        }
+        out
+    }
+
+    /// Blade height scales of the whole field.
+    pub fn grass_heights(&self) -> Vec<u8> {
+        self.grass_height_rect([0, 0, self.n - 1, self.n - 1])
     }
 
     /// The whole grass field.
@@ -191,5 +214,42 @@ mod tests {
         assert!(density(&hf, &spec, &[], -8.0 + 2.0, -8.0) < 0.05, "steep rock flank has no grass");
         let g = hf.grass_grid(&spec, &pad);
         assert_eq!(g.len(), hf.n * hf.n);
+    }
+
+    #[test]
+    fn grass_brush_sets_height_and_density_but_rules_still_win() {
+        let (mut hf, spec) = field();
+        let at = |hf: &Heightfield, x: f32, z: f32| {
+            let g = |w: f32, o: f32| ((w - o) / hf.cell).round() as usize;
+            hf.grass_sample(&spec, &[], g(x, hf.origin[0]), g(z, hf.origin[1]))
+        };
+        assert_eq!(at(&hf, 5.0, 5.0).height, 1.0, "unbrushed grass has the look's length");
+        let stroke = |height, density, c: [f32; 2]| BrushStroke {
+            brush: BrushKind::Grass { height, density },
+            radius: 3.0,
+            strength: 0.5,
+            dabs: vec![c; 30],
+            hardness: 0.5,
+        };
+        let before = hf.h.clone();
+        hf.apply_stroke(&stroke(2.0, 0.3, [5.0, 5.0]));
+        let s = at(&hf, 5.0, 5.0);
+        assert!((s.height - 2.0).abs() < 0.01 && (s.density - 0.3).abs() < 0.01, "{s:?}");
+        assert_eq!(hf.h, before, "the grass brush never moves the ground");
+        let packed = hf.grass_heights();
+        let i = {
+            let g = |w: f32, o: f32| ((w - o) / hf.cell).round() as usize;
+            g(5.0, hf.origin[1]) * hf.n + g(5.0, hf.origin[0])
+        };
+        assert_eq!(packed[i], ((2.0 / GRASS_HEIGHT_MAX) * 255.0 + 0.5) as u8);
+        assert_eq!(packed[0], ((1.0 / GRASS_HEIGHT_MAX) * 255.0 + 0.5) as u8, "outside the stroke: 1×");
+        // A path through the brushed patch still removes the grass.
+        hf.features.paths.push(PathIntent { points: vec![[0.0, 5.0], [10.0, 5.0]], width: 3.0 });
+        assert!(at(&hf, 5.0, 5.0).density < 0.01);
+        // Density 1 with height 1 restores the default.
+        hf.features.paths.clear();
+        hf.apply_stroke(&stroke(1.0, 1.0, [5.0, 5.0]));
+        let s = at(&hf, 5.0, 5.0);
+        assert!((s.height - 1.0).abs() < 0.01 && s.density > 0.99, "{s:?}");
     }
 }

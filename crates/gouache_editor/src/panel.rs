@@ -146,10 +146,10 @@ impl Panel {
 }
 
 fn brush_ui(ui: &mut egui::Ui, s: &mut Sculptor, stats: &Stats, actions: &mut Vec<Action>) {
-    ui.label("Brush (keys 1-9)");
+    ui.label("Brush (keys 1-9, 0)");
     for (i, tool) in Tool::ALL.iter().enumerate() {
         let selected = s.tool == *tool;
-        if ui.selectable_label(selected, format!("{}  {}", i + 1, tool.label())).clicked() {
+        if ui.selectable_label(selected, format!("{}  {}", (i + 1) % 10, tool.label())).clicked() {
             s.set_tool(*tool);
         }
     }
@@ -174,6 +174,35 @@ fn brush_ui(ui: &mut egui::Ui, s: &mut Sculptor, stats: &Stats, actions: &mut Ve
                 (PaintMaterial::Grass, "Grass (erase)"),
             ] {
                 ui.radio_value(&mut s.paint_material, m, name);
+            }
+        });
+    }
+    if s.tool == Tool::Grass {
+        // Lengths shown at the engine's default blade length (scenes may override it in Look.grass).
+        let [lo, hi] = gouache_world::GrassLook::default().height;
+        ui.add(
+            egui::Slider::new(&mut s.grass_height, 0.0..=gouache_procgen::GRASS_HEIGHT_MAX)
+                .text("Height")
+                .suffix("×"),
+        );
+        ui.small(format!(
+            "≈ {:.0}-{:.0} cm blades",
+            lo * s.grass_height * 100.0,
+            hi * s.grass_height * 100.0
+        ));
+        ui.add(egui::Slider::new(&mut s.grass_density, 0.0..=1.0).text("Density"));
+        ui.horizontal_wrapped(|ui| {
+            for (name, h, d) in [
+                ("Mow", 0.25, 1.0),
+                ("Default", 1.0, 1.0),
+                ("Tall meadow", 2.0, 1.0),
+                ("Sparse", 0.8, 0.35),
+                ("Bare", 1.0, 0.0),
+            ] {
+                if ui.button(name).clicked() {
+                    s.grass_height = h;
+                    s.grass_density = d;
+                }
             }
         });
     }

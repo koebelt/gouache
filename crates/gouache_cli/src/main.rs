@@ -257,7 +257,7 @@ pub(crate) fn install_rocks(
     // Grass (ADR-017): the CPU grass field (rock, paths, water, paint, building pads) + heights.
     if doc.terrain.grass_field.enabled {
         let field = hf.grass_grid(&doc.terrain, &doc.pads());
-        r.set_grass(ctx, (hf.origin, hf.cell, hf.n as u32), &hf.h, &field);
+        r.set_grass(ctx, (hf.origin, hf.cell, hf.n as u32), &hf.h, &field, &hf.grass_heights());
     }
 }
 

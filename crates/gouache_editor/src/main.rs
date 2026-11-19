@@ -3,7 +3,8 @@
 //!
 //! Usage: `gouache_editor [bookmark.json]` (default `bookmarks/g2_overview.json`).
 //! Left drag: sculpt (Shift inverts raise/lower) · right drag or Alt+left: orbit · middle drag: pan · wheel: zoom
-//! Keys: 1 raise · 2 lower · 3 smooth · 4 flatten/plateau · 5 roughen · 6 terrace · [ ] or Shift+wheel: radius
+//! Keys: 1 raise · 2 lower · 3 smooth · 4 flatten/plateau · 5 roughen · 6 terrace · 7 ramp · 8 pond · 9 paint
+//! · 0 grass height/density · [ ] or Shift+wheel: radius
 //! A "Terrain" panel (top-left) shows the same tools, sliders, undo/redo/save and frame time.
 //! Cmd/Ctrl+Z undo · Cmd/Ctrl+Shift+Z redo · Cmd/Ctrl+S save the scene · R reload shaders · T pause/resume the day.
 //! The time of day runs continuously (ADR-020); the "Time of day" panel section sets the hour, presets, day length,
@@ -249,7 +250,7 @@ impl EditorApp {
         }
         if doc.terrain.grass_field.enabled {
             let field = hf.grass_grid(&doc.terrain, &doc.pads());
-            renderer.set_grass(&ctx, (hf.origin, hf.cell, hf.n as u32), &hf.h, &field);
+            renderer.set_grass(&ctx, (hf.origin, hf.cell, hf.n as u32), &hf.h, &field, &hf.grass_heights());
         }
         let mut shaders = ShaderLibrary::new(ShaderLibrary::default_root());
         let blit = build_blit(&ctx.device, &mut shaders, format)?;
@@ -370,8 +371,8 @@ impl Running {
             self.renderer.update_vertices(&self.ctx, *first, verts);
         }
         // Rocks follow the sculpt live: upload the edited part of the heights + rock mask (re-drapes next frame).
-        if let Some((rect, heights, field)) = self.sculptor.take_grass_rect() {
-            self.renderer.update_grass_rect(&self.ctx, rect, &heights, &field);
+        if let Some((rect, heights, field, hscale)) = self.sculptor.take_grass_rect() {
+            self.renderer.update_grass_rect(&self.ctx, rect, &heights, &field, &hscale);
         }
         if let Some((rect, heights, mask)) = self.sculptor.take_rock_rect() {
             self.renderer.update_rock_rect(&self.ctx, rect, &heights, &mask);
@@ -760,6 +761,7 @@ impl ApplicationHandler for EditorApp {
                     KeyCode::Digit7 => r.sculptor.set_tool(Tool::Ramp),
                     KeyCode::Digit8 => r.sculptor.set_tool(Tool::Pond),
                     KeyCode::Digit9 => r.sculptor.set_tool(Tool::Paint),
+                    KeyCode::Digit0 => r.sculptor.set_tool(Tool::Grass),
                     KeyCode::KeyT => r.clock.running = !r.clock.running,
                     KeyCode::BracketLeft => r.sculptor.radius = (r.sculptor.radius / 1.15).max(1.0),
                     KeyCode::BracketRight => r.sculptor.radius = (r.sculptor.radius * 1.15).min(40.0),

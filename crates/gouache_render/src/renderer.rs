@@ -329,6 +329,9 @@ struct GrassGpu {
     field: wgpu::Texture,
     height_view: wgpu::TextureView,
     field_view: wgpu::TextureView,
+    /// Blade height scale per sample (grass brush; R8: scale / GRASS_HEIGHT_MAX).
+    hscale: wgpu::Texture,
+    hscale_view: wgpu::TextureView,
     blades: wgpu::Buffer,
     args: wgpu::Buffer,
     flowers: wgpu::Buffer,
@@ -1052,14 +1055,16 @@ impl Renderer {
         }
     }
 
-    /// Install the grass: terrain heights and the grass field (sRGB tint + density per sample, from
-    /// `Heightfield::grass_grid`) on the terrain's `n`×`n` grid (origin, cell).
+    /// Install the grass: terrain heights, the grass field (sRGB tint + density per sample, from
+    /// `Heightfield::grass_grid`) and the blade height scales (`Heightfield::grass_heights`) on the terrain's `n`×`n`
+    /// grid (origin, cell).
     pub fn set_grass(
         &mut self,
         ctx: &GpuContext,
         grid: ([f32; 2], f32, u32),
         heights: &[f32],
         field: &[[u8; 4]],
+        hscale: &[u8],
     ) {
         let d = &ctx.device;
         let (origin, cell, n) = grid;
@@ -1067,6 +1072,7 @@ impl Renderer {
         let height = tex2d(d, "grass_height", n, n, wgpu::TextureFormat::R32Float, usage);
         // sRGB format: the shader reads linear tint.
         let field_t = tex2d(d, "grass_field", n, n, wgpu::TextureFormat::Rgba8UnormSrgb, usage);
+        let hscale_t = tex2d(d, "grass_hscale", n, n, wgpu::TextureFormat::R8Unorm, usage);
         let blades = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("grass_blades"),
             size: u64::from(GRASS_CAP) * PLANT_BYTES,
@@ -1123,6 +1129,8 @@ impl Renderer {
             grid: [origin[0], origin[1], cell],
             height_view: view(&height),
             field_view: view(&field_t),
+            hscale_view: view(&hscale_t),
+            hscale: hscale_t,
             height,
             field: field_t,
             blades,
@@ -1131,7 +1139,7 @@ impl Renderer {
             fargs,
             uniforms,
         });
-        self.update_grass_rect(ctx, [0, 0, n, n], heights, field);
+        self.update_grass_rect(ctx, [0, 0, n, n], heights, field, hscale);
     }
 
     /// Overwrite a grid sub-rectangle [x0, z0, width, height] of the grass inputs (row-major within it).
@@ -1141,11 +1149,19 @@ impl Renderer {
         rect: [u32; 4],
         heights: &[f32],
         field: &[[u8; 4]],
+        hscale: &[u8],
     ) {
         let Some(g) = &self.grass else { return };
         let [x0, z0, w, h] = rect;
         let cells = (w * h) as usize;
-        if w == 0 || h == 0 || x0 + w > g.n || z0 + h > g.n || heights.len() < cells || field.len() < cells {
+        if w == 0
+            || h == 0
+            || x0 + w > g.n
+            || z0 + h > g.n
+            || heights.len() < cells
+            || field.len() < cells
+            || hscale.len() < cells
+        {
             return;
         }
         let write = |t: &wgpu::Texture, bytes: &[u8], bpp: u32| {
@@ -1167,6 +1183,7 @@ impl Renderer {
         };
         write(&g.height, bytemuck::cast_slice(&heights[..cells]), 4);
         write(&g.field, bytemuck::cast_slice(&field[..cells]), 4);
+        write(&g.hscale, &hscale[..cells], 1);
     }
 
     /// Set the foliage wind clock (s). It advances by itself only on non-still frames; documentation shots set it to
@@ -1534,6 +1551,7 @@ impl Renderer {
                     wgpu::BindGroupEntry { binding: 4, resource: g.blades.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 5, resource: g.args.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 8, resource: tv(&g.push[cur]) },
+                    wgpu::BindGroupEntry { binding: 9, resource: tv(&g.hscale_view) },
                 ],
             });
             let mut p = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -1561,6 +1579,7 @@ impl Renderer {
                     wgpu::BindGroupEntry { binding: 6, resource: g.flowers.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 7, resource: g.fargs.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 8, resource: tv(&g.push[cur]) },
+                    wgpu::BindGroupEntry { binding: 9, resource: tv(&g.hscale_view) },
                 ],
             });
             p.set_pipeline(&self.pipes.flower_spawn);

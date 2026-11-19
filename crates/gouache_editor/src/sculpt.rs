@@ -11,7 +11,7 @@ use gouache_procgen::{BrushKind, BrushStroke, DirtyRect, Heightfield, PaintMater
 use gouache_render::volume::SceneVolume;
 use gouache_world::SceneDoc;
 
-/// Brush presets (keys 1-9 or the panel).
+/// Brush presets (keys 1-9, 0 or the panel).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
     /// Raise (Shift inverts to lower).
@@ -32,11 +32,13 @@ pub enum Tool {
     Pond,
     /// Paint a ground material (dirt, sand, mud; grass erases).
     Paint,
+    /// Set grass blade height and density (key 0).
+    Grass,
 }
 
 impl Tool {
     /// All tools in panel/key order.
-    pub const ALL: [Tool; 9] = [
+    pub const ALL: [Tool; 10] = [
         Tool::Raise,
         Tool::Lower,
         Tool::Smooth,
@@ -46,6 +48,7 @@ impl Tool {
         Tool::Ramp,
         Tool::Pond,
         Tool::Paint,
+        Tool::Grass,
     ];
 
     /// Default strength per dab and flat-core hardness.
@@ -58,7 +61,7 @@ impl Tool {
             Tool::Terrace => (0.4, 0.0),
             Tool::Ramp => (0.6, 0.5),
             Tool::Pond => (0.3, 0.5),
-            Tool::Paint => (0.25, 0.4),
+            Tool::Paint | Tool::Grass => (0.25, 0.4),
         }
     }
 
@@ -82,6 +85,7 @@ impl Tool {
             Tool::Ramp => "Ramp / slope",
             Tool::Pond => "Pond",
             Tool::Paint => "Paint material",
+            Tool::Grass => "Grass height / density",
         }
     }
 
@@ -99,6 +103,10 @@ impl Tool {
             Tool::Ramp => "Drag from one point to another: the ground between them becomes a straight slope.",
             Tool::Pond => "Carve a pit and fill it with water; its banks turn rocky by themselves.",
             Tool::Paint => "Paint dirt, sand or mud; grass erases. Steep ground stays rock.",
+            Tool::Grass => {
+                "Brush blade height and density: mow a lawn, grow a tall meadow, thin a patch. Rock, \
+                            paths and water still have no grass."
+            }
         }
     }
 }
@@ -133,8 +141,8 @@ pub type VertexRows = Vec<(u32, Vec<Vertex>)>;
 /// Rock inputs to upload after an edit: ([x0, z0, w, h], heights, mask samples).
 pub type RockRect = ([u32; 4], Vec<f32>, Vec<[f32; 4]>);
 
-/// Grass inputs to upload after an edit: ([x0, z0, w, h], heights, grass field texels).
-pub type GrassRect = ([u32; 4], Vec<f32>, Vec<[u8; 4]>);
+/// Grass inputs to upload after an edit: ([x0, z0, w, h], heights, grass field texels, blade height scales).
+pub type GrassRect = ([u32; 4], Vec<f32>, Vec<[u8; 4]>, Vec<u8>);
 
 /// Result of the background rebuild after a stroke: the GI volume for the new terrain.
 pub struct Rebuilt {
@@ -164,6 +172,10 @@ pub struct Sculptor {
     pub pond_depth: f32,
     /// Material for the paint tool.
     pub paint_material: PaintMaterial,
+    /// Grass tool target: blade height scale (× the look's blade length).
+    pub grass_height: f32,
+    /// Grass tool target: density 0..1.
+    pub grass_density: f32,
     active: Option<Active>,
     redo: Vec<BrushStroke>,
     worker: Option<Receiver<Rebuilt>>,
@@ -189,6 +201,8 @@ impl Sculptor {
             terrace_step: 1.5,
             pond_depth: 1.5,
             paint_material: PaintMaterial::Dirt,
+            grass_height: 1.0,
+            grass_density: 1.0,
             active: None,
             redo: Vec::new(),
             worker: None,
@@ -251,6 +265,7 @@ impl Sculptor {
                 BrushKind::Ramp { from: at, to: at }
             }
             Tool::Paint => BrushKind::Paint { material: self.paint_material },
+            Tool::Grass => BrushKind::Grass { height: self.grass_height, density: self.grass_density },
             Tool::Pond => {
                 // Water fills 65 % of the pit: a visible bank above the waterline.
                 let floor = self.hf.sample(p.x, p.y) - self.pond_depth.max(0.1);
@@ -380,7 +395,8 @@ impl Sculptor {
         for z in z0..=z1 {
             heights.extend_from_slice(&self.hf.h[z * n + x0..=z * n + x1]);
         }
-        Some(([x0 as u32, z0 as u32, (x1 - x0 + 1) as u32, (z1 - z0 + 1) as u32], heights, field))
+        let hscale = self.hf.grass_height_rect([x0, z0, x1, z1]);
+        Some(([x0 as u32, z0 as u32, (x1 - x0 + 1) as u32, (z1 - z0 + 1) as u32], heights, field, hscale))
     }
 
     /// End the stroke: record it as intent and start a GI volume rebuild.

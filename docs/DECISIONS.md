@@ -400,3 +400,18 @@ ride it. No shipped code or data of that game was examined (clean-room rule 0.5)
 heightfield); pushers ignore height (a flying body still parts grass); cutting/burning grass, cloud shadows on the
 waves and wind-carried petals/leaves are future work. No BotW reference frames exist in docs/reference, so there is no
 side-by-side yet.
+
+## ADR-022 Grass brush: blade height and density as a replayed per-sample layer (accepted, 2026-11-20)
+**Context.** User: "create a new brush to set grass height and density".
+**Decision.** `BrushKind::Grass { height, density }` is stroke intent like paint (ADR-016): each dab pulls a
+per-sample layer `Heightfield::grass` = [height scale, density] toward the targets by strength × falloff; heights and
+colours never change. Height is a multiplier on the look's blade length (0..`GRASS_HEIGHT_MAX` = 2.5), so restyling
+the look keeps brushed proportions; density 0..1 multiplies the rule density (rock, paths, water, pads, paint still
+win: the brush can thin or clear grass, never grow it where the rules forbid). `GrassSample` gains `height`, so
+`TerrainQuery::grass` sees the brush too. GPU: density folds into the field's alpha; height uploads as an R8 texture
+beside the field (scale / 2.5) read by the spawn pass. Blades under 2 % of the look's length are skipped (mown to
+nothing); flowers skip mown grass (< 0.35×) and their stems grow with tall grass (heads stay above the blades).
+Editor: key 0 / "Grass height / density" with Height × and Density sliders, an approximate cm readout at the default
+look length, and presets (Mow, Default, Tall meadow, Sparse, Bare). Undo/redo uses the colour-only path (no ease).
+**Not yet.** Density cannot exceed the 0.1 m grid's one blade per cell; the cm readout uses the engine default length,
+not a scene's `Look.grass` override.

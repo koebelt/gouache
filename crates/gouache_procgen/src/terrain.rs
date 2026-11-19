@@ -78,6 +78,9 @@ pub struct Heightfield {
     pub features: crate::rocks::TerrainFeatures,
     /// Painted material weights per sample [dirt, sand, mud] (material brush); empty until something is painted.
     pub paint: Vec<[f32; 3]>,
+    /// Grass brush layer per sample: [blade height scale (× the look's length), density 0..1 (fraction of the
+    /// blades the automatic rules allow)]; empty until the grass brush is used ([1, 1] everywhere).
+    pub grass: Vec<[f32; 2]>,
 }
 
 impl Heightfield {
@@ -100,12 +103,21 @@ impl Heightfield {
             h,
             features: Default::default(),
             paint: Vec::new(),
+            grass: Vec::new(),
         }
     }
 
     /// A flat field (tests, tools).
     pub fn flat(n: usize, cell: f32, origin: [f32; 2]) -> Self {
-        Self { n, cell, origin, h: vec![0.0; n * n], features: Default::default(), paint: Vec::new() }
+        Self {
+            n,
+            cell,
+            origin,
+            h: vec![0.0; n * n],
+            features: Default::default(),
+            paint: Vec::new(),
+            grass: Vec::new(),
+        }
     }
 
     /// Height at grid sample (clamped).

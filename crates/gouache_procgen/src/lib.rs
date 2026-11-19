@@ -7,7 +7,7 @@ pub mod noise;
 pub mod rocks;
 pub mod terrain;
 
-pub use brush::{BrushKind, BrushStroke, DirtyRect, PaintMaterial};
+pub use brush::{BrushKind, BrushStroke, DirtyRect, GRASS_HEIGHT_MAX, PaintMaterial};
 pub use conform::Footprint;
 pub use grass::{GrassSample, GrassSpec};
 pub use rocks::{PathIntent, RockSample, RockSpec, TerrainFeatures, WaterIntent};

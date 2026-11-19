@@ -98,8 +98,9 @@ _Last updated: 2026-11-20 (BotW-style wind, ADR-021; G2 tagged, G3 in progress).
    blade + flower shadows; flowers v1 (4 species in drifts); taller grass, organic flower stems, shared foliage wind
    + editor Wind panel (ADR-018); near shadow cascade + foliage shadows, zoom LOD without reshuffle (ADR-019);
    BotW-style wind rework (ADR-021: wandering wind state, rolling waves + spring response, push field — the editor
-   cursor parts the grass —, sheen, wind lines; LOOKDEV_G3 last section). Next: BotW reference frames for a match
-   pass (user), stronger mid-range waves, cloud shadows, foliage motion vectors, density brush, flower read at mid range.
+   cursor parts the grass —, sheen, wind lines; LOOKDEV_G3 last section). Grass brush (ADR-022: key 0, height × / density
+   layer replayed like paint; scene g3_grass_brush). Next: BotW reference frames for a match
+   pass (user), stronger mid-range waves, cloud shadows, foliage motion vectors, flower read at mid range.
 2. Perf: 6.85 ms at 1080p vs ≤4 ms working budget (docs/BENCH.md); 0.25 m terrain mesh gen 53 ms (full rebuilds only on
    undo/redo).
 3. Editor: egui dev panel (look/TOD/brush sliders), in-window frame-time overlay, render scale for HiDPI.
