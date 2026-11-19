@@ -51,8 +51,9 @@ impl Default for TerrainSpec {
             amplitude_m: 6.0,
             feature_m: 60.0,
             flat_radius_m: 25.0,
-            grass: [0.62, 0.62, 0.30],
-            grass_dry: [0.80, 0.66, 0.32],
+            // Meadow green (user, 2026-11-20: "the grass should be greener at daytime"); dry blotches yellow-green.
+            grass: [0.52, 0.70, 0.30],
+            grass_dry: [0.72, 0.74, 0.40],
             dirt: [0.62, 0.48, 0.34],
             rock: [0.60, 0.57, 0.52],
             sand: [0.90, 0.80, 0.58],

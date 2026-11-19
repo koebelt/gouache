@@ -85,6 +85,7 @@ _Last updated: 2026-11-20 (running day, ADR-020; G2 tagged, G3 in progress)._ Re
   presets Dawn…Night, day length, season, latitude, sun compass, moonlight), T pauses, saved with the scene; scenes
   without `look.time` start where their authored sun is (`TimeOfDay::matching_sun`). Keys remapped to the real
   sunrise/sunset; per-key fog tint, ground fog, scotopic night shift; stars + moon disc. Evidence docs/shots/tod/.
+- Done: green meadow palette (user choice; closes the G3 yellow-vs-green question; G1 scene unchanged).
 - Next: clouds, fireflies/lit windows, lavender-white morning mist, re-bench (3 new uniforms, sky-only star cost).
 
 ### Next
@@ -95,7 +96,7 @@ _Last updated: 2026-11-20 (running day, ADR-020; G2 tagged, G3 in progress)._ Re
    spawn + indirect draw (clumps, wind, LOD by focus); live editing; anti-shimmer (stability 0.0230 → 0.0146);
    blade + flower shadows; flowers v1 (4 species in drifts); taller grass, organic flower stems, shared foliage wind
    + editor Wind panel (ADR-018); near shadow cascade + foliage shadows, zoom LOD without reshuffle (ADR-019). Next: trample/push texture, density brush, flower read
-   at mid range, re-bench (editor window was open), palette question open (yellow vs green).
+   at mid range, re-bench (editor window was open).
 2. Perf: 6.85 ms at 1080p vs ≤4 ms working budget (docs/BENCH.md); 0.25 m terrain mesh gen 53 ms (full rebuilds only on
    undo/redo).
 3. Editor: egui dev panel (look/TOD/brush sliders), in-window frame-time overlay, render scale for HiDPI.

@@ -11,6 +11,10 @@ Cost (1080p, g2_pass_low): frame p50 9.56 ms, G-buffer 1.79 ms (was ~1.3 without
 palette: the field reads as wheat. docs/shots/g3/palette_question.png compares it with a yellow-green variant (scene
 grass [0.60, 0.72, 0.30], dry [0.80, 0.78, 0.42]) at golden hour and noon; the green variant is much closer to the
 noon reference (sweep_summer_noon_mid). Kept unchanged pending the user's choice (it changes the approved G1 colours).
+**Resolved (2026-11-20, user: "the grass should be greener at daytime").** Meadow green adopted in the engine default and
+all G2/G3 scenes: grass [0.52, 0.70, 0.30], dry [0.72, 0.74, 0.40] (B's hue with less chroma; candidates A lime, B
+neon). G1 gate scene and exp_b keep their approved ochre. Evidence: docs/shots/tod/day_sweep.png,
+editor_noon_green.png; candidates vs the noon reference in docs/shots/tmp/tod/ (local).
 
 ## Temporal stability and shadows
 `gouache_cli stability` on g2_pass_low (mean abs ΔY per frame; static camera | orbit 0.25°/frame):

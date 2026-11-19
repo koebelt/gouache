@@ -166,7 +166,7 @@ Iterations 1-5 on the default keyframes (no scene-specific tuning; G2 pass overv
 | 3 | scotopic shift (pre-tonemap), keys retuned | night grey-blue, readable; mist visible but mauve |
 | 4 | brighter night, thinner morning mist | night still slate: AgX desaturates the blue |
 | 5 | scotopic shift after the tonemap | night saturated moonlit blue like the reference |
-Top-5 differences now: (1) grass albedo yellow vs TG green — every daytime frame (G3 palette question); (2) morning
+Top-5 differences now: (1) ~~grass albedo yellow vs TG green~~ fixed 2026-11-20 (green palette, LOOKDEV_G3); (2) morning
 mist mauve vs lavender-white and not luminous enough; (3) no clouds (noon and golden sky are flat gradients); (4)
 night slightly flat/low contrast and fully monochrome (TG keeps a little red in roofs); (5) golden hour: no trees, so
 no rim-lit canopy vs shaded glade — content, not lighting.
