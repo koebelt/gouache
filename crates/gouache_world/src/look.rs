@@ -209,7 +209,7 @@ impl Default for GrassLook {
             root_dark: 0.88,
             lod_full: 16.0,
             lod_end: 48.0,
-            spacing: 0.1,
+            spacing: 0.12,
             flowers: 0.35,
             flower_size: 0.08,
             flower_stem: [0.75, 1.0],

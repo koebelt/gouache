@@ -98,3 +98,5 @@ blades through cliff faces). Grass 0.6-0.7 m on a 0.07 m grid. Note: flowers rea
 sit among taller, denser grass (stems raised to 0.75-1.0 m so heads stay above).
 Follow-up (user: "not as dense, instead thicker"): 0.1 m grid, 8 cm blades. docs/shots/g3/grass_thick_blades.png
 (dense 0.07 m × 5 cm | 0.1 m × 8 cm | meadow close-up): same cover from above, broader leafy blades up close.
+Follow-up 2 (user: "bit less dense"): 0.12 m grid. docs/shots/g3/grass_less_dense.png (0.1 m | 0.12 m | meadow):
+airier up close, still full cover from above.
