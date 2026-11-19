@@ -85,6 +85,7 @@ _Last updated: 2026-11-20 (running day, ADR-020; G2 tagged, G3 in progress)._ Re
   presets Dawn…Night, day length, season, latitude, sun compass, moonlight), T pauses, saved with the scene; scenes
   without `look.time` start where their authored sun is (`TimeOfDay::matching_sun`). Keys remapped to the real
   sunrise/sunset; per-key fog tint, ground fog, scotopic night shift; stars + moon disc. Evidence docs/shots/tod/.
+- Done: brighter, golden evening (golden hour gold + brighter, sunset and dusk readable; LOOKDEV evening pass).
 - Done: green meadow palette (user choice; closes the G3 yellow-vs-green question; G1 scene unchanged).
 - Next: clouds, fireflies/lit windows, lavender-white morning mist, re-bench (3 new uniforms, sky-only star cost).
 

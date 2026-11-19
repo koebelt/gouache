@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 pub struct TodKey {
     /// Time of day in [0, 1) (0 = midnight, 0.5 = noon).
     pub t: f32,
-    /// Sun light tint.
+    /// Sun light tint (may exceed 1: a brighter, golden low sun at golden hour).
     pub sun_tint: [f32; 3],
     /// Moon light tint.
     pub moon_tint: [f32; 3],
@@ -202,12 +202,12 @@ impl TodSequence {
                 haze: 0.0008, bias: 1.0, stops: 0.0, fog: [0.0; 3], scotopic: 0.0 },
             K { t: 0.62, sun: [1.0, 0.92, 0.78], low: [0.76, 0.86, 1.0], high: [0.40, 0.58, 0.95], tint: [0.70, 0.82, 1.0],
                 haze: 0.0009, bias: 0.5, stops: 0.0, fog: [0.0; 3], scotopic: 0.0 },
-            K { t: 0.70, sun: [1.0, 0.78, 0.56], low: [1.0, 0.72, 0.80], high: [0.62, 0.52, 0.90], tint: [0.92, 0.70, 1.0],
-                haze: 0.0013, bias: -1.0, stops: 0.1, fog: [0.0; 3], scotopic: 0.0 },
-            K { t: 0.75, sun: [1.0, 0.58, 0.46], low: [1.0, 0.60, 0.74], high: [0.58, 0.44, 0.86], tint: [0.90, 0.62, 1.0],
-                haze: 0.0016, bias: -1.0, stops: 0.6, fog: [0.006, 1.5, 0.2], scotopic: 0.1 },
-            K { t: 0.80, sun: [0.9, 0.45, 0.45], low: [0.56, 0.46, 0.88], high: [0.26, 0.28, 0.76], tint: [0.72, 0.70, 1.0],
-                haze: 0.0014, bias: 0.0, stops: 1.3, fog: [0.008, 1.5, 0.2], scotopic: 0.5 },
+            K { t: 0.70, sun: [1.7, 1.15, 0.52], low: [1.0, 0.80, 0.52], high: [0.86, 0.72, 0.62], tint: [1.0, 0.84, 0.60],
+                haze: 0.0013, bias: -1.0, stops: 1.3, fog: [0.0; 3], scotopic: 0.0 },
+            K { t: 0.75, sun: [1.5, 0.86, 0.42], low: [1.0, 0.66, 0.50], high: [0.72, 0.54, 0.72], tint: [1.0, 0.78, 0.62],
+                haze: 0.0016, bias: -1.0, stops: 2.4, fog: [0.006, 1.5, 0.2], scotopic: 0.0 },
+            K { t: 0.80, sun: [0.9, 0.45, 0.45], low: [0.66, 0.54, 0.90], high: [0.32, 0.34, 0.80], tint: [0.78, 0.72, 1.0],
+                haze: 0.0014, bias: 0.0, stops: 2.3, fog: [0.008, 1.5, 0.2], scotopic: 0.35 },
             night(0.86),
         ];
         Self {

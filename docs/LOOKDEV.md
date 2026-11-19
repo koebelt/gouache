@@ -171,3 +171,11 @@ mist mauve vs lavender-white and not luminous enough; (3) no clouds (noon and go
 night slightly flat/low contrast and fully monochrome (TG keeps a little red in roofs); (5) golden hour: no trees, so
 no rim-lit canopy vs shaded glade — content, not lighting.
 Critic sub-agent not run (no `match` iteration; lighting-only comparison across different content).
+
+### Evening pass (2026-11-20, user: "dusk is too dark, as is golden hour; golden hour should be more gold")
+Before/after: docs/shots/tod/evening_before.png → evening_after.png (overview + meadow at 0.66/0.70/0.74/0.78/0.82).
+Cause: at golden hour the sun is 5-7° up (grazing on flat ground) and the keys kept near-day exposure; the lilac shade
+tints and a lilac upper sky turned the shade olive. Keys only (engine-wide, no scene tuning): golden 0.70 sun tint
+[1.7, 1.15, 0.52] (HDR: a brighter low sun), golden horizon/zenith/fog tint, +1.3 stops; sunset 0.75 orange-gold horizon,
++2.4 stops, no night shift; dusk 0.80 lighter violet sky, +2.3 stops, night shift 0.35. Deliberate departure from the
+TG capture (magenta golden hour) per the user's direction.
