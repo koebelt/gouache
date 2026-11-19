@@ -43,11 +43,12 @@ fn blade_point(b: Blade, vid: u32, for_shadow: bool) -> BladePoint {
         let s = frame.sun_dir.xyz;
         side_dir = normalize(vec3(-s.z, 0.0, s.x) + vec3(1e-4, 0.0, 0.0));
     }
-    // Lean outward from the clump + the shared foliage wind (ADR-018).
-    let wind = wind_at(b.pos.xz, b.seed, 0.0);
-    let bend = facing * gu.shape.w * (0.6 + 0.4 * g01(b.seed ^ 0x3u)) + wind.bend;
+    // Lean outward from the clump + this frame's wind and push (evaluated per plant in the spawn pass, ADR-021).
+    let rest = facing * gu.shape.w * (0.6 + 0.4 * g01(b.seed ^ 0x3u)) * (1.0 - 0.7 * b.pushed);
+    let bend = rest + vec3(b.bend.x, 0.0, b.bend.y);
     let lean = bend * t * t * b.height;
-    let up = vec3(0.0, b.height * t * (1.0 - 0.25 * t * dot(bend, bend)), 0.0);
+    // Keep the blade's length roughly constant: a laid-over blade gets lower, not longer.
+    let up = vec3(0.0, b.height * t * inverseSqrt(1.0 + 0.55 * t * dot(bend, bend)), 0.0);
     // Never thinner than ~1.5 px on screen: sub-pixel blades flicker under TAA jitter (stability test: shimmer was
     // ~3.5x the no-grass temporal noise with or without wind).
     var widen = 1.0;
@@ -65,7 +66,7 @@ fn blade_point(b: Blade, vid: u32, for_shadow: bool) -> BladePoint {
     o.p = b.pos + up + lean + side_dir * side * width;
     o.side_dir = side_dir;
     o.bend = bend;
-    o.gust = wind.gust;
+    o.gust = b.gust;
     o.to_cam = to_cam;
     o.t = t;
     o.side = side;
@@ -90,14 +91,19 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsO
     // grass reads as a stable textured surface instead of sub-pixel stripes.
     let near = 1.0 - smoothstep(10.0, 45.0, length(bp.to_cam));
     let blade_n = normalize(cross(bp.side_dir, normalize(vec3(0.0, 1.0, 0.0) + bp.bend * t)));
-    o.normal = normalize(vec3(0.0, 1.0, 0.0) * 0.75 + (blade_n * 0.25 + bp.side_dir * bp.side * 0.15) * near);
+    // Laid-over grass (wind waves, push) tilts the field's normal downwind at every distance: waves change the
+    // shading, not only the colour.
+    o.normal = normalize(vec3(0.0, 1.0, 0.0) * 0.75 + bp.bend * 0.3 + (blade_n * 0.25 + bp.side_dir * bp.side * 0.15) * near);
     let tint = unpack4x8unorm(b.tint).rgb;
     let tip = tint * gu.look.x * vec3(1.0 + gu.look.y, 1.0 + gu.look.y * 0.6, 1.0);
     let root = tint * gu.look.w;
     let avg = mix(root, tip, 0.6);
     o.color = mix(avg, mix(root, tip, smoothstep(0.0, 1.0, t)), 0.5 + 0.5 * near);
-    // Gusts lay the blades over and show their lighter sides: waves of light roll across the field.
-    o.color *= 1.0 + 0.22 * bp.gust * smoothstep(0.2, 1.0, t);
+    // Waves lay the blades over and show their lighter, silvery sides: bright waves roll across the field (stronger
+    // looking downwind, where the bent blades' backs face the camera). Pushed grass shows the same sheen.
+    let down = 0.75 + 0.25 * clamp(dot(normalize(vec2(gu.wind.x, gu.wind.y)), -normalize(bp.to_cam.xz + vec2(1e-4))), -1.0, 1.0);
+    let sheen = max(bp.gust * down, b.pushed * 0.6) * mix(0.6, smoothstep(0.1, 1.0, t), near);
+    o.color = mix(o.color, o.color * vec3(1.42, 1.4, 1.15) + vec3(0.03, 0.035, 0.012), sheen);
     o.t = mix(0.6, t, 0.5 + 0.5 * near);
     return o;
 }

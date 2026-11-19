@@ -136,6 +136,10 @@ struct Pipelines {
     flower_spawn: wgpu::ComputePipeline,
     flowers: wgpu::RenderPipeline,
     flower_shadow: wgpu::RenderPipeline,
+    /// Grass push field spring step (ADR-021).
+    grass_push: wgpu::ComputePipeline,
+    /// Wind lines over the tonemapped image (ADR-021).
+    wind_lines: wgpu::RenderPipeline,
     gi_update: wgpu::ComputePipeline,
     ssao: wgpu::ComputePipeline,
     lighting: wgpu::ComputePipeline,
@@ -176,6 +180,10 @@ pub struct Renderer {
     grass: Option<GrassGpu>,
     /// Wind clock: advances only while frames are not accumulating (still frames keep the grass still).
     wind_time: f32,
+    /// Grass pushers this frame (x, y, z, radius), at most `MAX_PUSHERS`.
+    pushers: Vec<[f32; 4]>,
+    /// Time of the last push step (s) for its dt.
+    push_time: Option<f32>,
     frame_index: u32,
     accum: u32,
     gi_cursor: u32,
@@ -284,12 +292,33 @@ struct GrassUniforms {
     fsize: [f32; 4],
     wind2: [f32; 4],
     stride: [f32; 4],
+    wind3: [f32; 4],
+    push: [f32; 4],
 }
 
-/// Blade capacity (32 B each).
+/// Push field uniforms (must match `PushUniforms` in grass_push.wgsl).
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct PushUniforms {
+    area: [f32; 4],
+    shift: [f32; 4],
+    count: [f32; 4],
+    pushers: [[f32; 4]; MAX_PUSHERS],
+}
+
+/// Blade capacity (`PLANT_BYTES` each).
 const GRASS_CAP: u32 = 400_000;
-/// Flower capacity (32 B each).
+/// Flower capacity (`PLANT_BYTES` each).
 const FLOWER_CAP: u32 = 60_000;
+/// Size of one `Blade` / `Flower` record (grass_common.wgsl).
+const PLANT_BYTES: u64 = 48;
+/// Push field: texels per side and texel size (m): a 32 m window around the focus (ADR-021).
+const PUSH_N: u32 = 128;
+const PUSH_TEXEL: f32 = 0.25;
+/// Maximum pushers per frame (grass_push.wgsl).
+pub const MAX_PUSHERS: usize = 8;
+/// Wind line slots (wind_lines.wgsl draws `lines × WIND_LINE_SLOTS` instances).
+const WIND_LINE_SLOTS: u32 = 16;
 
 /// GPU resources of the grass (ADR-017): the CPU grass field and heights, the per-frame blade list and its indirect
 /// draw arguments.
@@ -305,6 +334,12 @@ struct GrassGpu {
     flowers: wgpu::Buffer,
     fargs: wgpu::Buffer,
     uniforms: wgpu::Buffer,
+    /// Push field ping-pong (rgba16float: displacement xy, velocity zw), its uniforms, which one is current, and the
+    /// window origin in whole texels (scrolls with the focus).
+    push: [wgpu::TextureView; 2],
+    push_uniforms: wgpu::Buffer,
+    push_cur: std::cell::Cell<usize>,
+    push_origin: std::cell::Cell<Option<[i32; 2]>>,
 }
 
 /// Vertex and tile-list buffers for `cap` rock tiles.
@@ -433,6 +468,8 @@ impl Renderer {
             rocks: None,
             grass: None,
             wind_time: 0.0,
+            pushers: Vec::new(),
+            push_time: None,
             profiler,
             filter_steps,
             settings,
@@ -466,7 +503,7 @@ impl Renderer {
             w,
             h,
             wgpu::TextureFormat::Rgba8Unorm,
-            U::STORAGE_BINDING | U::COPY_SRC | U::TEXTURE_BINDING,
+            U::STORAGE_BINDING | U::COPY_SRC | U::TEXTURE_BINDING | U::RENDER_ATTACHMENT,
         );
         let (hw, hh) = (w.div_ceil(2), h.div_ceil(2));
         let half = |label: &str, f: wgpu::TextureFormat| view(&tex2d(d, label, hw, hh, f, st));
@@ -718,7 +755,45 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
+        let wlm = lib.module(d, "wind_lines.wgsl")?;
+        let wind_lines = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("wind_lines"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &wlm,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleStrip,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Greater),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &wlm,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::COLOR,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
         Ok(Pipelines {
+            grass_push: compute(lib, "grass_push.wgsl")?,
+            wind_lines,
             flower_spawn,
             flowers,
             flower_shadow,
@@ -994,7 +1069,7 @@ impl Renderer {
         let field_t = tex2d(d, "grass_field", n, n, wgpu::TextureFormat::Rgba8UnormSrgb, usage);
         let blades = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("grass_blades"),
-            size: u64::from(GRASS_CAP) * 32,
+            size: u64::from(GRASS_CAP) * PLANT_BYTES,
             usage: wgpu::BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
@@ -1006,7 +1081,7 @@ impl Renderer {
         });
         let flowers = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("flowers"),
-            size: u64::from(FLOWER_CAP) * 32,
+            size: u64::from(FLOWER_CAP) * PLANT_BYTES,
             usage: wgpu::BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
@@ -1022,7 +1097,28 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let push_usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING;
+        let push = [0, 1].map(|i| {
+            view(&tex2d(
+                d,
+                if i == 0 { "grass_push_a" } else { "grass_push_b" },
+                PUSH_N,
+                PUSH_N,
+                wgpu::TextureFormat::Rgba16Float,
+                push_usage,
+            ))
+        });
+        let push_uniforms = d.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("grass_push_uniforms"),
+            size: std::mem::size_of::<PushUniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         self.grass = Some(GrassGpu {
+            push,
+            push_uniforms,
+            push_cur: std::cell::Cell::new(0),
+            push_origin: std::cell::Cell::new(None),
             n,
             grid: [origin[0], origin[1], cell],
             height_view: view(&height),
@@ -1077,6 +1173,12 @@ impl Renderer {
     /// show a moment of the gusts.
     pub fn set_wind_time(&mut self, t: f32) {
         self.wind_time = t;
+    }
+
+    /// Bodies that push the grass aside this frame (x, y, z, radius m; at most `MAX_PUSHERS`, extra ones ignored).
+    /// The grass springs back once they leave (ADR-021).
+    pub fn set_pushers(&mut self, pushers: &[[f32; 4]]) {
+        self.pushers = pushers.iter().take(MAX_PUSHERS).copied().collect();
     }
 
     /// Brush cursor ring drawn on surfaces: (world x, z, radius), or `None` to hide it.
@@ -1347,14 +1449,70 @@ impl Renderer {
             let side = (2.0 * radius / (gl.spacing * stride)).ceil() as u32 + 1;
             let fside = (2.0 * radius / (gl.flower_spacing * stride)).ceil() as u32 + 1;
             let wl = &look.wind;
-            let (ws, wc) = wl.dir_deg.to_radians().sin_cos();
+            let wind = gouache_world::WindState::at(wl, self.wind_time);
+            // Push field: a window of whole texels centred on the focus; the spring steps with real time, still
+            // frames (shots) jump to the settled state.
+            let origin = [
+                (cam.target[0] / PUSH_TEXEL).floor() as i32 - PUSH_N as i32 / 2,
+                (cam.target[2] / PUSH_TEXEL).floor() as i32 - PUSH_N as i32 / 2,
+            ];
+            let shift =
+                g.push_origin.get().map_or([PUSH_N as i32; 2], |o| [origin[0] - o[0], origin[1] - o[1]]);
+            g.push_origin.set(Some(origin));
+            let dt = match self.push_time {
+                Some(t0) if !still => (time_s - t0).clamp(0.0, 0.1),
+                _ => 0.0,
+            };
+            self.push_time = Some(time_s);
+            let mut pushers = [[0.0; 4]; MAX_PUSHERS];
+            for (dst, src) in pushers.iter_mut().zip(&self.pushers) {
+                *dst = *src;
+            }
+            let push_area =
+                [origin[0] as f32 * PUSH_TEXEL, origin[1] as f32 * PUSH_TEXEL, PUSH_TEXEL, PUSH_N as f32];
+            let pu = PushUniforms {
+                area: push_area,
+                shift: [shift[0] as f32, shift[1] as f32, dt, if still { 1.0 } else { 0.0 }],
+                count: [self.pushers.len() as f32, 0.0, 0.0, 0.0],
+                pushers,
+            };
+            ctx.queue.write_buffer(&g.push_uniforms, 0, bytemuck::bytes_of(&pu));
+            let (prev, cur) = (g.push_cur.get(), 1 - g.push_cur.get());
+            g.push_cur.set(cur);
+            {
+                let bg = self.bind(
+                    d,
+                    &self.pipes.grass_push.get_bind_group_layout(0),
+                    &[
+                        g.push_uniforms.as_entire_binding(),
+                        wgpu::BindingResource::TextureView(&g.push[prev]),
+                        wgpu::BindingResource::TextureView(&g.push[cur]),
+                    ],
+                );
+                let mut p = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("grass_push"),
+                    timestamp_writes: None,
+                });
+                p.set_pipeline(&self.pipes.grass_push);
+                p.set_bind_group(0, &bg, &[]);
+                p.dispatch_workgroups(PUSH_N.div_ceil(8), PUSH_N.div_ceil(8), 1);
+            }
+            // Wind lines fade out at night (they are drawn after tonemapping, unlit).
+            let lines_light = 1.0 - 0.85 * night[0].clamp(0.0, 1.0);
             let u = GrassUniforms {
                 grid: [g.grid[0], g.grid[1], g.grid[2], g.n as f32],
                 area: [cam.target[0], cam.target[2], radius, gl.spacing],
                 shape: [gl.height[0], gl.height[1], gl.width * zoom, gl.lean],
                 look: [gl.tip_light, gl.tip_warm, gl.jitter, gl.root_dark],
-                wind: [wc, ws, wl.strength, self.wind_time],
+                wind: [wind.dir[0], wind.dir[1], wind.strength, self.wind_time],
                 wind2: [wl.gust, wl.gust_size, wl.gust_speed, wl.flutter],
+                wind3: [
+                    wl.lines,
+                    lines_light,
+                    (wl.lines.clamp(0.0, 1.0) * WIND_LINE_SLOTS as f32).ceil(),
+                    0.0,
+                ],
+                push: push_area,
                 stride: [stride, stride, fade, 0.0],
                 lod: [gl.lod_full * zoom, gl.lod_end * zoom, side as f32, GRASS_CAP as f32],
                 flowers: [gl.flower_spacing, gl.flowers, gl.flower_size * zoom.sqrt(), FLOWER_CAP as f32],
@@ -1364,18 +1522,20 @@ impl Renderer {
             // Indirect args: 9 strip vertices per blade, 66 per flower; the spawn pass counts instances.
             ctx.queue.write_buffer(&g.args, 0, bytemuck::cast_slice(&[9u32, 0, 0, 0]));
             ctx.queue.write_buffer(&g.fargs, 0, bytemuck::cast_slice(&[66u32, 0, 0, 0]));
-            let bg = self.bind(
-                d,
-                &self.pipes.grass_spawn.get_bind_group_layout(0),
-                &[
-                    ub.clone(),
-                    g.uniforms.as_entire_binding(),
-                    wgpu::BindingResource::TextureView(&g.height_view),
-                    wgpu::BindingResource::TextureView(&g.field_view),
-                    g.blades.as_entire_binding(),
-                    g.args.as_entire_binding(),
+            let tv = |v| wgpu::BindingResource::TextureView(v);
+            let bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("grass_spawn"),
+                layout: &self.pipes.grass_spawn.get_bind_group_layout(0),
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: ub.clone() },
+                    wgpu::BindGroupEntry { binding: 1, resource: g.uniforms.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 2, resource: tv(&g.height_view) },
+                    wgpu::BindGroupEntry { binding: 3, resource: tv(&g.field_view) },
+                    wgpu::BindGroupEntry { binding: 4, resource: g.blades.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 5, resource: g.args.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 8, resource: tv(&g.push[cur]) },
                 ],
-            );
+            });
             let mut p = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("grass_spawn"),
                 timestamp_writes: None,
@@ -1400,6 +1560,7 @@ impl Renderer {
                     },
                     wgpu::BindGroupEntry { binding: 6, resource: g.flowers.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 7, resource: g.fargs.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 8, resource: tv(&g.push[cur]) },
                 ],
             });
             p.set_pipeline(&self.pipes.flower_spawn);
@@ -1805,6 +1966,41 @@ impl Renderer {
             p.set_pipeline(&self.pipes.tonemap);
             p.set_bind_group(0, &bg, &[]);
             p.dispatch_workgroups(groups.0, groups.1, 1);
+        }
+        // Wind lines over the tonemapped image, depth-tested against the scene (ADR-021).
+        if let Some(g) = &self.grass
+            && look.wind.lines > 0.0
+            && look.wind.strength > 0.0
+        {
+            let bg = self.bind(
+                d,
+                &self.pipes.wind_lines.get_bind_group_layout(0),
+                &[
+                    self.uniforms.as_entire_binding(),
+                    g.uniforms.as_entire_binding(),
+                    wgpu::BindingResource::TextureView(&g.height_view),
+                ],
+            );
+            let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("wind_lines"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &t.ldr_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &t.depth,
+                    depth_ops: None,
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            p.set_pipeline(&self.pipes.wind_lines);
+            p.set_bind_group(0, &bg, &[]);
+            p.draw(0..114, 0..WIND_LINE_SLOTS);
         }
         if let Some(p) = &self.profiler {
             p.resolve(&mut enc);

@@ -1,6 +1,6 @@
 # Progress
 
-_Last updated: 2026-11-20 (running day, ADR-020; G2 tagged, G3 in progress)._ Resume: read this, then DECISIONS.md and LOOKDEV.md.
+_Last updated: 2026-11-20 (BotW-style wind, ADR-021; G2 tagged, G3 in progress)._ Resume: read this, then DECISIONS.md and LOOKDEV.md.
 
 ## Current phase: PHASE 1A — G2 terrain & brushes (G1 approved and tagged `g1`, 2026-11-17)
 
@@ -96,8 +96,10 @@ _Last updated: 2026-11-20 (running day, ADR-020; G2 tagged, G3 in progress)._ Re
    G3 in progress (docs/LOOKDEV_G3.md, ADR-017): research note; CPU grass field + `TerrainQuery::grass`; GPU blade
    spawn + indirect draw (clumps, wind, LOD by focus); live editing; anti-shimmer (stability 0.0230 → 0.0146);
    blade + flower shadows; flowers v1 (4 species in drifts); taller grass, organic flower stems, shared foliage wind
-   + editor Wind panel (ADR-018); near shadow cascade + foliage shadows, zoom LOD without reshuffle (ADR-019). Next: trample/push texture, density brush, flower read
-   at mid range, re-bench (editor window was open).
+   + editor Wind panel (ADR-018); near shadow cascade + foliage shadows, zoom LOD without reshuffle (ADR-019);
+   BotW-style wind rework (ADR-021: wandering wind state, rolling waves + spring response, push field — the editor
+   cursor parts the grass —, sheen, wind lines; LOOKDEV_G3 last section). Next: BotW reference frames for a match
+   pass (user), stronger mid-range waves, cloud shadows, foliage motion vectors, density brush, flower read at mid range.
 2. Perf: 6.85 ms at 1080p vs ≤4 ms working budget (docs/BENCH.md); 0.25 m terrain mesh gen 53 ms (full rebuilds only on
    undo/redo).
 3. Editor: egui dev panel (look/TOD/brush sliders), in-window frame-time overlay, render scale for HiDPI.

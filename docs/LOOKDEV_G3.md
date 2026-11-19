@@ -61,3 +61,19 @@ flowers and spikes rearrange | new: everything stays put).
 Remaining: in the lit image blade shadows stay subtle at golden hour (strong warm ambient fill) — the shadow view shows
 them clearly; judge with the user.
 
+
+## User request: "rework the grass and wind system, as close as possible to BotW" (2026-11-20, ADR-021)
+What changed: world wind state (wandering direction, breathing strength); rolling waves (stretched, warped, advected
+noise) with spring lag/overshoot and rustle; per-plant motion computed once in the spawn pass; push field (grass parts
+around the editor cursor and springs back); silvery sheen + normal tilt on laid-over grass; wind lines.
+Evidence (g2_pass, ochre-pink evening sky of the scene's authored time):
+- docs/shots/g3/wind_waves_botw.png — overview at wind times 0, 1, 2 s: lighter bands sweep across the field.
+- docs/shots/g3/grass_push.png — no push | a 0.6 m pusher in the near grass: blades part outward, ground shows inside.
+- docs/shots/g3/wind_lines.png — meadow at 0 s and 3 s: thin streaks riding the wind (first try was 20 thick lines
+  crossing the lens; now ≤ 8, ~1.3 px, kept away from the camera).
+Top differences vs the BotW look as we understand it (no reference frames on disk — judge with the user):
+1. Waves are still subtle from the overview (≈ 15-20 % brightening); BotW's bands read more strongly at mid range.
+2. Blades are long and individually drawn; BotW's field reads as a shorter, softer mass of colour.
+3. No cloud shadows rolling with the wind (BotW's fields get large moving dark patches too).
+4. Wind lines are pure white strokes; BotW's have a soft glow and are a little thicker near the player.
+5. No motion vectors: under TAA fast rustle softens.

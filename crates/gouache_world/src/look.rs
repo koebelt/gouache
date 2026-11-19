@@ -108,7 +108,9 @@ impl Default for Look {
     }
 }
 
-/// Wind over the foliage (ADR-018): a steady lean plus gust fronts that travel downwind, and a per-plant flutter.
+/// Wind over the world (ADR-018, reworked by ADR-021): a prevailing direction that wanders over time, a strength that
+/// breathes, long rolling waves that sweep downwind across fields, per-plant rustle, and visible wind lines. The
+/// time-varying state is `crate::wind::WindState` (CPU truth that gameplay and the GPU share).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WindLook {
@@ -116,14 +118,19 @@ pub struct WindLook {
     pub dir_deg: f32,
     /// Strength (lean of a plant's top per unit height at full gust); 0 = calm.
     pub strength: f32,
-    /// Gustiness 0..1 (how strongly the gust fronts stand out over the steady lean).
+    /// Gustiness 0..1: how strongly the rolling waves stand out over the steady lean (and how much the strength
+    /// breathes over time).
     pub gust: f32,
-    /// Spacing of gust fronts (m).
+    /// Wavelength of the rolling waves along the wind (m); they are ~3x wider across it.
     pub gust_size: f32,
-    /// Speed of the gust fronts (m/s).
+    /// Speed of the rolling waves (m/s).
     pub gust_speed: f32,
-    /// Per-plant flutter amount.
+    /// Per-plant rustle amount.
     pub flutter: f32,
+    /// How far the direction wanders around `dir_deg` over time (degrees, ±).
+    pub wander: f32,
+    /// Wind lines: amount of white streaks riding the wind (0 = none, 1 = many).
+    pub lines: f32,
 }
 
 impl WindLook {
@@ -135,7 +142,16 @@ impl WindLook {
 
 impl Default for WindLook {
     fn default() -> Self {
-        Self { dir_deg: 30.0, strength: 0.45, gust: 0.7, gust_size: 9.0, gust_speed: 4.0, flutter: 0.25 }
+        Self {
+            dir_deg: 30.0,
+            strength: 0.45,
+            gust: 0.7,
+            gust_size: 14.0,
+            gust_speed: 5.0,
+            flutter: 0.25,
+            wander: 20.0,
+            lines: 0.5,
+        }
     }
 }
 

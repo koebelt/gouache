@@ -30,6 +30,7 @@ cargo deny check                                           # licenses/advisories
 cargo build --release -p gouache_editor && ./target/release/gouache_editor [bookmark.json]  # window
 GOUACHE_EDITOR_EXIT_AFTER=120 ./target/release/gouache_editor              # editor smoke test
 GOUACHE_EDITOR_TOD=0.95 ./target/release/gouache_editor  # start paused at a time of day (editor runs a day, ADR-020)
+GOUACHE_WIND_TIME=1.5 GOUACHE_PUSH="x,y,z,r" ./target/release/gouache_cli shot …  # wind moment, grass push (ADR-021)
 GOUACHE_STABILITY_TOD=0.42 GOUACHE_STABILITY_TOD_STEP=5e-5 ./target/release/gouache_cli stability …  # moving sun
 ```
 Shaders hot-reload from `assets/shaders/` (`GOUACHE_SHADERS` overrides the path). `GOUACHE_GI=probes|screen`
@@ -39,7 +40,7 @@ picks the primary GI (default screen, ADR-010).
 ```
 crates/gouache_math      f64 WorldPos, TileCoord quadtree, PCG32/hash, Catmull-Rom, MeshData   [no GPU]
 crates/gouache_procgen   gradient noise/fBm, Heightfield + terrain colouring                    [no GPU]
-crates/gouache_world     SceneDoc, Look (+ resolved()), Bookmark, tod (keyframes, solar sun)        [no GPU]
+crates/gouache_world     SceneDoc, Look (+ resolved()), Bookmark, tod (keyframes, solar sun), wind  [no GPU]
 crates/gouache_buildings beveled primitives, scene_build (intent -> meshes)                        [no GPU]
 crates/gouache_paint     procedural materials/palettes (stub)
 crates/gouache_render    wgpu renderer: context, shader lib (#import + hot reload), volume (CPU SDF
@@ -49,6 +50,7 @@ crates/gouache_cli       shot / contact / match (metrics.rs, matcher.rs) / golde
 assets/shaders/          WGSL: common, atmosphere (sky gradient), sky_sh, shadow, gbuffer, half_geo,
                          gi_common, sdf_common, gi_update (probes), ssao (GTAO), ssgi_trace/temporal/filter,
                          lighting, accumulate (TAA), exposure_reduce, bloom_down/up, tonemap (AgX), blit
+                         grass_common/grass_spawn/grass/flowers, grass_push (push spring), wind_lines (post)
 scenes/  bookmarks/      committed JSON scene docs and camera bookmarks
 docs/reference/          reference images (git-ignored, local only) + <name>.match.json (committed)
 docs/shots/              match iterations (iter_* ignored), side-by-sides referenced from LOOKDEV

@@ -60,7 +60,7 @@ fn stem_of(f: Flower) -> Stem {
     let curl = (g01(f.seed ^ 0x42u) - 0.5) * 0.25;
     let side = vec3(-lean_dir.z, 0.0, lean_dir.x);
     let h = f.height;
-    let wind = wind_at(f.pos.xz, f.seed, 0.25).bend;
+    let wind = vec3(f.bend.x, 0.0, f.bend.y);
     var st: Stem;
     st.p0 = f.pos;
     st.p1 = f.pos + vec3(0.0, h * 0.4, 0.0) + lean_dir * h * lean * 0.15 + side * h * curl;

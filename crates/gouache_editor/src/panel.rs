@@ -251,15 +251,17 @@ fn time_ui(ui: &mut egui::Ui, time: &mut TimeOfDay, clock: &mut DayClock) {
     });
 }
 
-/// Foliage wind (ADR-018): live, saved with the scene (Cmd/Ctrl+S).
+/// World wind (ADR-018, ADR-021): live, saved with the scene (Cmd/Ctrl+S).
 fn wind_ui(ui: &mut egui::Ui, w: &mut WindLook) {
     ui.collapsing("Wind", |ui| {
         ui.add(egui::Slider::new(&mut w.strength, 0.0..=1.5).text("Strength"));
         ui.add(egui::Slider::new(&mut w.dir_deg, 0.0..=360.0).text("Direction").suffix("°"));
-        ui.add(egui::Slider::new(&mut w.gust, 0.0..=1.0).text("Gusts"));
-        ui.add(egui::Slider::new(&mut w.gust_speed, 0.5..=12.0).text("Gust speed").suffix(" m/s"));
-        ui.add(egui::Slider::new(&mut w.gust_size, 3.0..=30.0).text("Gust size").suffix(" m"));
-        ui.add(egui::Slider::new(&mut w.flutter, 0.0..=1.0).text("Flutter"));
+        ui.add(egui::Slider::new(&mut w.wander, 0.0..=90.0).text("Wander").suffix("°"));
+        ui.add(egui::Slider::new(&mut w.gust, 0.0..=1.0).text("Waves"));
+        ui.add(egui::Slider::new(&mut w.gust_speed, 0.5..=12.0).text("Wave speed").suffix(" m/s"));
+        ui.add(egui::Slider::new(&mut w.gust_size, 3.0..=40.0).text("Wavelength").suffix(" m"));
+        ui.add(egui::Slider::new(&mut w.flutter, 0.0..=1.0).text("Rustle"));
+        ui.add(egui::Slider::new(&mut w.lines, 0.0..=1.0).text("Wind lines"));
         if ui.button("Calm").clicked() {
             w.strength = 0.0;
         }

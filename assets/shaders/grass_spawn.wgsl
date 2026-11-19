@@ -20,6 +20,23 @@ struct Args {
 @group(0) @binding(5) var<storage, read_write> args: Args;
 @group(0) @binding(6) var<storage, read_write> flowers: array<Flower>;
 @group(0) @binding(7) var<storage, read_write> fargs: Args;
+// Push field (ADR-021): xy = horizontal displacement of a plant's top per unit height, zw = its velocity.
+@group(0) @binding(8) var t_push: texture_2d<f32>;
+
+// Push displacement at `xz` (bilinear; zero outside the field).
+fn push_at(xz: vec2<f32>) -> vec2<f32> {
+    let n = gu.push.w;
+    if (n < 1.0) { return vec2(0.0); }
+    let g = (xz - gu.push.xy) / gu.push.z - 0.5;
+    if (any(g < vec2(0.0)) || any(g > vec2(n - 1.001))) { return vec2(0.0); }
+    let i = vec2<i32>(floor(g));
+    let f = fract(g);
+    let a = textureLoad(t_push, i, 0).xy;
+    let b = textureLoad(t_push, i + vec2(1, 0), 0).xy;
+    let c = textureLoad(t_push, i + vec2(0, 1), 0).xy;
+    let d = textureLoad(t_push, i + vec2(1, 1), 0).xy;
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
 
 fn texel(xz: vec2<f32>) -> vec4<f32> {
     let n = gu.grid.w;
@@ -118,6 +135,13 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     b.width = width;
     b.tint = pack_tint(tint);
     b.seed = h0;
+    // Motion this frame: the world wind + the push field (pushed grass lies over, the wind still stirs it a little).
+    let wind = wind_at(xz, h0, 0.0, height);
+    let push = push_at(xz);
+    let pushed = clamp(length(push) / 1.2, 0.0, 1.0);
+    b.bend = wind.bend.xz * (1.0 - 0.6 * pushed) + push;
+    b.gust = wind.gust;
+    b.pushed = pushed;
     blades[idx] = b;
 }
 
@@ -175,6 +199,12 @@ fn spawn_flowers(@builtin(global_invocation_id) gid: vec3<u32>) {
     fl.size = gu.flowers.z * mix(0.75, 1.25, g01(ghash(h0 ^ 0x3u)));
     fl.species = species;
     fl.seed = h0;
+    let wind = wind_at(xz, h0, 0.25, fl.height);
+    let push = push_at(xz);
+    let pushed = clamp(length(push) / 1.2, 0.0, 1.0);
+    fl.bend = wind.bend.xz * (1.0 - 0.6 * pushed) + push * 0.8;
+    fl.gust = wind.gust;
+    fl.pushed = pushed;
     flowers[idx] = fl;
 }
 

@@ -312,6 +312,20 @@ pub(crate) fn render_shot(
     if let Some(t) = std::env::var("GOUACHE_WIND_TIME").ok().and_then(|v| v.parse().ok()) {
         r.set_wind_time(t);
     }
+    // GOUACHE_PUSH="x,y,z,r;x,y,z,r" pushes the grass aside (ADR-021; shots show the settled state).
+    if let Ok(v) = std::env::var("GOUACHE_PUSH") {
+        let mut pushers = Vec::new();
+        for item in v.split(';').filter(|s| !s.trim().is_empty()) {
+            let p: Vec<f32> = item
+                .split(',')
+                .map(|x| x.trim().parse())
+                .collect::<Result<_, _>>()
+                .context("GOUACHE_PUSH")?;
+            anyhow::ensure!(p.len() == 4, "GOUACHE_PUSH needs x,y,z,r per pusher");
+            pushers.push([p[0], p[1], p[2], p[3]]);
+        }
+        r.set_pushers(&pushers);
+    }
     // GOUACHE_BRUSH="x,z,radius" draws the editor's brush ring (documentation shots).
     if let Ok(b) = std::env::var("GOUACHE_BRUSH") {
         let v: Vec<f32> =

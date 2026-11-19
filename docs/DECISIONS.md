@@ -367,3 +367,36 @@ in docs/shots/tmp/tod/sheet.png (git-ignored: reference pixels). Stability (g3_m
 0.0094 mean |ΔY|/frame with the sun still and at the real day speed (5e-5/frame); 0.0099 at 60× speed.
 **Not yet.** Clouds, fireflies, lit windows, per-theme grading; morning mist is mauve where TG's is lavender-white;
 the yellow grass palette (G3 open question) dominates every daytime comparison.
+
+## ADR-021 BotW-style world wind: wandering wind state, rolling waves, push field, wind lines (accepted, 2026-11-20)
+**Context.** User: "rework the grass and wind system; as close as possible to Zelda BotW". Sources are public only
+(community analyses, the 2017 GDC talks' published summaries, play observation; docs/STUDY/NATURE.md §1): BotW's
+wind is one world-wide gameplay quantity (fire spread, gliding), it shows as long waves rolling over fields with a
+lighter sheen, grass parts around bodies and springs back, and thin white wind lines (some curling into a loop)
+ride it. No shipped code or data of that game was examined (clean-room rule 0.5).
+**Decision.**
+1. *Wind is world state on the CPU* (`gouache_world::wind::WindState::at(look, t)`): the direction wanders ±`wander`
+   degrees around `dir_deg` and the strength breathes ±35 % × gustiness over tens of seconds (incommensurate sines,
+   `libm`: deterministic, stateless, identical on every client). The GPU receives the current state; gameplay reads
+   the same function.
+2. *Rolling waves* replace ADR-018's sine fronts: value noise stretched 3× across the wind, scrolled downwind at
+   `gust_speed`, domain-warped so bands bend and break up (`wind_wave`). Plants respond as springs: they sample the
+   wave `0.08 + 0.3 h` s late (tall plants lag) and overshoot it (`+0.55 × (now − 0.45 s ago)`: they swing back past
+   rest after a wave), plus a height-dependent sway and a fast tip flick inside waves.
+3. *Motion is evaluated once per plant* in the spawn compute pass and stored in the blade/flower record (now 48 B:
+   `bend`, `gust`, `pushed`); vertex and shadow passes only read it (the new wind is ~9 noise lookups: per vertex it
+   would cost 9× more).
+4. *Push field*: a 128² rgba16float ping-pong (0.25 m texels, a 32 m window around the focus, scrolled in whole
+   texels) holds each texel's tip displacement and velocity. Up to 8 pushers (`Renderer::set_pushers`; the editor
+   cursor now, characters later) lay grass outward at once; released grass springs back (k 36, ζ ≈ 0.4: one small
+   overshoot). Still frames jump to the settled state (shots: `GOUACHE_PUSH`).
+5. *Shading*: laid-over grass (waves or push) shows a lighter, silvery sheen (stronger looking downwind) and tilts the
+   field normal downwind at every distance, so waves read from an overview, not only up close.
+6. *Wind lines* (`wind_lines.wgsl`): up to 16 stateless slots × `lines` amount, each a 56-segment ribbon that draws on
+   from its head, meanders downwind 2-3 m long, 40 % curl through one vertical loop (prolate cycloid), then erases from
+   its tail. Drawn after tonemapping (display white, premultiplied), depth-tested, faded near the lens and at night.
+**Cost.** g3_meadow 1080p p50 17.26 → 17.07 ms (noise); push step and line draw are not separately timed.
+**Not yet.** No motion vectors for foliage (TAA softens fast waves); lines need grass to be installed (they read its
+heightfield); pushers ignore height (a flying body still parts grass); cutting/burning grass, cloud shadows on the
+waves and wind-carried petals/leaves are future work. No BotW reference frames exist in docs/reference, so there is no
+side-by-side yet.

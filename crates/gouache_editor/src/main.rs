@@ -67,6 +67,9 @@ impl OrbitCamera {
     }
 }
 
+/// Radius (m) of the body the cursor pushes through the grass (about a character's legs).
+const CURSOR_PUSH_RADIUS: f32 = 0.45;
+
 /// Input accumulated from window events since the last frame (ECS resource).
 #[derive(Resource, Default, Debug)]
 struct InputState {
@@ -340,6 +343,10 @@ impl Running {
             self.sculptor.hf.raycast(o, d, 600.0)
         });
         self.renderer.set_brush(hit.map(|p| [p.x, p.z, self.sculptor.radius]));
+        // The cursor walks through the grass like a character: it parts around the hit point and springs back once
+        // the cursor moves on (ADR-021).
+        let pushers: Vec<[f32; 4]> = hit.map(|p| [p.x, p.y, p.z, CURSOR_PUSH_RADIUS]).into_iter().collect();
+        self.renderer.set_pushers(&pushers);
         let mut rows = Vec::new();
         let mut changed = false;
         match (dragging, hit) {

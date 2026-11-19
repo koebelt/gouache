@@ -5,13 +5,15 @@ struct GrassUniforms {
     area: vec4<f32>,    // spawn area: centre x, centre z, radius (m), cell spacing (m)
     shape: vec4<f32>,   // blade height min, max (m), width (m), lean
     look: vec4<f32>,    // tip lightening, tip warmth, per-clump jitter, root darkening
-    wind: vec4<f32>,    // direction x, direction z, strength, time (s) — shared foliage wind (Look.wind)
+    wind: vec4<f32>,    // direction x, direction z, strength now, time (s) — world wind (WindState, ADR-021)
     lod: vec4<f32>,     // full-density distance, end distance (m), cells per side, capacity
     flowers: vec4<f32>, // cell spacing (m), drift coverage 0..1, head size (m), capacity
     fsize: vec4<f32>,   // stem height min, max (m), cells per side, -
-    wind2: vec4<f32>,   // gustiness 0..1, gust size (m), gust speed (m/s), flutter
+    wind2: vec4<f32>,   // gustiness 0..1, wave length (m), wave speed (m/s), rustle
     stride: vec4<f32>,  // zoom LOD: x grass cell stride, y flower cell stride (powers of 2), z fade 0..1 of the cells
                         // that the next level drops, w unused
+    wind3: vec4<f32>,   // wind lines: x amount 0..1, y brightness, z line count, w unused
+    push: vec4<f32>,    // push field: origin x, origin z, texel (m), texels per side (0 = none)
 };
 
 // Zoom LOD on a fixed world grid: a level visits every `stride`-th cell, so coarser levels keep exactly the blades
@@ -25,7 +27,9 @@ fn level_keep(cell: vec2<i32>, stride: i32, fade: f32, h: u32) -> f32 {
     return clamp((1.0 - fade - t * 0.75) / 0.25, 0.0, 1.0);
 }
 
-// One blade: base position + height, then yaw, width, packed linear tint (rgba8), seed.
+// One blade: base position + height, then yaw, width, packed linear tint (rgba8), seed, and its motion this frame
+// (evaluated once per plant in the spawn pass, ADR-021): bend = horizontal lean of the tip per unit height from wind +
+// push, gust = wave intensity here (sheen), pushed = how laid-over by pushers 0..1.
 struct Blade {
     pos: vec3<f32>,
     height: f32,
@@ -33,9 +37,12 @@ struct Blade {
     width: f32,
     tint: u32,
     seed: u32,
+    bend: vec2<f32>,
+    gust: f32,
+    pushed: f32,
 };
 
-// One flower: base position + stem height, yaw, head size, species index, seed.
+// One flower: base position + stem height, yaw, head size, species index, seed, motion (as for blades).
 struct Flower {
     pos: vec3<f32>,
     height: f32,
@@ -43,6 +50,9 @@ struct Flower {
     size: f32,
     species: u32,
     seed: u32,
+    bend: vec2<f32>,
+    gust: f32,
+    pushed: f32,
 };
 
 fn ghash(v: u32) -> u32 {
@@ -76,32 +86,47 @@ fn wnoise2(p: vec2<f32>, salt: u32) -> f32 {
 struct Wind {
     // Horizontal bend (lean per unit plant height) at the plant's top.
     bend: vec3<f32>,
-    // Gust intensity 0..1 here and now (grass brightens under gusts: rolling waves read across a field).
+    // Wave intensity 0..1 here and now (laid-over grass shows a lighter sheen: bright waves roll across a field).
     gust: f32,
 };
 
-// Wind at world position `xz` for a plant with hash `seed` and stiffness 0..1 (1 = rigid).
-// Steady lean + gust fronts that travel downwind (wavy, patchy: a travelling sine pulse broken up by drifting noise)
-// + per-plant flutter, stronger inside gusts.
-fn wind_at(xz: vec2<f32>, seed: u32, stiffness: f32) -> Wind {
+// Rolling wind waves (ADR-021) at `xz`, time `t`: 0..1. Long soft bands across the wind (value noise stretched 3x
+// across it) that scroll downwind and slowly bend and break up (domain warp), so gusts sweep over a field like
+// waves over water instead of marching in parallel stripes.
+fn wind_wave(xz: vec2<f32>, t: f32) -> f32 {
+    let dir = vec2(gu.wind.x, gu.wind.y);
+    let perp = vec2(-dir.y, dir.x);
+    let size = max(gu.wind2.y, 1.0);
+    var q = vec2((dot(xz, dir) - gu.wind2.z * t) / size, dot(xz, perp) / (size * 3.0));
+    let warp = wnoise2(q * vec2(0.35, 0.8) + vec2(0.0, t * 0.04), 0x31u) - 0.5;
+    q.x += warp * 1.2;
+    let n = 0.65 * wnoise2(q, 0x91u) + 0.35 * wnoise2(q * 2.3 + vec2(7.1, 3.7), 0x92u);
+    return smoothstep(0.38, 0.78, n);
+}
+
+// Wind at world position `xz` for a plant with hash `seed`, stiffness 0..1 (1 = rigid) and height `h` (m).
+// Steady lean + rolling waves + spring response (taller plants lag the wave and swing back past rest after it
+// passes) + rustle (a per-plant sway that grows inside waves). One field for every plant (ADR-018).
+fn wind_at(xz: vec2<f32>, seed: u32, stiffness: f32, h: f32) -> Wind {
     var w: Wind;
     let dir = vec2(gu.wind.x, gu.wind.y);
     let strength = gu.wind.z;
     let t = gu.wind.w;
-    let size = max(gu.wind2.y, 1.0);
-    let speed = gu.wind2.z;
-    let drift = xz - dir * speed * t;
-    let patchy = wnoise2(drift / (size * 1.7), 0x91u);
-    let along = dot(xz, dir) / size - speed * t / size + patchy * 1.5;
-    let front = pow(0.5 + 0.5 * sin(along * 6.2831853), 3.0);
-    let gust = clamp(gu.wind2.x * front * smoothstep(0.25, 0.75, patchy) * 1.6, 0.0, 1.0);
+    let lag = 0.08 + 0.3 * clamp(h, 0.0, 1.5);
+    let now = wind_wave(xz, t - lag);
+    let before = wind_wave(xz, t - lag - 0.45);
+    // Spring: the response overshoots the wave (lags and swings back), slightly negative after a wave has passed.
+    let wave = gu.wind2.x * now;
+    let resp = max(wave + 0.55 * gu.wind2.x * (now - before), -0.25);
     let phase = f32(seed & 1023u) * 0.37;
-    let flutter = gu.wind2.w * (0.3 + gust) * sin(t * (2.6 + g01(seed ^ 0x8u)) + phase);
+    let freq = (2.2 + g01(seed ^ 0x8u)) / (0.6 + h);
+    let sway = sin(t * freq * 6.2831853 * 0.35 + phase);
+    let rustle = gu.wind2.w * (0.25 + wave) * sway;
+    let flick = gu.wind2.w * wave * 0.35 * sin(t * 11.0 + phase * 3.0);
     let perp = vec2(-dir.y, dir.x);
     let soft = 1.0 - 0.7 * clamp(stiffness, 0.0, 1.0);
-    let b = (dir * (0.3 + 1.1 * gust + flutter * 0.4) + perp * flutter * 0.5) * strength * soft;
+    let b = (dir * (0.35 + 1.15 * resp + rustle * 0.35) + perp * (rustle * 0.45 + flick)) * strength * soft;
     w.bend = vec3(b.x, 0.0, b.y);
-    w.gust = gust * strength;
+    w.gust = clamp(now * (0.4 + 0.8 * gu.wind2.x), 0.0, 1.0) * min(strength * 2.2, 1.0);
     return w;
 }
-
