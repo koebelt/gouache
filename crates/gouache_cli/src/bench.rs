@@ -14,7 +14,9 @@ fn pct(sorted: &[f64], p: f64) -> f64 {
 }
 
 /// Run the benchmark; prints a markdown report and optionally writes it to `out`.
-pub fn run(bookmark: &Path, frames: u32, w: u32, h: u32, out: Option<&Path>) -> Result<()> {
+/// `steady`: the rock layer drapes once (a camera moving over a finished scene); otherwise it re-drapes every frame
+/// (worst case, as while sculpting continuously).
+pub fn run(bookmark: &Path, frames: u32, w: u32, h: u32, steady: bool, out: Option<&Path>) -> Result<()> {
     let bm: Bookmark = load_json(bookmark)?;
     let doc: SceneDoc = load_json(Path::new(&bm.scene))?;
     let look = bm.look.clone().unwrap_or_else(|| doc.look.clone());
@@ -40,8 +42,9 @@ pub fn run(bookmark: &Path, frames: u32, w: u32, h: u32, out: Option<&Path>) -> 
         let eye = Quat::from_rotation_y((0.1 * i as f32).to_radians()) * (Vec3::from(bm.camera.eye) - target)
             + target;
         let cam = CameraSpec { eye: eye.to_array(), ..bm.camera.clone() };
-        // Worst case: re-drape the rock layer every frame (as while sculpting continuously).
-        r.touch_rocks();
+        if !steady {
+            r.touch_rocks();
+        }
         r.render(&ctx, &cam, &look, false, i as f32 / 60.0);
         let t = r.gpu_timings(&ctx);
         if t.is_empty() {
@@ -58,7 +61,7 @@ pub fn run(bookmark: &Path, frames: u32, w: u32, h: u32, out: Option<&Path>) -> 
     sorted.sort_by(f64::total_cmp);
     let mut rep = format!(
         "# GPU bench: {} ({}) — {}x{}, {frames} frames, GI {gi_mode:?}, scene {}\n\n\
-         GPU frame time: p50 {:.2} ms, p95 {:.2} ms, p99 {:.2} ms\n\n| pass | mean ms |\n|---|---|\n",
+         GPU frame time: p50 {:.2} ms, p95 {:.2} ms, p99 {:.2} ms ({})\n\n| pass | mean ms |\n|---|---|\n",
         info.name,
         info.backend,
         w,
@@ -66,7 +69,8 @@ pub fn run(bookmark: &Path, frames: u32, w: u32, h: u32, out: Option<&Path>) -> 
         doc.name,
         pct(&sorted, 0.5),
         pct(&sorted, 0.95),
-        pct(&sorted, 0.99)
+        pct(&sorted, 0.99),
+        if steady { "steady: rocks draped once" } else { "worst case: rocks re-draped every frame" }
     );
     for (name, v) in PASSES.iter().zip(&per_pass) {
         rep += &format!("| {name} | {:.3} |\n", v.iter().sum::<f64>() / v.len().max(1) as f64);

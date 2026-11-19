@@ -1540,7 +1540,7 @@ impl Renderer {
                 );
                 let mut p = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("grass_push"),
-                    timestamp_writes: None,
+                    timestamp_writes: self.profiler.as_ref().map(|p| p.compute(slot::GRASS_PUSH)),
                 });
                 p.set_pipeline(&self.pipes.grass_push);
                 p.set_bind_group(0, &bg, &[]);
@@ -1589,7 +1589,7 @@ impl Renderer {
             });
             let mut p = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("grass_spawn"),
-                timestamp_writes: None,
+                timestamp_writes: self.profiler.as_ref().map(|p| p.compute(slot::GRASS_SPAWN)),
             });
             p.set_pipeline(&self.pipes.grass_spawn);
             p.set_bind_group(0, &bg, &[]);
@@ -1639,11 +1639,10 @@ impl Renderer {
                     }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: if cascade == 0 {
-                    self.profiler.as_ref().map(|p| p.render(slot::SHADOW))
-                } else {
-                    None
-                },
+                timestamp_writes: self
+                    .profiler
+                    .as_ref()
+                    .map(|p| p.render(if cascade == 0 { slot::SHADOW } else { slot::SHADOW_NEAR })),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -1664,8 +1663,31 @@ impl Renderer {
                     );
                 }
             }
-            // Grass casts too (same blades as the camera pass, from the sun).
+            // Grass casts too (same blades as the camera pass, from the sun). While profiling it gets its own pass
+            // (timestamps exist only at pass boundaries).
             if let Some(g) = &self.grass {
+                if let Some(prof) = &self.profiler {
+                    drop(p);
+                    p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("grass_shadow"),
+                        color_attachments: &[],
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: target,
+                            depth_ops: Some(wgpu::Operations {
+                                load: wgpu::LoadOp::Load,
+                                store: wgpu::StoreOp::Store,
+                            }),
+                            stencil_ops: None,
+                        }),
+                        timestamp_writes: Some(prof.render(if cascade == 0 {
+                            slot::GRASS_SHADOW
+                        } else {
+                            slot::GRASS_SHADOW_NEAR
+                        })),
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                }
                 let gbg = self.bind(
                     d,
                     &self.pipes.grass_shadow.get_bind_group_layout(0),
@@ -1744,6 +1766,38 @@ impl Renderer {
                 }
             }
             if let Some(g) = &self.grass {
+                if let Some(prof) = &self.profiler {
+                    drop(p);
+                    let keep = wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store };
+                    p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("grass_gbuffer"),
+                        color_attachments: &[
+                            Some(wgpu::RenderPassColorAttachment {
+                                view: &t.albedo,
+                                depth_slice: None,
+                                resolve_target: None,
+                                ops: keep,
+                            }),
+                            Some(wgpu::RenderPassColorAttachment {
+                                view: &t.normal,
+                                depth_slice: None,
+                                resolve_target: None,
+                                ops: keep,
+                            }),
+                        ],
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: &t.depth,
+                            depth_ops: Some(wgpu::Operations {
+                                load: wgpu::LoadOp::Load,
+                                store: wgpu::StoreOp::Store,
+                            }),
+                            stencil_ops: None,
+                        }),
+                        timestamp_writes: Some(prof.render(slot::GRASS_GBUFFER)),
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                }
                 let gbg = self.bind(
                     d,
                     &self.pipes.grass.get_bind_group_layout(0),
@@ -2036,6 +2090,7 @@ impl Renderer {
             );
             let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("wind_lines"),
+                timestamp_writes: self.profiler.as_ref().map(|p| p.render(slot::WIND_LINES)),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &t.ldr_view,
                     depth_slice: None,
@@ -2047,7 +2102,6 @@ impl Renderer {
                     depth_ops: None,
                     stencil_ops: None,
                 }),
-                timestamp_writes: None,
                 occlusion_query_set: None,
                 multiview_mask: None,
             });

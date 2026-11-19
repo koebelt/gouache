@@ -116,6 +116,9 @@ enum Cmd {
         width: u32,
         #[arg(long, default_value_t = 1080)]
         height: u32,
+        /// Drape the rocks once instead of every frame (camera over a finished scene, not sculpting).
+        #[arg(long)]
+        steady: bool,
         /// Write the markdown report here.
         #[arg(long)]
         out: Option<PathBuf>,
@@ -213,8 +216,8 @@ fn main() -> Result<()> {
                 c.save(out_dir.join(format!("{name}.png")))?;
             }
         }
-        Cmd::Bench { bookmark, frames, width, height, out } => {
-            bench::run(&bookmark, frames, width, height, out.as_deref())?;
+        Cmd::Bench { bookmark, frames, width, height, steady, out } => {
+            bench::run(&bookmark, frames, width, height, steady, out.as_deref())?;
         }
         Cmd::Sculpt { bookmark, script, out_scene, out, width, height } => {
             sculpt::run(&bookmark, &script, &out_scene, &out, width, height)?;

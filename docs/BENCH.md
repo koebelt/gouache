@@ -81,3 +81,30 @@ drape; editor 18.2 ms/frame while sculpting.
 
 **Status: over the 4 ms working budget.** Next: SSGI ~2 ms (screen march + SDF fallback), lighting ~2 ms (PCSS still
 ~1.5 ms: try a blocker-depth min/max mip so the search is one tap), GTAO ~1.1 ms.
+
+## Grass / foliage profiling (2026-11-20)
+New slots: `shadow_near` (the near cascade, ADR-019, was never timed: earlier "frame time" sums missed it),
+`grass_push`, `grass_spawn`, `grass_gbuffer` (grass + flowers), `grass_shadow` / `grass_shadow_near` (foliage casters
+per cascade), `wind_lines`. Pass-boundary timestamps only (Metal), so while profiling foliage draws in its own render
+passes (Load/Store of the targets: a little extra cost in profiled runs only). The profiler now records which slots
+ran each frame: a skipped pass reads 0 instead of last frame's stale timestamps. `bench --steady` drapes the rocks once
+(camera over a finished scene); the default still re-drapes every frame (sculpting worst case), whose drape also
+spills into the start of the next compute pass (`grass_push` read 1.2 ms worst case vs 0.01 ms steady).
+
+1080p, M5 Pro, `--steady` (grass 0.6-0.7 m × 8 cm on a 0.12 m grid):
+| pass | g3_meadow | g2_pass_overview |
+|---|---|---|
+| frame p50 | 17.78 | 21.65 |
+| lighting | 5.90 | 6.66 |
+| ssgi | 2.32 | 2.19 |
+| gtao | 1.61 | 0.83 |
+| shadow (scene) / shadow_near | 1.06 / 0.84 | 1.60 / 1.82 |
+| gbuffer (no foliage) | 1.29 | 1.63 |
+| grass_spawn | 0.19 | 0.61 |
+| grass_gbuffer | 0.86 | 1.24 |
+| grass_shadow (scene cascade) | 0.60 | 1.28 |
+| grass_shadow_near | 1.06 | 1.42 |
+| grass_push / wind_lines | 0.01 / 0.08 | 0.02 / 0.10 |
+| **foliage total** | **2.80** | **4.73** |
+Foliage shadows (1.7-2.7 ms) cost more than drawing the foliage (0.9-1.2 ms); the scene-wide cascade's share
+(0.6-1.3 ms) draws blades thinner than its 5 cm texels. Lighting (~6 ms) is still the largest single pass.
