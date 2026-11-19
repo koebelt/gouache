@@ -96,3 +96,5 @@ docs/shots/g3/grass_to_rock_foot.png: raised mound before (bare ring at the foot
 all (blades through the rock faces) | adopted: grass to the rock foot, slight clipping at thin edges | rock hill (no
 blades through cliff faces). Grass 0.6-0.7 m on a 0.07 m grid. Note: flowers read less from overviews now that they
 sit among taller, denser grass (stems raised to 0.75-1.0 m so heads stay above).
+Follow-up (user: "not as dense, instead thicker"): 0.1 m grid, 8 cm blades. docs/shots/g3/grass_thick_blades.png
+(dense 0.07 m × 5 cm | 0.1 m × 8 cm | meadow close-up): same cover from above, broader leafy blades up close.

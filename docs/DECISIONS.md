@@ -433,3 +433,6 @@ fringe, where the GPU decides). (4) Defaults: blades 0.6-0.7 m, spawn grid 0.07 
 0.75-1.0 m (heads above the grass), blade capacity 800k (48 B each, 38 MB).
 **Cost.** 1080p p50: g3_meadow 15.28 → 16.45 ms, g2_pass_overview 15.62 → 17.49 ms (G-buffer +0.6/+1.0, shadows
 +0.3/+0.7): denser, taller blades.
+**Amendment (2026-11-20, user: "not as dense, instead make them thicker").** Spawn grid back to 0.1 m, blade capacity
+back to 400k; blade root width 0.05 → 0.08 m. Not benched: the user's editor was rendering at the same time (bench
+read 32 ms); blade count equals the pre-density state, so the density cost above no longer applies.

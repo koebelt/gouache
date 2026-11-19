@@ -201,7 +201,7 @@ impl Default for GrassLook {
     fn default() -> Self {
         Self {
             height: [0.6, 0.7],
-            width: 0.05,
+            width: 0.08,
             lean: 0.55,
             tip_light: 1.25,
             tip_warm: 0.12,
@@ -209,7 +209,7 @@ impl Default for GrassLook {
             root_dark: 0.88,
             lod_full: 16.0,
             lod_end: 48.0,
-            spacing: 0.07,
+            spacing: 0.1,
             flowers: 0.35,
             flower_size: 0.08,
             flower_stem: [0.75, 1.0],

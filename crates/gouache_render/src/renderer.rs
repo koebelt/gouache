@@ -311,7 +311,7 @@ struct PushUniforms {
 }
 
 /// Blade capacity (`PLANT_BYTES` each).
-const GRASS_CAP: u32 = 800_000;
+const GRASS_CAP: u32 = 400_000;
 /// Flower capacity (`PLANT_BYTES` each).
 const FLOWER_CAP: u32 = 60_000;
 /// Size of one `Blade` / `Flower` record (grass_common.wgsl).
