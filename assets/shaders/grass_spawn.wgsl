@@ -26,6 +26,18 @@ struct Args {
 @group(0) @binding(9) var t_hscale: texture_2d<f32>;
 
 const GRASS_HEIGHT_MAX: f32 = 2.5; // gouache_procgen::GRASS_HEIGHT_MAX
+// Rock cover (mm above the ground per terrain sample, from the rock drape; ADR-023).
+@group(0) @binding(10) var<storage, read> rock_cover: array<u32>;
+
+// Rock surface height over the ground at `xz` (m), from the nearest terrain sample. No dilation: grass runs right up
+// to the rock's foot and may clip its thin edges a little (user: a little clipping is fine; bare ground is not).
+fn rock_cover_at(xz: vec2<f32>) -> f32 {
+    let n = u32(gu.grid.w);
+    if (arrayLength(&rock_cover) < n * n) { return 0.0; }
+    let c = texel(xz);
+    let i = min(vec2<u32>(c.xy + round(c.zw)), vec2(n - 1u));
+    return f32(rock_cover[i.y * n + i.x]) * 0.001;
+}
 
 fn hscale_at(xz: vec2<f32>) -> f32 {
     let c = texel(xz);
@@ -104,6 +116,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let y = height_at(xz);
     let scale = hscale_at(xz);
     if (scale < 0.02) { return; } // mown to nothing
+    if (rock_cover_at(xz) > 0.25) { return; } // under rock standing proud of the ground
     // Clump: nearest of the jittered points of a 1.6 m grid (3x3 search).
     let cs = 1.6;
     let cq = xz / cs;
@@ -203,7 +216,7 @@ fn spawn_flowers(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (g01(ghash(h0 ^ 0x77u)) >= f.a * drift * lod * 0.5) { return; }
     // Mown grass has no flowers; in tall grass the stems grow with it (heads stay just above the blades).
     let scale = hscale_at(xz);
-    if (scale < 0.35) { return; }
+    if (scale < 0.35 || rock_cover_at(xz) > 0.02) { return; }
     // Frustum cull.
     let y = height_at(xz);
     let pb = frame.view_proj * vec4(xz.x, y, xz.y, 1.0);

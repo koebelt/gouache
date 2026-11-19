@@ -415,3 +415,21 @@ Editor: key 0 / "Grass height / density" with Height × and Density sliders, an 
 look length, and presets (Mow, Default, Tall meadow, Sparse, Bare). Undo/redo uses the colour-only path (no ease).
 **Not yet.** Density cannot exceed the 0.1 m grid's one blade per cell; the cm readout uses the engine default length,
 not a scene's `Look.grass` override.
+
+## ADR-023 Grass ends at the rock the renderer builds, not at the rock mask; denser, taller default grass (accepted, 2026-11-20)
+**Context.** User (editor screenshot of a raised mound): "patches with no rocks and no grass; grass should always be
+there by default"; "a little clipping is fine"; "grass 60-70 cm"; "increase grass density".
+**Finding.** The CPU grass field removed grass wherever the rock mask was above 0 (dilated one sample), but the GPU
+rock surface (whole Voronoi rocks, ADR-015 am. 4) sinks under the ground over much of that fringe: bare ground rings
+round rock feet and between a rim and a grassy top. Disabling only the CPU rule left the ring (a first GPU cull that
+took the max of four samples and recorded cover at the undisplaced point was as conservative); disabling all culling
+grew blades through rock faces (docs/shots/g3/grass_to_rock_foot.png, panels 1-2).
+**Decision.** (1) The rock drape writes a *rock cover* buffer on the terrain grid: per sample the height of the rock
+surface over the ground where the displaced surface lands (atomic max, mm), cleared and rebuilt with each drape. (2)
+The grass spawn skips a blade where the rock there stands more than 25 cm proud (nearest sample, no dilation): grass
+runs to the rock foot and may clip thin rock edges a little (accepted by the user); flowers skip any cover over 2 cm.
+(3) The CPU field keeps only certain rock out (`rock_fade` 0.6-0.9; `TerrainQuery::grass` agrees except on that
+fringe, where the GPU decides). (4) Defaults: blades 0.6-0.7 m, spawn grid 0.07 m (≈ 2× blades), flower stems
+0.75-1.0 m (heads above the grass), blade capacity 800k (48 B each, 38 MB).
+**Cost.** 1080p p50: g3_meadow 15.28 → 16.45 ms, g2_pass_overview 15.62 → 17.49 ms (G-buffer +0.6/+1.0, shadows
++0.3/+0.7): denser, taller blades.

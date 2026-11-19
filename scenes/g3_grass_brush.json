@@ -47,8 +47,8 @@
   "grass_field": {
    "enabled": true,
    "rock_fade": [
-    0.0,
-    0.08
+    0.6,
+    0.9
    ],
    "shore_thin": 0.7,
    "extent": 90.0

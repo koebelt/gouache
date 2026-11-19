@@ -178,6 +178,10 @@ pub struct Renderer {
     brush: Option<[f32; 3]>,
     rocks: Option<RockGpu>,
     grass: Option<GrassGpu>,
+    /// Rock cover per terrain sample (u32 mm of rock surface above the ground, atomic max), written by the rock drape
+    /// and read by the grass spawn: grass grows right up to the visible rock (ADR-023). Sized to the terrain grid.
+    rock_cover: wgpu::Buffer,
+    rock_cover_n: u32,
     /// Wind clock: advances only while frames are not accumulating (still frames keep the grass still).
     wind_time: f32,
     /// Grass pushers this frame (x, y, z, radius), at most `MAX_PUSHERS`.
@@ -307,7 +311,7 @@ struct PushUniforms {
 }
 
 /// Blade capacity (`PLANT_BYTES` each).
-const GRASS_CAP: u32 = 400_000;
+const GRASS_CAP: u32 = 800_000;
 /// Flower capacity (`PLANT_BYTES` each).
 const FLOWER_CAP: u32 = 60_000;
 /// Size of one `Blade` / `Flower` record (grass_common.wgsl).
@@ -343,6 +347,16 @@ struct GrassGpu {
     push_uniforms: wgpu::Buffer,
     push_cur: std::cell::Cell<usize>,
     push_origin: std::cell::Cell<Option<[i32; 2]>>,
+}
+
+/// Rock cover buffer for an `n`×`n` terrain grid (at least one word).
+fn cover_buffer(d: &wgpu::Device, n: u32) -> wgpu::Buffer {
+    d.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("rock_cover"),
+        size: (u64::from(n) * u64::from(n)).max(1) * 4,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
 }
 
 /// Vertex and tile-list buffers for `cap` rock tiles.
@@ -473,6 +487,8 @@ impl Renderer {
             wind_time: 0.0,
             pushers: Vec::new(),
             push_time: None,
+            rock_cover: cover_buffer(d, 0),
+            rock_cover_n: 0,
             profiler,
             filter_steps,
             settings,
@@ -949,6 +965,7 @@ impl Renderer {
         heights: &[f32],
         mask: &[[f32; 4]],
     ) {
+        self.ensure_rock_cover(ctx, grid.2);
         let d = &ctx.device;
         let (origin, cell, n) = grid;
         let spacing = cell / ROCK_SUBDIV as f32;
@@ -1066,6 +1083,7 @@ impl Renderer {
         field: &[[u8; 4]],
         hscale: &[u8],
     ) {
+        self.ensure_rock_cover(ctx, grid.2);
         let d = &ctx.device;
         let (origin, cell, n) = grid;
         let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
@@ -1190,6 +1208,17 @@ impl Renderer {
     /// show a moment of the gusts.
     pub fn set_wind_time(&mut self, t: f32) {
         self.wind_time = t;
+    }
+
+    /// (Re)create the rock cover buffer for an `n`×`n` terrain grid; a new buffer re-drapes the rocks to fill it.
+    fn ensure_rock_cover(&mut self, ctx: &GpuContext, n: u32) {
+        if self.rock_cover_n != n {
+            self.rock_cover = cover_buffer(&ctx.device, n);
+            self.rock_cover_n = n;
+            if let Some(r) = &self.rocks {
+                r.dirty.set(true);
+            }
+        }
     }
 
     /// Bodies that push the grass aside this frame (x, y, z, radius m; at most `MAX_PUSHERS`, extra ones ignored).
@@ -1425,8 +1454,11 @@ impl Renderer {
                     wgpu::BindingResource::TextureView(&r.mask_view),
                     r.out.as_entire_binding(),
                     r.tiles.as_entire_binding(),
+                    self.rock_cover.as_entire_binding(),
                 ],
             );
+            // Cover is rebuilt from scratch with each drape (only active tiles write it).
+            enc.clear_buffer(&self.rock_cover, 0, None);
             let mut p = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("rocks_drape"),
                 timestamp_writes: self.profiler.as_ref().map(|p| p.compute(slot::ROCKS)),
@@ -1552,6 +1584,7 @@ impl Renderer {
                     wgpu::BindGroupEntry { binding: 5, resource: g.args.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 8, resource: tv(&g.push[cur]) },
                     wgpu::BindGroupEntry { binding: 9, resource: tv(&g.hscale_view) },
+                    wgpu::BindGroupEntry { binding: 10, resource: self.rock_cover.as_entire_binding() },
                 ],
             });
             let mut p = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -1580,6 +1613,7 @@ impl Renderer {
                     wgpu::BindGroupEntry { binding: 7, resource: g.fargs.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 8, resource: tv(&g.push[cur]) },
                     wgpu::BindGroupEntry { binding: 9, resource: tv(&g.hscale_view) },
+                    wgpu::BindGroupEntry { binding: 10, resource: self.rock_cover.as_entire_binding() },
                 ],
             });
             p.set_pipeline(&self.pipes.flower_spawn);

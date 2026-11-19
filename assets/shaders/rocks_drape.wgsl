@@ -20,6 +20,9 @@
 @group(0) @binding(2) var t_mask: texture_2d<f32>;
 @group(0) @binding(3) var<storage, read_write> out_v: array<u32>;
 @group(0) @binding(4) var<storage, read> tiles: array<u32>; // tx | tz << 16
+// Rock cover per terrain sample: mm of rock surface above the ground (atomic max over the rock vertices nearest each
+// sample). The grass spawn reads it: grass ends exactly where rock stands, not where the mask merely starts (ADR-023).
+@group(0) @binding(5) var<storage, read_write> cover: array<atomic<u32>>;
 
 
 fn hash3(c: vec3<i32>, salt: u32) -> u32 {
@@ -261,6 +264,14 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let local = vec2<i32>(gid.xy) - 1;
     let xz = ru.rgrid.xy + vec2<f32>(tile * tq + local) * ru.rgrid.z;
     let c = rock_point(xz);
+    // Height of the rock surface over the terrain where the surface actually lands (displacement follows the
+    // terrain normal, so on slopes it moves outward); sunk rock is negative: no cover.
+    let lift = c.pos.y - height_at(c.pos.xz);
+    let n = u32(ru.grid.w);
+    let g = vec2<i32>(round((c.pos.xz - ru.grid.xy) / ru.grid.z));
+    if (lift > 0.0 && all(g >= vec2(0)) && all(g < vec2(i32(n))) && arrayLength(&cover) >= n * n) {
+        atomicMax(&cover[u32(g.y) * n + u32(g.x)], u32(min(lift, 4.0) * 1000.0));
+    }
     let o = ((gid.z * st + gid.y) * st + gid.x) * 8u;
     out_v[o] = bitcast<u32>(c.pos.x);
     out_v[o + 1u] = bitcast<u32>(c.pos.y);

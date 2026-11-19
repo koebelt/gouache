@@ -15,7 +15,8 @@ use gouache_math::smoothstep;
 pub struct GrassSpec {
     /// Grass on/off.
     pub enabled: bool,
-    /// Rock amount over which grass fades out (the edge of the rock mass).
+    /// Rock amount over which grass fades out. Only where rock is certain: at the fringe the renderer culls blades
+    /// under the rock surface it actually builds (ADR-023), so the ground between rocks and grass is never bare.
     pub rock_fade: [f32; 2],
     /// How much a water bank (shore band) thins grass.
     pub shore_thin: f32,
@@ -25,8 +26,10 @@ pub struct GrassSpec {
 
 impl Default for GrassSpec {
     fn default() -> Self {
-        // Rock geometry may extend anywhere the mask is above zero (whole rocks, ADR-015 am. 4): grass ends there.
-        Self { enabled: true, rock_fade: [0.0, 0.08], shore_thin: 0.7, extent: 90.0 }
+        // Rock geometry may extend anywhere the mask is above zero (whole rocks, ADR-015 am. 4) but often sinks under
+        // the ground there: the grass field removes grass only on certain rock; blades under the built rock surface are
+        // culled on the GPU from the rock cover (ADR-023).
+        Self { enabled: true, rock_fade: [0.6, 0.9], shore_thin: 0.7, extent: 90.0 }
     }
 }
 

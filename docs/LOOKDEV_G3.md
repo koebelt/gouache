@@ -90,3 +90,9 @@ Script scripts/sculpt/g3_grass_brush.json → scene `g3_grass_brush` + bookmark:
 before | after | the g3_meadow view after). Reads: the lawn is short and flowerless, the meadow a darker shaggy band,
 the bare spot shows the ground colour. Note: a bare or mown patch shows the terrain's lime ground colour (bright next
 to grass shaded by its own blades); a mown-lawn ground tint may be wanted later.
+
+## User: "grass 60-70 cm; no bare patches when raising terrain (a little clipping is fine); more density" (ADR-023)
+docs/shots/g3/grass_to_rock_foot.png: raised mound before (bare ring at the foot and inside the rim) | no rock cull at
+all (blades through the rock faces) | adopted: grass to the rock foot, slight clipping at thin edges | rock hill (no
+blades through cliff faces). Grass 0.6-0.7 m on a 0.07 m grid. Note: flowers read less from overviews now that they
+sit among taller, denser grass (stems raised to 0.75-1.0 m so heads stay above).
