@@ -200,7 +200,7 @@ impl GrassLook {
 impl Default for GrassLook {
     fn default() -> Self {
         Self {
-            height: [0.32, 0.62],
+            height: [0.4, 0.5],
             width: 0.05,
             lean: 0.55,
             tip_light: 1.25,

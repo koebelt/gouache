@@ -114,9 +114,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (outb && outt) { return; }
     // Clump traits: taller in the middle of a clump, per-clump tone, blades lean out from the clump centre.
     let r = g01(ghash(h0 ^ 0x77u));
-    let clump_h = mix(0.75, 1.2, g01(ghash(ch ^ 0x3u)));
+    // Clump variation stays small (±~8 %) so blades keep the look's length range (user: 40-50 cm).
+    let clump_h = mix(0.94, 1.06, g01(ghash(ch ^ 0x3u)));
     let centre = 1.0 - smoothstep(0.0, cs * 0.7, best);
-    var height = mix(gu.shape.x, gu.shape.y, r) * clump_h * mix(0.8, 1.1, centre);
+    var height = mix(gu.shape.x, gu.shape.y, r) * clump_h * mix(0.97, 1.03, centre);
     height *= mix(0.6, 1.0, smoothstep(0.15, 0.6, f.a)); // sparse grass is short
     height *= grow; // zoom LOD: blades dropped by the next level sink away
     let away = xz - cpos;

@@ -77,3 +77,9 @@ Top differences vs the BotW look as we understand it (no reference frames on dis
 3. No cloud shadows rolling with the wind (BotW's fields get large moving dark patches too).
 4. Wind lines are pure white strokes; BotW's have a soft glow and are a little thicker near the player.
 5. No motion vectors: under TAA fast rustle softens.
+
+## User: "grass blades should be 40-50 cm" (2026-11-20)
+`GrassLook.height` 0.32-0.62 → 0.4-0.5 m; clump/centre multipliers narrowed (0.75-1.2 × 0.8-1.1 → 0.94-1.06 ×
+0.97-1.03) so blades stay ≈ 0.38-0.55 m instead of 0.19-0.82 m. The mean barely moves (it was ≈ 0.43 m), so the
+change reads as a more even field: no short stubble patches, no tall outliers. Standing height is lower than blade
+length where the lean and wind lay blades over. Evidence: docs/shots/g3/blade_length_40_50.png (before | after).
