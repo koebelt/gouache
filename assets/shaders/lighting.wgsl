@@ -118,7 +118,23 @@ fn haze_color(vdir: vec3<f32>, sun: vec3<f32>, sun_rad: vec3<f32>) -> vec3<f32> 
     let hd = normalize(vec3(vdir.x, 0.12, vdir.z));
     let horizon = sky_gradient(hd, sun, frame.sky_low.rgb, frame.sky_high.rgb, frame.sun_color.rgb);
     let glow = 0.35 + pow(max(dot(vdir, sun), 0.0), 6.0) * 0.8;
-    return (horizon * frame.sun_color.w * frame.params.w * 0.6 + sun_rad * glow / PI) * frame.sky_tint.rgb;
+    return (horizon * frame.sun_color.w * frame.params.w * 0.6 + sun_rad * glow / PI) * frame.sky_tint.rgb
+        * frame.fog_tint.rgb;
+}
+
+// Optical depth of the height fog density a·exp(-b·(y - h0)) on the segment c → p (analytic integral).
+fn ground_fog_depth(c: vec3<f32>, p: vec3<f32>) -> f32 {
+    let a = frame.ground_fog.x;
+    if (a <= 0.0) { return 0.0; }
+    let b = frame.ground_fog.z;
+    let h0 = frame.ground_fog.y;
+    let len = length(p - c);
+    let ec = exp(min(-b * (c.y - h0), 30.0));
+    let ep = exp(min(-b * (p.y - h0), 30.0));
+    let dy = b * (p.y - c.y);
+    // ∫ exp(-b(y - h0)) dt over the segment = len · (ec - ep) / (b·Δy); level rays use the mean of the two ends.
+    let k = select((ec - ep) / dy, 0.5 * (ec + ep), abs(dy) < 1e-3);
+    return a * len * k;
 }
 
 @compute @workgroup_size(8, 8)
@@ -141,8 +157,19 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         // has no seam; it blends up into the gradient sky.
         var c = mix(haze_color(dir, sun, sun_rad), grad, smoothstep(0.0, 0.3, dir.y));
         let cs = dot(dir, sun);
+        let moon = frame.night.y;
         let disk = smoothstep(cos(frame.sun_dir.w * 1.6), cos(frame.sun_dir.w), cs);
-        c += sun_rad * disk * 40.0;
+        c += sun_rad * disk * 40.0 * (1.0 - moon);
+        // Night: the primary light is the moon (a pale disc) and stars fade in through twilight (TOD).
+        let sky_k = frame.params.w * frame.sun_color.w;
+        c += vec3(0.92, 0.95, 1.0) * moon_disc(cs, frame.sun_dir.w * 3.5) * moon * sky_k * 0.6;
+        if (frame.night.x > 0.0) {
+            // Angular size of one pixel, from the neighbouring pixel's view ray.
+            let up = world_from_depth(uv + vec2(0.0, frame.resolution.w), 1e-7, frame.inv_view_proj);
+            let px_ang = length(normalize(up - frame.camera_pos.xyz) - dir);
+            let s = star_field(dir, px_ang, frame.params2.w) * frame.night.x * smoothstep(0.0, 0.12, dir.y);
+            c += vec3(0.85, 0.9, 1.0) * s * sky_k * 0.25;
+        }
         textureStore(out_hdr, px, vec4(c, 1.0));
         return;
     }
@@ -206,6 +233,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let haze_start = max(30.0, frame.post.y * 0.6);
         let fog = 1.0 - exp(-max(dist - haze_start, 0.0) * frame.haze.x);
         color = mix(color, haze_col, clamp(fog, 0.0, 1.0));
+        // Ground fog (TOD keyframes: morning mist): exponential height fog integrated along the view ray.
+        let gf = 1.0 - exp(-ground_fog_depth(frame.camera_pos.xyz, world));
+        color = mix(color, haze_col, gf);
         // Past the rim the ground dissolves into exactly the backdrop the sky shows in that direction (the haze colour
         // below the horizon, the gradient above), so terrain beyond the play area leaves no ghost silhouette.
         let grad = sky_gradient(vdir, sun, frame.sky_low.rgb, frame.sky_high.rgb, frame.sun_color.rgb)

@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::tod::TimeOfDay;
+use crate::tod::{GroundFog, TimeOfDay};
 
 /// All tunable lighting/grading parameters.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -24,7 +24,7 @@ pub struct Look {
     pub sky_intensity: f32,
     /// Tint on sky light reaching surfaces (stylised: violet shadows).
     pub ambient_tint: [f32; 3],
-    /// Tint on the visible sky/backdrop.
+    /// Tint on the visible sky/backdrop. Ignored while `time` is set (the keyframes own the sky colour).
     pub sky_tint: [f32; 3],
     /// Art-directed sky colour at the horizon (sRGB). Replaces the physical atmosphere (CLEANROOM
     /// LIGHTING_AND_TIME §2.1: sky low/high keyframe colours).
@@ -38,6 +38,12 @@ pub struct Look {
     pub shade_tint: [f32; 3],
     /// Aerial perspective density (1/m).
     pub haze_density: f32,
+    /// Tint on the aerial haze and the near-horizon backdrop (multiplier; the time of day's keyframes set it).
+    #[serde(skip_serializing_if = "is_white")]
+    pub fog_tint: [f32; 3],
+    /// Height fog over the scene floor (set by the time of day's keyframes; static scenes default to none).
+    #[serde(skip_serializing_if = "is_default_fog")]
+    pub ground_fog: GroundFog,
     /// Linear exposure multiplier.
     pub exposure: f32,
     /// Diffuse GI strength (0 = sky ambient only).
@@ -84,6 +90,8 @@ impl Default for Look {
             sky_high: [0.62, 0.72, 0.92],
             fill_lights: [FillLight::default(), FillLight::default()],
             haze_density: 0.004,
+            fog_tint: [1.0; 3],
+            ground_fog: GroundFog::default(),
             shade_tint: [1.0, 1.0, 1.0],
             exposure: 1.6,
             gi_strength: 1.0,
@@ -302,6 +310,14 @@ impl FillLight {
     }
 }
 
+fn is_white(c: &[f32; 3]) -> bool {
+    *c == [1.0; 3]
+}
+
+fn is_default_fog(f: &GroundFog) -> bool {
+    *f == GroundFog::default()
+}
+
 fn dir_from(az_deg: f32, el_deg: f32) -> [f32; 3] {
     let az = az_deg.to_radians();
     let el = el_deg.to_radians();
@@ -319,6 +335,9 @@ impl Look {
         // The fade lives in the tint, not in sun_intensity: sky and ambient are scaled by sun_intensity and
         // must stay lit through the sun/moon handover (their darkness comes from the keyframe colours).
         let k = light.intensity;
+        // Fill lights are art-directed relative to the key light: authored against the look's own sun azimuth, they
+        // turn with the primary light (sun or moon) so a sky-side fill never ends up on the lit side.
+        let turn = light.azimuth_deg - self.sun_azimuth_deg;
         Look {
             sun_azimuth_deg: light.azimuth_deg,
             sun_elevation_deg: light.elevation_deg,
@@ -326,9 +345,17 @@ impl Look {
             sky_low: snap.sky_low,
             sky_high: snap.sky_high,
             haze_density: snap.haze_density,
+            ground_fog: snap.ground_fog,
+            fog_tint: snap.fog_tint,
+            // The keyframes own the sky colour over the day; `sky_tint` is a static calibration for one time of day.
+            sky_tint: [1.0; 3],
             exposure: self.exposure * libm::exp2f(snap.exposure_stops),
-            // Fill lights are art-directed bounce relative to the primary light: they follow it at night.
-            fill_lights: self.fill_lights.map(|f| FillLight { intensity: f.intensity * k, ..f }),
+            // Their strength follows the primary light too (moonlit fills at night).
+            fill_lights: self.fill_lights.map(|f| FillLight {
+                intensity: f.intensity * k,
+                azimuth_deg: (f.azimuth_deg + turn).rem_euclid(360.0),
+                ..f
+            }),
             ..self.clone()
         }
     }

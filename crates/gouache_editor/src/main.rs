@@ -5,7 +5,9 @@
 //! Left drag: sculpt (Shift inverts raise/lower) · right drag or Alt+left: orbit · middle drag: pan · wheel: zoom
 //! Keys: 1 raise · 2 lower · 3 smooth · 4 flatten/plateau · 5 roughen · 6 terrace · [ ] or Shift+wheel: radius
 //! A "Terrain" panel (top-left) shows the same tools, sliders, undo/redo/save and frame time.
-//! Cmd/Ctrl+Z undo · Cmd/Ctrl+Shift+Z redo · Cmd/Ctrl+S save the scene · R reload shaders.
+//! Cmd/Ctrl+Z undo · Cmd/Ctrl+Shift+Z redo · Cmd/Ctrl+S save the scene · R reload shaders · T pause/resume the day.
+//! The time of day runs continuously (ADR-020); the "Time of day" panel section sets the hour, presets, day length,
+//! season, latitude and sun compass. `GOUACHE_EDITOR_TOD=t` starts paused at time t (0-1).
 //! When the camera stops, frames accumulate (converged GI/AA) and redraws pause after `IDLE_FRAMES`.
 //! Smoke test: `GOUACHE_EDITOR_EXIT_AFTER=N` orbits, sculpts a stroke, undoes it, prints timing and exits
 //! (`GOUACHE_EDITOR_TOOL=raise|…|ramp|pond` picks the tool; `GOUACHE_EDITOR_SHOT` captures before the undo).
@@ -21,7 +23,7 @@ use anyhow::{Context, Result};
 use bevy::ecs::prelude::{ResMut, Resource, Schedule, World};
 use glam::{Vec2, Vec3};
 use gouache_render::{GpuContext, RenderSettings, Renderer, ShaderLibrary};
-use gouache_world::{Bookmark, CameraSpec, Look, SceneDoc, load_json};
+use gouache_world::{Bookmark, CameraSpec, DayClock, Look, SceneDoc, TimeOfDay, load_json};
 use panel::{Action, Panel, Stats};
 use sculpt::{Sculptor, Tool};
 use winit::application::ApplicationHandler;
@@ -122,6 +124,8 @@ struct Running {
     world: World,
     schedule: Schedule,
     look: Look,
+    /// Time-of-day clock driving `look.time` (ADR-020).
+    clock: DayClock,
     still_frames: u32,
     t0: Instant,
     last_frame: Instant,
@@ -178,7 +182,25 @@ impl EditorApp {
     fn start(&self, event_loop: &ActiveEventLoop) -> Result<Running> {
         let bm: Bookmark = load_json(&self.bookmark)?;
         let doc: SceneDoc = load_json(std::path::Path::new(&bm.scene))?;
-        let look = bm.look.clone().unwrap_or_else(|| doc.look.clone());
+        let mut look = bm.look.clone().unwrap_or_else(|| doc.look.clone());
+        // The editor always runs a day (ADR-020). A scene authored with a fixed sun starts at the moment that sun is
+        // where it was authored; time moves on from there.
+        let time = look.time.clone().unwrap_or_else(|| {
+            let d = TimeOfDay::default();
+            TimeOfDay::matching_sun(
+                look.sun_azimuth_deg,
+                look.sun_elevation_deg,
+                d.day_of_year,
+                d.latitude_deg,
+            )
+        });
+        let mut clock = DayClock::new(time.tod);
+        // GOUACHE_EDITOR_TOD=t starts paused at time t (smoke tests, screenshots).
+        if let Some(t) = std::env::var("GOUACHE_EDITOR_TOD").ok().and_then(|v| v.parse::<f32>().ok()) {
+            clock.running = false;
+            clock.set(t);
+        }
+        look.time = Some(TimeOfDay { tod: clock.target, ..time });
         let window = Arc::new(
             event_loop
                 .create_window(
@@ -249,6 +271,7 @@ impl EditorApp {
             world,
             schedule,
             look,
+            clock,
             still_frames: 0,
             t0: Instant::now(),
             last_frame: Instant::now(),
@@ -372,9 +395,10 @@ impl Running {
     }
 
     fn save(&self) -> Result<()> {
-        // The wind set in the panel is part of the scene's look.
+        // The wind and time of day set in the panel are part of the scene's look.
         let mut doc = self.sculptor.doc.clone();
         doc.look.wind = self.look.wind;
+        doc.look.time = self.look.time.clone().map(|t| TimeOfDay { tod: self.clock.target, ..t });
         let json = serde_json::to_string_pretty(&doc)?;
         std::fs::write(&self.scene_path, json)
             .with_context(|| format!("saving {}", self.scene_path.display()))?;
@@ -403,8 +427,18 @@ impl Running {
             scene: self.scene_path.display().to_string(),
         };
         let wind_before = self.look.wind;
-        let actions = self.panel.run(&self.window, &mut self.sculptor, &mut self.look.wind, &stats);
-        if self.look.wind != wind_before {
+        let time_before = self.look.time.clone();
+        let time = self.look.time.get_or_insert_with(TimeOfDay::default);
+        let actions = self.panel.run(
+            &self.window,
+            &mut self.sculptor,
+            &mut self.look.wind,
+            (time, &mut self.clock),
+            &stats,
+        );
+        // The day moves on (eased after jumps); any change in light keeps the frames coming.
+        let day_moved = self.clock.tick(time, self.dt);
+        if self.look.wind != wind_before || self.look.time != time_before || day_moved {
             self.still_frames = 0;
         }
         for a in actions {
@@ -438,7 +472,9 @@ impl Running {
         if windy {
             self.still_frames = 0;
         }
-        let still = !moved && !self.sculptor.is_active() && !windy;
+        // A running day relights every frame: render on the moving (clamped TAA) path like the wind.
+        let lighting_moves = self.look.time != time_before || day_moved;
+        let still = !moved && !self.sculptor.is_active() && !windy && !lighting_moves;
         self.renderer.render(&self.ctx, &cam, &self.look, still, self.t0.elapsed().as_secs_f32());
 
         let frame = match self.surface.get_current_texture() {
@@ -717,6 +753,7 @@ impl ApplicationHandler for EditorApp {
                     KeyCode::Digit7 => r.sculptor.set_tool(Tool::Ramp),
                     KeyCode::Digit8 => r.sculptor.set_tool(Tool::Pond),
                     KeyCode::Digit9 => r.sculptor.set_tool(Tool::Paint),
+                    KeyCode::KeyT => r.clock.running = !r.clock.running,
                     KeyCode::BracketLeft => r.sculptor.radius = (r.sculptor.radius / 1.15).max(1.0),
                     KeyCode::BracketRight => r.sculptor.radius = (r.sculptor.radius * 1.15).min(40.0),
                     KeyCode::KeyR => {

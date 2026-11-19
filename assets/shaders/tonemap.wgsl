@@ -81,6 +81,12 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let ev = exp2(frame.post.x * (0.5 - sunlit));
     c = mix(c, bloom, frame.params2.x) * frame.params.x * ev;
     var o = agx_eotf(agx(c));
+    // Night vision (TOD scotopic shift): colour fades toward a moonlit-blue luminance as the light falls. Applied after
+    // the tonemap (a grade): AgX would desaturate the saturated blue night back to grey.
+    if (frame.night.z > 0.0) {
+        let blue = vec3(0.12, 0.21, 1.0);
+        o = mix(o, blue * (luminance(o) / luminance(blue)), frame.night.z);
+    }
     o = grade(o);
     let uv = (vec2<f32>(gid.xy) + 0.5) * frame.resolution.zw;
     let v = uv - 0.5;

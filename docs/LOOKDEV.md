@@ -155,3 +155,19 @@ from bilinear TAA history resampling → **Catmull-Rom history** (5 taps): edges
 (docs/shots/g1/stability/taa_bilinear_vs_catmullrom_vs_still.png). Note: the gradient-energy "sharpness" ratio is
 inflated by noise (1.02-1.06) and does not detect this blur; judge from the crops until an edge-only metric exists.
 | 34-35 | perf only (half-res GTAO, shared half-res geometry, PCSS 8+8): docs/BENCH.md 18.9 → 6.85 ms | visually identical to iter 33 (crop compare); static flicker 0.0015 → 0.0020 |
+
+## Time of day (ADR-020, 2026-11-20) — our sweep vs the captured TG summer sweep
+Side-by-side: docs/shots/tmp/tod/sheet.png (local, reference pixels); ours only: docs/shots/tod/day_sweep.png.
+Iterations 1-5 on the default keyframes (no scene-specific tuning; G2 pass overview at 0.31 / 0.50 / 0.70 / 0.95).
+| it | change | result |
+|---|---|---|
+| 1 | clock + stars/moon + ground fog, first keys | noon sky pink-white, night black-brown, mist far too thick and salmon |
+| 2 | keyframes own sky (`sky_tint` ignored), per-key fog tint | noon sky blue-grey; night sky blue but ground yellow |
+| 3 | scotopic shift (pre-tonemap), keys retuned | night grey-blue, readable; mist visible but mauve |
+| 4 | brighter night, thinner morning mist | night still slate: AgX desaturates the blue |
+| 5 | scotopic shift after the tonemap | night saturated moonlit blue like the reference |
+Top-5 differences now: (1) grass albedo yellow vs TG green — every daytime frame (G3 palette question); (2) morning
+mist mauve vs lavender-white and not luminous enough; (3) no clouds (noon and golden sky are flat gradients); (4)
+night slightly flat/low contrast and fully monochrome (TG keeps a little red in roofs); (5) golden hour: no trees, so
+no rim-lit canopy vs shaded glade — content, not lighting.
+Critic sub-agent not run (no `match` iteration; lighting-only comparison across different content).

@@ -6,7 +6,7 @@ use winit::window::Window;
 
 use crate::sculpt::{Sculptor, Tool};
 use gouache_procgen::PaintMaterial;
-use gouache_world::WindLook;
+use gouache_world::{DayClock, TimeOfDay, WindLook};
 
 /// What the user asked for this frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,6 +74,7 @@ impl Panel {
         window: &Window,
         sculptor: &mut Sculptor,
         wind: &mut WindLook,
+        time: (&mut TimeOfDay, &mut DayClock),
         stats: &Stats,
     ) -> Vec<Action> {
         let mut actions = Vec::new();
@@ -86,6 +87,7 @@ impl Panel {
                 .show(ctx, |ui| {
                     brush_ui(ui, sculptor, stats, &mut actions);
                     ui.separator();
+                    time_ui(ui, time.0, time.1);
                     wind_ui(ui, wind);
                 });
         });
@@ -197,6 +199,55 @@ fn brush_ui(ui: &mut egui::Ui, s: &mut Sculptor, stats: &Stats, actions: &mut Ve
         ui.small("Right drag or Alt+left: orbit · Middle drag: pan");
         ui.small("Wheel: zoom · Shift+wheel or [ ]: radius");
         ui.small("Cmd/Ctrl+Z undo · +Shift redo · Cmd/Ctrl+S save");
+        ui.small("T: pause/resume the time of day");
+    });
+}
+
+/// Presets on the keyframe axis (sunrise 0.25, sunset 0.75), so each lands on the same light in any season.
+const TIME_PRESETS: [(&str, f32); 6] =
+    [("Dawn", 0.255), ("Morning", 0.31), ("Noon", 0.5), ("Golden", 0.70), ("Dusk", 0.78), ("Night", 0.95)];
+
+const MONTHS: [&str; 12] =
+    ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/// Time of day (ADR-020): the clock, presets and where/when the glade is. Saved with the scene (Cmd/Ctrl+S).
+fn time_ui(ui: &mut egui::Ui, time: &mut TimeOfDay, clock: &mut DayClock) {
+    ui.horizontal(|ui| {
+        ui.label(format!("Time of day  {}", time.clock_label()));
+        let label = if clock.running { "Pause (T)" } else { "Play (T)" };
+        if ui.button(label).clicked() {
+            clock.running = !clock.running;
+        }
+    });
+    let mut hours = clock.target * 24.0;
+    if ui.add(egui::Slider::new(&mut hours, 0.0..=24.0).text("Hour").fixed_decimals(1)).changed() {
+        clock.set(hours / 24.0);
+    }
+    ui.horizontal_wrapped(|ui| {
+        for (name, key) in TIME_PRESETS {
+            if ui.small_button(name).clicked() {
+                clock.set(time.tod_at_key_time(key));
+            }
+        }
+    });
+    ui.collapsing("Day settings", |ui| {
+        let mut minutes = clock.seconds_per_day / 60.0;
+        if ui
+            .add(
+                egui::Slider::new(&mut minutes, 1.0..=60.0)
+                    .logarithmic(true)
+                    .text("Day length")
+                    .suffix(" min"),
+            )
+            .changed()
+        {
+            clock.seconds_per_day = minutes * 60.0;
+        }
+        let month = MONTHS[((f32::from(time.day_of_year) - 1.0) / 30.44).clamp(0.0, 11.0) as usize];
+        ui.add(egui::Slider::new(&mut time.day_of_year, 1..=365).text(format!("Season ({month})")));
+        ui.add(egui::Slider::new(&mut time.latitude_deg, -60.0..=70.0).text("Latitude").suffix("°"));
+        ui.add(egui::Slider::new(&mut time.north_offset_deg, 0.0..=360.0).text("Sun compass").suffix("°"));
+        ui.add(egui::Slider::new(&mut time.moon_intensity, 0.0..=1.0).text("Moonlight"));
     });
 }
 

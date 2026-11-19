@@ -336,3 +336,34 @@ normal. (2) Spawn on fixed world grids (grass 0.1 m, flowers 0.3 m); zoom level 
 levels keep exactly the blades of finer ones; inside a level the cells the next level drops sink into the ground by
 hash. **Note.** `gouache_cli stability` cannot see the reshuffle near the world origin (the old grid scaled about it);
 GOUACHE_STABILITY_DOLLY adds a dolly mode. Cost: one more shadow pass (not yet benched: another editor window was open).
+
+## ADR-020 Running day: the editor's lighting is the time of day (accepted, 2026-11-20)
+**Context.** User: "implement the daytime system instead of this static lighting system". ADR-013 had TOD keyframes,
+the solar sun and the moon swap, but only `shot --tod` used them; the editor rendered the scene's fixed sun. A sweep
+(our renders beside the captured TG summer sweep, docs/STUDY/OBSERVED.md) showed: pink-white noon sky, near-black brown
+night (reference: saturated blue, readable, stars), no morning mist, salmon instead of magenta sunset.
+**Decision.**
+1. *Clock* (`gouache_world::DayClock`, CLEANROOM LIGHTING_AND_TIME §2.2): advances by dt / day length × 2^speed bias
+   (12 min/day at bias 0); jumps (slider, presets) ease to the target along the shorter way round the dial (0.12 s
+   half-life) so light never pops. The editor always runs a day; a scene without `look.time` starts at
+   `TimeOfDay::matching_sun`: the moment (morning for east suns, afternoon for west) its authored sun elevation is
+   reached, with `north_offset` turning the scene so the azimuth matches. So the user's chosen light (az 115 / el 22)
+   is the first frame. `shot --tod` and `stability` use the same orientation. Saving writes `look.time`.
+2. *Keyframe axis*: keys are authored on an equinox day (sunrise 0.25, noon 0.5, sunset 0.75); `key_time()` maps this
+   date's real sunrise/noon/sunset onto it piecewise-linearly (inverse `tod_at_key_time` for presets), so season and
+   latitude never give a pink sky under a high summer sun. Polar day/night uses the clock time.
+3. *New per-key values*: `fog_tint` (TG's fog tint: tints haze and the near-horizon backdrop, which is what sets the
+   sky colour in our low-angle views), `ground_fog` (thickness/height/falloff; analytic exponential height fog over
+   the scene floor = median vertex height), `scotopic` (night-vision shift: after the tonemap, colour fades toward a
+   blue luminance; any albedo reads moonlit blue; applied post-AgX because AgX desaturated the blue to slate).
+   While `time` is set the keyframes own the sky: `sky_tint` (a G1 calibration for one golden-hour reference) is
+   ignored. Fill lights turn with the primary light (authored relative to the look's sun azimuth).
+4. *Night sky*: moon disc (3.5× sun radius, limb-darkened) when the moon is the primary light; stars from an
+   equi-angular cube-mapped cell hash (even density, fixed to the sky), dots ≥ ~1 px so TAA jitter cannot sparkle,
+   fading in with sun elevation −3° → −12°. `Frame` gains `night`, `ground_fog`, `fog_tint`.
+5. Moon intensity 0.05 → 0.3 of the sun (reference: crisp moon shadows).
+**Evidence.** docs/shots/tod/day_sweep.png, night_sky.png, editor_night.png; side-by-side vs the captured references
+in docs/shots/tmp/tod/sheet.png (git-ignored: reference pixels). Stability (g3_meadow, static camera, 60 frames):
+0.0094 mean |ΔY|/frame with the sun still and at the real day speed (5e-5/frame); 0.0099 at 60× speed.
+**Not yet.** Clouds, fireflies, lit windows, per-theme grading; morning mist is mauve where TG's is lavender-white;
+the yellow grass palette (G3 open question) dominates every daytime comparison.

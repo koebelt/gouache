@@ -75,8 +75,18 @@ fn run_sequence(
     r.reset_history();
     let mut prev: Option<Vec<f32>> = None;
     let mut diffs = Vec::new();
+    // GOUACHE_STABILITY_TOD_STEP=x moves the time of day by x per frame (a running day: moving sun shadows).
+    let tod_step: f32 =
+        std::env::var("GOUACHE_STABILITY_TOD_STEP").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+    let mut look = look.clone();
     for i in 0..frames {
         let cam = moved(&bm.camera, deg_per_frame, i);
+        if tod_step != 0.0
+            && let Some(t) = look.time.as_mut()
+        {
+            t.tod = (t.tod + tod_step).rem_euclid(1.0);
+        }
+        let look = &look;
         r.render(ctx, &cam, look, false, i as f32 / 60.0);
         let px = r.read_output(ctx);
         let y = luma(&px);
@@ -104,7 +114,20 @@ fn run_sequence(
 pub fn run(bookmark: &Path, out_dir: &Path, frames: u32, deg_per_frame: f32, w: u32, h: u32) -> Result<()> {
     let bm: Bookmark = load_json(bookmark)?;
     let doc: SceneDoc = load_json(Path::new(&bm.scene))?;
-    let look = bm.look.clone().unwrap_or_else(|| doc.look.clone());
+    let mut look = bm.look.clone().unwrap_or_else(|| doc.look.clone());
+    // GOUACHE_STABILITY_TOD=t: run at time of day t (the editor's sun-matched day for static looks).
+    if let Some(t) = std::env::var("GOUACHE_STABILITY_TOD").ok().and_then(|v| v.parse::<f32>().ok()) {
+        let d = gouache_world::TimeOfDay::default();
+        let time = look.time.clone().unwrap_or_else(|| {
+            gouache_world::TimeOfDay::matching_sun(
+                look.sun_azimuth_deg,
+                look.sun_elevation_deg,
+                d.day_of_year,
+                d.latitude_deg,
+            )
+        });
+        look.time = Some(gouache_world::TimeOfDay { tod: t, ..time });
+    }
     let built = gouache_buildings::scene_build::build(&doc);
     let vol = gouache_render::volume::build_volume(Some(&built.heightfield), &built.meshes, 0.5, 384);
     let ctx = GpuContext::headless()?;

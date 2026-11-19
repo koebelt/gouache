@@ -1,6 +1,6 @@
 # Progress
 
-_Last updated: 2026-11-17 (session 3: SSGI, TOD, GTAO, perf, editor spike; G1 still at USER STOP)._ Resume: read this, then DECISIONS.md and LOOKDEV.md.
+_Last updated: 2026-11-20 (running day, ADR-020; G2 tagged, G3 in progress)._ Resume: read this, then DECISIONS.md and LOOKDEV.md.
 
 ## Current phase: PHASE 1A — G2 terrain & brushes (G1 approved and tagged `g1`, 2026-11-17)
 
@@ -79,6 +79,13 @@ _Last updated: 2026-11-17 (session 3: SSGI, TOD, GTAO, perf, editor spike; G1 st
   joints, whole rocks with a clean foot (am. 4); columnar cells, two-pass drape (am. 5); bisector joints, no sliver cells (am. 6); larger merged rocks with dings and chipped edges, no ground between rocks (am. 7); clay view; scene `g2_rocks` + bookmarks; bench rows.
 - Not yet: spawner exclusions (no grass/plant/pebble/tree spawners exist: G3/G4 must call `is_rock`); drape cost
   (tile LOD); LOOKDEV top-5 after columns (deep narrow joints, crisp planar faces, two-scale cells).
+
+### Time of day — running day (2026-11-20, ADR-020)
+- Done: the editor runs a day instead of the static sun: `DayClock` (speed bias, eased jumps), Time panel (hour,
+  presets Dawn…Night, day length, season, latitude, sun compass, moonlight), T pauses, saved with the scene; scenes
+  without `look.time` start where their authored sun is (`TimeOfDay::matching_sun`). Keys remapped to the real
+  sunrise/sunset; per-key fog tint, ground fog, scotopic night shift; stars + moon disc. Evidence docs/shots/tod/.
+- Next: clouds, fireflies/lit windows, lavender-white morning mist, re-bench (3 new uniforms, sky-only star cost).
 
 ### Next
 1. G2 done (tag g2; docs/LOOKDEV_G2.md "G2 pass"): 87 s scripted sculpt, landforms read, SSGI contour lines fixed

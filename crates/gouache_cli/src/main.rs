@@ -13,7 +13,7 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use gouache_render::{GiMode, GpuContext, RenderSettings, Renderer, ViewMode};
-use gouache_world::{Bookmark, CameraSpec, Look, SceneDoc, load_json};
+use gouache_world::{Bookmark, CameraSpec, Look, SceneDoc, TimeOfDay, load_json};
 
 #[derive(Parser)]
 #[command(name = "gouache_cli", about = "Gouache headless tools")]
@@ -278,7 +278,18 @@ pub(crate) fn render_shot(
     let doc: SceneDoc = load_json(scene_path)?;
     let mut look = look_override.or(bookmark_look).unwrap_or_else(|| doc.look.clone());
     if let Some(t) = tod {
-        look.time.get_or_insert_with(Default::default).tod = t;
+        // A static look gets the editor's time of day: oriented so its authored sun is where the day starts.
+        let start = || {
+            let d = TimeOfDay::default();
+            TimeOfDay::matching_sun(
+                look.sun_azimuth_deg,
+                look.sun_elevation_deg,
+                d.day_of_year,
+                d.latitude_deg,
+            )
+        };
+        let time = look.time.clone().unwrap_or_else(start);
+        look.time = Some(TimeOfDay { tod: t, ..time });
     }
     let built = gouache_buildings::scene_build::build(&doc);
     for m in &built.meshes {

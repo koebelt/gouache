@@ -107,3 +107,44 @@ fn sky_gradient(dir: vec3<f32>, sun: vec3<f32>, low: vec3<f32>, high: vec3<f32>,
     c += sun_tint * (0.18 * pow(cs, 4.0) + 0.5 * pow(cs, 48.0));
     return c * SKY_ART_SCALE;
 }
+
+// Star field for the night sky: one candidate star per cell of an equi-angular cube-mapped grid (fixed to the sky, so stars do
+// not swim with the camera), a soft dot at least ~1 pixel wide (`px` = angular size of a pixel, rad) so TAA jitter
+// cannot make them sparkle. Returns brightness (0 = none); brightness follows a steep power law: few bright stars.
+fn star_field(dir: vec3<f32>, px: f32, time_s: f32) -> f32 {
+    let a = abs(dir);
+    var uv: vec2<f32>;
+    var face: u32;
+    if (a.x >= a.y && a.x >= a.z) {
+        uv = dir.zy / a.x;
+        face = select(0u, 1u, dir.x < 0.0);
+    } else if (a.y >= a.z) {
+        uv = dir.xz / a.y;
+        face = select(2u, 3u, dir.y < 0.0);
+    } else {
+        uv = dir.xy / a.z;
+        face = select(4u, 5u, dir.z < 0.0);
+    }
+    let n = 90.0;
+    // Equi-angular cube map: cells span equal angles, so star density stays even up to the face corners.
+    let ea = atan(uv) * (4.0 / PI);
+    let g = (ea * 0.5 + 0.5) * n;
+    let cell = min(floor(g), vec2(n - 1.0));
+    let id = u32(cell.x) + u32(cell.y) * 1024u + face * 1048576u;
+    if (hash_f(id) > 0.22) { return 0.0; }
+    let p = cell + 0.2 + 0.6 * vec2(hash_f(id ^ 0x9e3779b9u), hash_f(id * 3u + 7u));
+    // Cell units to radians (a face spans 90° = π/2 across n cells; exact enough for dots).
+    let d = length(g - p) * (0.5 * PI / n);
+    let r = max(px * 1.1, 0.0004);
+    let b = pow(hash_f(id * 5u + 11u), 4.0);
+    let twinkle = 0.8 + 0.2 * sin(time_s * (1.5 + 3.0 * hash_f(id + 99u)) + 40.0 * hash_f(id + 7u));
+    return exp(-d * d / (r * r)) * (0.08 + 1.2 * b) * twinkle;
+}
+
+// Moon disc: pale, a little larger than the sun (stylised), with soft limb darkening. `cs` = cos(angle to centre).
+fn moon_disc(cs: f32, radius: f32) -> f32 {
+    let ang = acos(clamp(cs, -1.0, 1.0));
+    let x = ang / radius;
+    let edge = 1.0 - smoothstep(0.92, 1.0, x);
+    return edge * (0.82 + 0.18 * sqrt(max(1.0 - x * x, 0.0)));
+}

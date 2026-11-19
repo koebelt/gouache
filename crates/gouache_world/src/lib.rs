@@ -11,7 +11,7 @@ pub mod tod;
 pub use look::{FillLight, GrassLook, Look, RockLook, WindLook};
 pub use query::TerrainQuery;
 pub use scene::{Bookmark, CameraSpec, Primitive, SceneDoc, WallSpec};
-pub use tod::{TimeOfDay, TodKey, TodSequence, solar_position};
+pub use tod::{DayClock, GroundFog, NightSky, TimeOfDay, TodKey, TodSequence, solar_position, sunrise_tod};
 
 /// Errors loading documents.
 #[derive(Debug, thiserror::Error)]

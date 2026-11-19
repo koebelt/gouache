@@ -104,6 +104,8 @@ struct SceneGpu {
     index_count: u32,
     center: Vec3,
     radius: f32,
+    /// Typical ground height (median vertex y): the floor ground fog is measured from.
+    floor: f32,
     gi: GiVolume,
 }
 
@@ -1090,6 +1092,14 @@ impl Renderer {
             all.append(m);
         }
         let (lo, hi) = all.aabb().unwrap_or((Vec3::ZERO, Vec3::ONE));
+        // Median height of a vertex sample: the terrain dominates, so this is the glade floor (ponds and hills aside).
+        let mut ys: Vec<f32> = all.vertices.iter().step_by(17).map(|v| v.pos[1]).collect();
+        let floor = if ys.is_empty() {
+            lo.y
+        } else {
+            let mid = ys.len() / 2;
+            *ys.select_nth_unstable_by(mid, f32::total_cmp).1
+        };
         let vbuf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("vertices"),
             contents: bytemuck::cast_slice(&all.vertices),
@@ -1107,6 +1117,7 @@ impl Renderer {
             index_count: all.indices.len() as u32,
             center: (lo + hi) * 0.5,
             radius: (hi - lo).length() * 0.5,
+            floor,
             gi: gv,
         });
         self.accum = 0;
@@ -1135,6 +1146,12 @@ impl Renderer {
     /// Render one frame. `still` enables unbounded accumulation (headless shots, idle editor).
     pub fn render(&mut self, ctx: &GpuContext, cam: &CameraSpec, look: &Look, still: bool, time_s: f32) {
         let Some(scene) = &self.scene else { return };
+        // Night sky (stars, moon disc) from the time of day; static looks have none.
+        let night = look.time.as_ref().map_or([0.0; 4], |t| {
+            let ns = t.night_sky();
+            let snap = t.snapshot();
+            [ns.stars, t.primary_light(&snap).moon, snap.scotopic, 0.0]
+        });
         // Time of day (keyframes + sun/moon) resolves to concrete sun and sky values here.
         let look = &look.resolved();
         let (w, h) = self.size();
@@ -1223,6 +1240,14 @@ impl Renderer {
             brush: self.brush.map_or([0.0; 4], |b| [b[0], b[1], b[2], 1.0]),
             sun_view_proj_near: nvp.to_cols_array_2d(),
             shadow_near: [next, nrange, 0.0, 1.0],
+            night,
+            ground_fog: [
+                look.ground_fog.thickness,
+                scene.floor + look.ground_fog.height,
+                look.ground_fog.falloff.max(1e-3),
+                0.0,
+            ],
+            fog_tint: v4(srgb_to_linear(look.fog_tint), 0.0),
         };
         ctx.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&u));
         // The near cascade renders with the same shaders through a copy of the frame uniforms.

@@ -29,6 +29,8 @@ cargo deny check                                           # licenses/advisories
 ./target/release/gouache_cli stability --bookmark bookmarks/g1_ref01.json --out dir  # flicker / motion (§12)
 cargo build --release -p gouache_editor && ./target/release/gouache_editor [bookmark.json]  # window
 GOUACHE_EDITOR_EXIT_AFTER=120 ./target/release/gouache_editor              # editor smoke test
+GOUACHE_EDITOR_TOD=0.95 ./target/release/gouache_editor  # start paused at a time of day (editor runs a day, ADR-020)
+GOUACHE_STABILITY_TOD=0.42 GOUACHE_STABILITY_TOD_STEP=5e-5 ./target/release/gouache_cli stability …  # moving sun
 ```
 Shaders hot-reload from `assets/shaders/` (`GOUACHE_SHADERS` overrides the path). `GOUACHE_GI=probes|screen`
 picks the primary GI (default screen, ADR-010).

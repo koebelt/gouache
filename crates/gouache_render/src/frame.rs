@@ -43,6 +43,12 @@ pub struct FrameUniforms {
     pub(crate) sun_view_proj_near: [[f32; 4]; 4],
     /// Near cascade: x extent (m), y depth range (m), z unused, w enabled.
     pub(crate) shadow_near: [f32; 4],
+    /// Night: x star visibility 0..1, y = 1 when the primary light is the moon, z scotopic blue shift, w unused.
+    pub(crate) night: [f32; 4],
+    /// Ground fog: x density at the reference height (1/m), y reference height (world y, m), z falloff (1/m).
+    pub(crate) ground_fog: [f32; 4],
+    /// Haze / horizon tint (linear rgb), w unused.
+    pub(crate) fog_tint: [f32; 4],
 }
 
 /// Debug visualisation modes (lighting.wgsl).
