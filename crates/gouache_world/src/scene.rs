@@ -147,4 +147,13 @@ impl SceneDoc {
     pub fn pads(&self) -> Vec<(Footprint, f32)> {
         self.primitives.iter().filter_map(Primitive::conform_pad).collect()
     }
+
+    /// Set the terrain palette's season from `look` (the effective look: a bookmark or CLI may override the scene's;
+    /// ADR-031). Returns whether it changed (callers then recolour terrain and grass).
+    pub fn sync_season(&mut self, look: &Look) -> bool {
+        let w = look.season();
+        let changed = self.terrain.season != w;
+        self.terrain.season = w;
+        changed
+    }
 }

@@ -278,7 +278,7 @@ pub(crate) fn render_shot(
     tod: Option<f32>,
 ) -> Result<Vec<u8>> {
     let t0 = Instant::now();
-    let doc: SceneDoc = load_json(scene_path)?;
+    let mut doc: SceneDoc = load_json(scene_path)?;
     let mut look = look_override.or(bookmark_look).unwrap_or_else(|| doc.look.clone());
     if let Some(t) = tod {
         // A static look gets the editor's time of day: oriented so its authored sun is where the day starts.
@@ -294,6 +294,13 @@ pub(crate) fn render_shot(
         let time = look.time.clone().unwrap_or_else(start);
         look.time = Some(TimeOfDay { tod: t, ..time });
     }
+    // GOUACHE_DAY=1..365 picks the day of year (season, ADR-031) of a look that has a time of day.
+    if let (Some(d), Some(t)) =
+        (std::env::var("GOUACHE_DAY").ok().and_then(|v| v.parse::<u16>().ok()), look.time.as_mut())
+    {
+        t.day_of_year = d.clamp(1, 365);
+    }
+    doc.sync_season(&look);
     let built = gouache_buildings::scene_build::build(&doc);
     for m in &built.meshes {
         m.validate().context("generated mesh invalid")?;

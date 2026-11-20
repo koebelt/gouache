@@ -140,3 +140,9 @@ rate 16, size 0.42.
 docs/shots/g3/grass_disturb.png (bookmark `g3_disturb`, a kick of 5 over 2.5 m at (1, 9)): none | 0.05 | 0.25 | 0.5 |
 0.9 | 1.6 s — the grass fans outward (flowers tip away), swings back past rest, settles. Reads more strongly moving (in
 the editor) than in stills; kicks raised 3.5 → 5 after the first look.
+
+## Seasonal palettes (2026-11-20, ADR-031)
+docs/shots/g3/seasons.png: g3_far_grass_high and the overview at days 115 (spring), 200 (summer), 320 (autumn),
+15 (winter), `--tod 0.45`. First pass: spring neon-lime (blade tip lightening amplifies a green shift) and autumn
+uniformly orange → milder spring shift, less saturated autumn, dry multiplier 1.5 → 1.25. Winter reads dark-brown:
+dormant straw under a low January sun; snow is not in scope yet.

@@ -190,7 +190,7 @@ fn build_blit(
 impl EditorApp {
     fn start(&self, event_loop: &ActiveEventLoop) -> Result<Running> {
         let bm: Bookmark = load_json(&self.bookmark)?;
-        let doc: SceneDoc = load_json(std::path::Path::new(&bm.scene))?;
+        let mut doc: SceneDoc = load_json(std::path::Path::new(&bm.scene))?;
         let mut look = bm.look.clone().unwrap_or_else(|| doc.look.clone());
         // The editor always runs a day (ADR-020). A scene authored with a fixed sun starts at the moment that sun is
         // where it was authored; time moves on from there.
@@ -210,6 +210,13 @@ impl EditorApp {
             clock.set(t);
         }
         look.time = Some(TimeOfDay { tod: clock.target, ..time });
+        // GOUACHE_EDITOR_DAY=1..365 picks the day of year (season palette, ADR-031).
+        if let (Some(d), Some(t)) =
+            (std::env::var("GOUACHE_EDITOR_DAY").ok().and_then(|v| v.parse::<u16>().ok()), look.time.as_mut())
+        {
+            t.day_of_year = d.clamp(1, 365);
+        }
+        doc.sync_season(&look);
         let window = Arc::new(
             event_loop
                 .create_window(
@@ -467,6 +474,11 @@ impl Running {
         let day_moved = self.clock.tick(time, self.dt);
         if self.look.wind != wind_before || self.look.time != time_before || day_moved {
             self.still_frames = 0;
+        }
+        // A new season recolours the ground and the grass (ADR-031).
+        if let Some(verts) = self.sculptor.set_season(&self.look) {
+            self.renderer.update_vertices(&self.ctx, 0, &verts);
+            self.renderer.reset_history();
         }
         for a in actions {
             match a {

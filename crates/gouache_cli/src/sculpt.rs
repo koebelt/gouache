@@ -60,6 +60,7 @@ fn to_stroke(s: &ScriptStroke) -> BrushStroke {
 pub fn run(bookmark: &Path, script: &Path, out_scene: &Path, out_png: &Path, w: u32, h: u32) -> Result<()> {
     let bm: Bookmark = load_json(bookmark)?;
     let mut doc: SceneDoc = load_json(Path::new(&bm.scene))?;
+    doc.sync_season(&bm.look.clone().unwrap_or_else(|| doc.look.clone()));
     let script: Script = load_json(script)?;
     let before = doc.terrain_edits.len();
     // Tool-input semantics: like the editor, a ramp takes its end heights from the terrain as sculpted so far

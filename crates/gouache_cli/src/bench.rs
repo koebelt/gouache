@@ -18,7 +18,8 @@ fn pct(sorted: &[f64], p: f64) -> f64 {
 /// (worst case, as while sculpting continuously).
 pub fn run(bookmark: &Path, frames: u32, w: u32, h: u32, steady: bool, out: Option<&Path>) -> Result<()> {
     let bm: Bookmark = load_json(bookmark)?;
-    let doc: SceneDoc = load_json(Path::new(&bm.scene))?;
+    let mut doc: SceneDoc = load_json(Path::new(&bm.scene))?;
+    doc.sync_season(&bm.look.clone().unwrap_or_else(|| doc.look.clone()));
     let look = bm.look.clone().unwrap_or_else(|| doc.look.clone());
     let built = gouache_buildings::scene_build::build(&doc);
     let vol = gouache_render::volume::build_volume(Some(&built.heightfield), &built.meshes, 0.5, 384);

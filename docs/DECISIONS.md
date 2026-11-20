@@ -555,3 +555,23 @@ frames ignore impulses (they settle), so CLI evidence uses `GOUACHE_DISTURB="x,z
 **Effect.** grass_push 0.005 → 0.007 ms; still images unchanged (ΔE 0.000).
 **Not yet.** No prop placement tool exists to call it yet; the terrain mesh rising under grass is not a disturbance
 (blades follow the heights already).
+
+## ADR-031 Seasonal palettes follow the day of year (accepted, 2026-11-20)
+**Context.** User: "do the seasonal palettes" (G3: seasonal palettes). Automatic over parameters: no separate season
+knob; the Time panel's Season slider (day of year, ADR-020) already moves the sun.
+**Decision.** `gouache_procgen::season::SeasonWeights::from_day(day, latitude)`: smooth spring (Mar-May) / summer /
+autumn (mid Oct-Nov) / winter (Dec-Feb) weights summing to 1; southern latitudes are half a year out of phase.
+Summer is neutral (the authored palette), so every approved look is unchanged at the default day 280 (G1 ΔE 0.002).
+CPU (terrain vertices, grass field, `TerrainQuery` agree): `terrain_color` takes seasonal grass/dry colours (spring
+fresher green, autumn golden olive with tawny dry patches, winter dull straw-olive) and scales the dry-blotch amount
+(spring 0.5×, autumn 1.25×, winter 1.3×). `TerrainSpec.season` is runtime-only (`#[serde(skip)]`), set by
+`SceneDoc::sync_season(&effective look)` in every CLI path and the editor (which recolours terrain + grass and
+rebuilds GI when the slider crosses into a new palette: `Sculptor::set_season`). GPU (`GrassUniforms.season`): flower
+abundance spring 1.6×, summer 1×, autumn 0.3×, winter 0 (near flowers and far speckles); each 9 m drift cell takes a
+season by hash against the weights, so transitions blend cell by cell: spring species daisy/buttercup/anemone/
+bluebell, autumn lavender/orange poppy/poppy/wild rose, summer all. Ferns thin in winter. Overrides for shots:
+`GOUACHE_DAY` (CLI), `GOUACHE_EDITOR_DAY`.
+**Effect.** No measurable cost (overview p50 13.74 → 13.73 ms). Evidence docs/shots/g3/seasons.png (days 115, 200,
+320, 15 at two views).
+**Not yet.** No snow; deciduous colour (trees, G4) will read the same weights; winter's darkness is partly the real low
+sun at day 15 (time-of-day keys are the same all year).

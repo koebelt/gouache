@@ -231,6 +231,18 @@ impl Sculptor {
         !self.redo.is_empty()
     }
 
+    /// Follow the look's season (ADR-031): when it changed, the terrain colours are re-derived (all vertices returned
+    /// for upload), the grass field is marked dirty (taken by `take_grass_rect`) and the GI volume rebuilds.
+    pub fn set_season(&mut self, look: &gouache_world::Look) -> Option<Vec<Vertex>> {
+        if !self.doc.sync_season(look) {
+            return None;
+        }
+        let n = self.hf.n - 1;
+        self.mark_dirty(DirtyRect { x0: 0, z0: 0, x1: n, z1: n });
+        self.request_rebuild();
+        Some(self.hf.mesh(&self.doc.terrain).vertices)
+    }
+
     /// World area (centre x, z and radius, m) that the running undo/redo ease changes, if any (grass is disturbed
     /// over it, ADR-030).
     pub fn anim_area(&self) -> Option<([f32; 2], f32)> {

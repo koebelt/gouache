@@ -40,6 +40,10 @@ pub struct TerrainSpec {
     pub rocks: crate::rocks::RockSpec,
     /// Grass field rules (G3).
     pub grass_field: crate::grass::GrassSpec,
+    /// Season of the palette (ADR-031): runtime only, derived from the look's day of year
+    /// (`SceneDoc::sync_season`), never saved; summer = the authored colours.
+    #[serde(skip)]
+    pub season: crate::season::SeasonWeights,
 }
 
 impl Default for TerrainSpec {
@@ -59,6 +63,7 @@ impl Default for TerrainSpec {
             sand: [0.90, 0.80, 0.58],
             rocks: crate::rocks::RockSpec::default(),
             grass_field: crate::grass::GrassSpec::default(),
+            season: crate::season::SeasonWeights::SUMMER,
         }
     }
 }
@@ -273,8 +278,10 @@ fn terrain_color(
 ) -> [f32; 3] {
     let blotch = fbm2(x * 0.045, z * 0.045, spec.seed ^ 0xabc, 4, 2.0, 0.5) * 0.5 + 0.5;
     let fine = fbm2(x * 0.35, z * 0.35, spec.seed ^ 0x123, 3, 2.0, 0.5) * 0.5 + 0.5;
-    let dry = (smoothstep(0.35, 0.75, blotch) + smoothstep(1.5, 6.0, height) * 0.5).min(1.0);
-    let mut c = mix3(spec.grass, spec.grass_dry, dry);
+    let dry = ((smoothstep(0.35, 0.75, blotch) + smoothstep(1.5, 6.0, height) * 0.5) * spec.season.dryness())
+        .min(1.0);
+    let (grass, grass_dry) = spec.season.grass_colors(spec.grass, spec.grass_dry);
+    let mut c = mix3(grass, grass_dry, dry);
     let dirt_mask =
         smoothstep(0.62, 0.78, fbm2(x * 0.03, z * 0.03, spec.seed ^ 0x77, 3, 2.0, 0.5) * 0.5 + 0.5);
     c = mix3(c, spec.dirt, dirt_mask * 0.7);

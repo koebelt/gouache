@@ -108,6 +108,15 @@ impl Default for Look {
     }
 }
 
+impl Look {
+    /// Season weights from the time of day's day of year and latitude (ADR-031); summer when the look has no time.
+    pub fn season(&self) -> gouache_procgen::SeasonWeights {
+        self.time.as_ref().map_or(gouache_procgen::SeasonWeights::SUMMER, |t| {
+            gouache_procgen::SeasonWeights::from_day(t.day_of_year, t.latitude_deg)
+        })
+    }
+}
+
 /// Wind over the world (ADR-018, reworked by ADR-021): a prevailing direction that wanders over time, a strength that
 /// breathes, long rolling waves that sweep downwind across fields, per-plant rustle, and visible wind lines. The
 /// time-varying state is `crate::wind::WindState` (CPU truth that gameplay and the GPU share).

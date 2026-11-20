@@ -113,7 +113,8 @@ fn run_sequence(
 /// Run the stability test and print a report.
 pub fn run(bookmark: &Path, out_dir: &Path, frames: u32, deg_per_frame: f32, w: u32, h: u32) -> Result<()> {
     let bm: Bookmark = load_json(bookmark)?;
-    let doc: SceneDoc = load_json(Path::new(&bm.scene))?;
+    let mut doc: SceneDoc = load_json(Path::new(&bm.scene))?;
+    doc.sync_season(&bm.look.clone().unwrap_or_else(|| doc.look.clone()));
     let mut look = bm.look.clone().unwrap_or_else(|| doc.look.clone());
     // GOUACHE_STABILITY_TOD=t: run at time of day t (the editor's sun-matched day for static looks).
     if let Some(t) = std::env::var("GOUACHE_STABILITY_TOD").ok().and_then(|v| v.parse::<f32>().ok()) {

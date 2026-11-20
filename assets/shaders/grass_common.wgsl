@@ -14,6 +14,7 @@ struct GrassUniforms {
                         // that the next level drops, w far-grass tuft capacity (ADR-028)
     wind3: vec4<f32>,   // wind lines: x amount 0..1, y brightness, z line count, w unused
     push: vec4<f32>,    // push field: origin x, origin z, texel (m), texels per side (0 = none)
+    season: vec4<f32>,  // season weights: spring, summer, autumn, winter (ADR-031)
 };
 
 // Zoom LOD on a fixed world grid: a level visits every `stride`-th cell, so coarser levels keep exactly the blades

@@ -312,6 +312,7 @@ struct GrassUniforms {
     stride: [f32; 4],
     wind3: [f32; 4],
     push: [f32; 4],
+    season: [f32; 4],
 }
 
 /// Push field uniforms (must match `PushUniforms` in grass_push.wgsl).
@@ -1729,6 +1730,10 @@ impl Renderer {
                     0.0,
                 ],
                 push: push_area,
+                season: {
+                    let s = look.season();
+                    [s.spring, s.summer, s.autumn, s.winter]
+                },
                 stride: [stride, stride, fade, TUFT_CAP as f32],
                 lod: [gl.lod_full * zoom, gl.lod_end * zoom, side as f32, GRASS_CAP as f32],
                 flowers: [gl.flower_spacing, gl.flowers, gl.flower_size * zoom.sqrt(), FLOWER_CAP as f32],
