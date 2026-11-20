@@ -42,7 +42,16 @@ pub fn terrain(doc: &SceneDoc) -> Heightfield {
         let target = hf.footprint_height(&fp);
         hf.conform(&fp, target, margin);
     }
+    stamp_trees(&mut hf, &doc.trees);
     hf
+}
+
+/// Re-stamp the canopy shade of `trees` onto the terrain (ADR-037).
+pub fn stamp_trees(hf: &mut Heightfield, trees: &[gouache_procgen::TreeIntent]) {
+    hf.clear_canopy();
+    for t in trees {
+        hf.stamp_canopy(t.at[0], t.at[1], gouache_procgen::tree::crown_radius(t));
+    }
 }
 
 /// Whether any primitive levels the terrain (the editor then replays after each stroke so pads stay on top).

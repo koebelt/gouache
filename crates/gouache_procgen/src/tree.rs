@@ -139,6 +139,16 @@ pub struct LeafCluster {
     pub seed: u32,
 }
 
+/// A fallen leaf on the ground under a tree (GPU record, 16 bytes; canopy.wgsl `Litter`, ADR-037).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct LitterLeaf {
+    /// Position on the ground (world).
+    pub pos: [f32; 3],
+    /// Species index (low 8 bits); the renderer adds the tree id above.
+    pub species: u32,
+}
+
 /// A grown tree.
 #[derive(Clone)]
 pub struct TreeModel {
@@ -152,6 +162,10 @@ pub struct TreeModel {
     pub height: f32,
     /// Base of the trunk (world): the tree scales about it (growth animation).
     pub base: [f32; 3],
+    /// Fallen leaves under the crown (how many show depends on the season, canopy.wgsl).
+    pub litter: Vec<LitterLeaf>,
+    /// Bark index counts per LOD (trunk + main limbs, + branches, all); the indices are sorted thickest-first.
+    pub bark_lod: [u32; 3],
 }
 
 /// Species growth parameters.
@@ -263,7 +277,7 @@ fn params(s: Species) -> Params {
             crown_r: 0.3,
             trunk_r: 0.28,
             attractors: 0,
-            cluster_r: 0.85,
+            cluster_r: 1.05,
             stretch: 0.6,
             up: 0.0,
             bark: [0.36, 0.26, 0.2],
@@ -361,6 +375,18 @@ fn hash01(x: u32) -> f32 {
     (gouache_math::hash_u32(x) >> 8) as f32 * (1.0 / 16_777_216.0)
 }
 
+/// Approximate crown radius (m) of a tree from its intent, without growing it (canopy shade, ADR-037).
+pub fn crown_radius(t: &TreeIntent) -> f32 {
+    let p = params(t.species);
+    let scale = t.size.max(0.05) * (0.35 + 0.65 * t.age.clamp(0.05, 1.0));
+    let r = p.height * scale * p.crown_r;
+    match t.species {
+        Species::Linden => r * 1.3,
+        Species::Shrub => r * 0.9,
+        _ => r + p.cluster_r * scale * 0.5,
+    }
+}
+
 /// Grow a tree standing on `ground(x, z)`.
 pub fn grow_tree(t: &TreeIntent, ground: &dyn Fn(f32, f32) -> f32) -> TreeModel {
     let p = params(t.species);
@@ -383,7 +409,7 @@ pub fn grow_tree(t: &TreeIntent, ground: &dyn Fn(f32, f32) -> f32) -> TreeModel 
     let mut extra_clusters: Vec<(Vec3, f32, f32)> = Vec::new(); // (centre, radius scale, stretch) for pines
     // Conifer whorls: step range (m), branches per whorl, droop, length jitter, pads per branch.
     let (step, base_count, droop, len_jit, pads) = match t.species {
-        Species::Spruce => ((0.32, 0.42), 7usize, 0.42, 0.12, 3usize),
+        Species::Spruce => ((0.42, 0.55), 6usize, 0.42, 0.12, 2usize),
         // Scots pine: near-horizontal whorls a little sparser than the pine's, irregular lengths (a tall, ragged cone).
         Species::ScotsPine => ((0.55, 0.8), 5usize, 0.1, 0.3, 2usize),
         _ => ((0.55, 0.8), 5usize, 0.22, 0.3, 2usize),
@@ -554,7 +580,8 @@ pub fn grow_tree(t: &TreeIntent, ground: &dyn Fn(f32, f32) -> f32) -> TreeModel 
                 pos: wp.to_array(),
                 normal: wn.to_array(),
                 color: [q(col[0]), q(col[1]), q(col[2]), 235],
-                params: [200, 0, 0, 0],
+                // Material 5 = bark (procedural fissures in the G-buffer, ADR-037).
+                params: [200, 0, 5, 0],
             });
         }
         start
@@ -573,6 +600,8 @@ pub fn grow_tree(t: &TreeIntent, ground: &dyn Fn(f32, f32) -> f32) -> TreeModel 
         }
     };
     let mut ring = vec![u32::MAX; n];
+    // Each connection's index range and radius: re-ordered thickest-first below (bark LOD by prefix).
+    let mut spans: Vec<(f32, usize, usize)> = Vec::with_capacity(n);
     let min_r = 0.014 * scale.sqrt();
     for i in 0..n {
         if r[i] < min_r && nodes[i].parent.is_some_and(|pi| r[pi] < min_r) {
@@ -592,7 +621,9 @@ pub fn grow_tree(t: &TreeIntent, ground: &dyn Fn(f32, f32) -> f32) -> TreeModel 
             }
             let main = children[pi].iter().copied().max_by(|a, b| r[*a].total_cmp(&r[*b])) == Some(i);
             if main {
+                let s0 = bark.indices.len();
                 connect(&mut bark, ring[pi], ring[i]);
+                spans.push((r[i], s0, bark.indices.len()));
             } else {
                 let fork = ring_at(
                     &mut bark,
@@ -602,10 +633,30 @@ pub fn grow_tree(t: &TreeIntent, ground: &dyn Fn(f32, f32) -> f32) -> TreeModel 
                     0.0,
                     t.seed ^ i as u32,
                 );
+                let s0 = bark.indices.len();
                 connect(&mut bark, fork, ring[i]);
+                spans.push((r[i], s0, bark.indices.len()));
             }
         }
     }
+
+    // Bark LOD (ADR-037): triangles thickest-first, so a prefix draws the trunk and main limbs only. `bark_lod`
+    // holds the index counts of the segments thicker than 12 cm and 5 cm (then everything).
+    spans.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut sorted = Vec::with_capacity(bark.indices.len());
+    let mut bark_lod = [0u32; 2];
+    for (rad, a, b) in &spans {
+        sorted.extend_from_slice(&bark.indices[*a..*b]);
+        if *rad > 0.12 * scale.max(0.3) {
+            bark_lod[0] = sorted.len() as u32;
+        }
+        if *rad > 0.05 * scale.max(0.3) {
+            bark_lod[1] = sorted.len() as u32;
+        }
+    }
+    bark.indices = sorted;
+    let bark_lod =
+        [bark_lod[0].max(bark_lod[1].min(SIDES as u32 * 6)), bark_lod[1], bark.indices.len() as u32];
 
     // Leaf clusters.
     let cr = p.cluster_r * scale.powf(0.8).max(0.3);
@@ -693,7 +744,19 @@ pub fn grow_tree(t: &TreeIntent, ground: &dyn Fn(f32, f32) -> f32) -> TreeModel 
             seed,
         });
     }
-    TreeModel { bark, clusters, trunk_radius: trunk_r, height: h, base: origin.to_array() }
+    // Litter: a disc under the crown, denser toward the trunk, on the actual ground (ADR-037).
+    let lr = crown_radius(t) * 1.05;
+    let count = ((std::f32::consts::PI * lr * lr) * 16.0 * health).min(2200.0) as usize;
+    let mut litter = Vec::with_capacity(count);
+    let lean_off = lean * Vec3::new(0.0, h * 0.5, 0.0) - Vec3::new(0.0, h * 0.5, 0.0);
+    for _ in 0..count {
+        let a = rng.range(0.0, std::f32::consts::TAU);
+        let r = rng.f32().powf(0.7) * lr;
+        let x = t.at[0] + lean_off.x + a.cos() * r;
+        let z = t.at[1] + lean_off.z + a.sin() * r;
+        litter.push(LitterLeaf { pos: [x, ground(x, z) + 0.025, z], species: t.species.index() });
+    }
+    TreeModel { bark, clusters, trunk_radius: trunk_r, height: h, base: origin.to_array(), litter, bark_lod }
 }
 
 /// A coarse sphere mesh per cluster (GI volume proxy: canopies occlude and bounce light), leaf-green albedo.
@@ -762,6 +825,20 @@ mod tests {
         }
         let old: TreeIntent = serde_json::from_str(r#"{"species": "pile"}"#).expect("old name loads");
         assert_eq!(old.species, Species::Linden);
+    }
+
+    #[test]
+    #[ignore]
+    fn print_tree_sizes() {
+        for sp in Species::ALL {
+            let m = grow_tree(&TreeIntent { species: sp, seed: 5, ..TreeIntent::default() }, &|_, _| 0.0);
+            println!(
+                "{sp:?}: bark tris {} clusters {} litter {}",
+                m.bark.indices.len() / 3,
+                m.clusters.len(),
+                m.litter.len()
+            );
+        }
     }
 
     #[test]

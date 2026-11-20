@@ -30,6 +30,7 @@ cargo deny check                                           # licenses/advisories
 cargo build --release -p gouache_editor && ./target/release/gouache_editor [bookmark.json]  # window
 GOUACHE_EDITOR_EXIT_AFTER=120 ./target/release/gouache_editor              # editor smoke test
 GOUACHE_EDITOR_TOD=0.95 ./target/release/gouache_editor  # start paused at a time of day (editor runs a day, ADR-020)
+GOUACHE_EDITOR_TOOL=tree GOUACHE_EDITOR_TREE_MODE=hedge GOUACHE_EDITOR_EXIT_AFTER=150 ./target/release/gouache_editor  # tree tool smoke
 GOUACHE_WIND_TIME=1.5 GOUACHE_PUSH="x,y,z,r" ./target/release/gouache_cli shot …  # wind moment, grass push (ADR-021)
 GOUACHE_DISTURB="x,z,r,kick" GOUACHE_DISTURB_AT=0.3 ./target/release/gouache_cli shot …  # tool disturbance moment (ADR-030)
 GOUACHE_DAY=320 ./target/release/gouache_cli shot --tod 0.45 …  # season (day of year, ADR-031); editor: GOUACHE_EDITOR_DAY

@@ -59,6 +59,17 @@ fn fs(i: VsOut, @builtin(front_facing) ff: bool) -> GOut {
     var o: GOut;
     // Target is *Srgb: write linear, hardware encodes.
     o.albedo = vec4(srgb_to_linear(i.color.rgb), i.color.a);
+    // Bark (material 5, ADR-037): vertical fissures (ridged noise stretched along the trunk) and a fine grain; the
+    // normal tilts into the fissures so they catch the light.
+    if (abs(i.params.z * 255.0 - 5.0) < 0.5) {
+        let q = i.world * vec3(7.0, 0.9, 7.0);
+        let f = vnoise3(q) * 0.65 + vnoise3(q * 2.3 + vec3(3.1)) * 0.35;
+        let ridge = 1.0 - abs(2.0 * f - 1.0);
+        let crack = smoothstep(0.45, 0.85, ridge);
+        let grain = vnoise3(i.world * vec3(28.0, 6.0, 28.0));
+        o.albedo = vec4(o.albedo.rgb * mix(1.08, 0.38, crack) * mix(0.9, 1.08, grain), o.albedo.a * mix(1.0, 0.75, crack));
+        n = normalize(n + vec3(f - 0.5, 0.0, grain - 0.5) * 0.35);
+    }
     o.normal = vec4(n, i.params.y);
     return o;
 }

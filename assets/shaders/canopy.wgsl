@@ -14,6 +14,10 @@
 // Per-tree base and scale (growth animation, ADR-032 stage 2); a cluster's tree is `species >> 8`.
 @group(0) @binding(3) var<storage, read> tree_anim: array<vec4<f32>>;
 
+// Per-cluster state for this frame (canopy_prep.wgsl, ADR-037): xyz wind sway, w camera-pass card count (0 = culled);
+// second vec4: x gust, y shadow card count.
+@group(0) @binding(5) var<storage, read> cstate: array<vec4<f32>>;
+
 struct Cluster {
     center: vec3<f32>,
     radius: f32,
@@ -99,19 +103,14 @@ fn card(vid: u32, iid: u32, for_shadow: bool) -> VsOut {
         let bare = s.w * 0.985 + s.z * 0.15;
         if (g01(ghash(h ^ 0x77u)) < bare) { return o; }
     }
-    // LOD: clusters small on screen draw fewer, larger cards (coverage kept).
-    let to_c = frame.camera_pos.xyz - c.center;
-    let dist = max(length(to_c), 0.1);
-    let px = c.radius / dist * frame.resolution.y * 0.9;
-    var keep = u32(clamp(px * 1.1, 10.0, f32(CARDS)));
-    if (for_shadow) {
-        if (k % SHADOW_EVERY != 0u) { return o; }
-        keep = CARDS;
-    }
+    // LOD and culling from the per-cluster prep pass (canopy_prep.wgsl).
+    let st0 = cstate[iid * 2u];
+    let st1 = cstate[iid * 2u + 1u];
+    let keep = u32(select(st0.w, st1.y, for_shadow));
     if (k >= keep) { return o; }
     var grow = sqrt(f32(CARDS) / f32(keep));
     var see_scale = 1.0;
-    if (for_shadow) { grow = sqrt(f32(SHADOW_EVERY)) * 1.1; }
+    if (for_shadow) { grow *= 1.1; }
     // Card position in the ball: 88 % on the shell, 12 % inside.
     let z = g01(ghash(h ^ 0x10u)) * 2.0 - 1.0;
     let ph = g01(ghash(h ^ 0x11u)) * 6.2831853;
@@ -121,9 +120,8 @@ fn card(vid: u32, iid: u32, for_shadow: bool) -> VsOut {
     var local = dir * rr * c.radius;
     local.y *= c.stretch;
     // Wind: the cluster sways with its height above the ground (trees are stiff), cards flutter.
-    let height = max(c.center.y - c.base_y, 0.0);
-    let w = wind_at(c.center.xz, c.seed, 0.9, height);
-    let sway = w.bend * height * 0.22;
+    let sway = st0.xyz;
+    let gust = st1.x;
     let p = c.center + local + sway;
     // See-through cone and near fade (camera pass only; shadows keep every leaf).
     if (!for_shadow) {
@@ -147,7 +145,7 @@ fn card(vid: u32, iid: u32, for_shadow: bool) -> VsOut {
     var right = normalize(cross(vec3(0.0, 1.0, 0.0), facing) + vec3(1e-4, 0.0, 0.0));
     var up = cross(facing, right);
     var a = g01(ghash(h ^ 0x14u)) * 6.2831853;
-    a += sin(gu.wind.w * (5.0 + 3.0 * g01(h)) + f32(h & 255u)) * 0.18 * gu.wind.z * (0.5 + w.gust);
+    a += sin(gu.wind.w * (5.0 + 3.0 * g01(h)) + f32(h & 255u)) * 0.18 * gu.wind.z * (0.5 + gust);
     let ca = cos(a);
     let sa = sin(a);
     var r2 = right * ca + up * sa;
@@ -222,6 +220,19 @@ fn mask(uv: vec2<f32>, kind: u32) -> bool {
     let species = kind & 255u;
     let blossom = (kind >> 8u) & 1u;
     let variant = f32((kind >> 9u) & 3u);
+    if (((kind >> 12u) & 1u) == 1u) {
+        // A single fallen leaf (litter, falling leaves): one broad leaf filling the card; needles: a short bundle.
+        if (species == 2u || species == 8u || species == 11u) {
+            return leaf(uv, vec2(0.0, -0.9), 0.3 * (variant - 1.5), 1.8, 0.12);
+        }
+        if (species == 6u) {
+            for (var i = 0; i < 3; i++) {
+                if (leaf(uv, vec2(0.0, -0.7), (f32(i) - 1.0) * 0.7, 1.6, 0.5)) { return true; }
+            }
+            return false;
+        }
+        return leaf(uv, vec2(0.0, -0.95), 0.0, 1.9, 0.62);
+    }
     if (((kind >> 11u) & 1u) == 1u) {
         // Fruit: a small round apple.
         return dot(uv, uv) < 0.16;
@@ -288,4 +299,112 @@ fn fs_shadow(i: VsOut) {
     // A soft-edged blob is enough for shadows (cheap; leaf detail is invisible in the penumbra).
     let q = i.uv * select(vec2(1.0), vec2(1.0, 0.6), (i.kind & 255u) == 3u);
     if (dot(q, q) > 0.8) { discard; }
+}
+
+// ---- Leaf litter and falling leaves (ADR-037) ----
+
+struct Litter {
+    pos: vec3<f32>,
+    species: u32, // species | tree id << 8
+};
+
+@group(0) @binding(4) var<storage, read> litter: array<Litter>;
+
+// How much of the litter shows: a little in spring and summer, a carpet in autumn, brown leftovers in winter.
+fn litter_amount(species: u32) -> f32 {
+    let s = gu.season;
+    if (evergreen(species)) { return 0.35; }
+    return 0.1 * s.x + 0.25 * s.y + 1.0 * s.z + 0.7 * s.w;
+}
+
+// Ground and falling leaf colour: the species' autumn colours, browning with age (more in winter).
+fn fallen_color(species: u32, h: u32) -> vec3<f32> {
+    if (evergreen(species)) { return vec3(0.32, 0.2, 0.1) * mix(0.8, 1.2, g01(ghash(h ^ 0x1u))); }
+    let brown = vec3(0.36, 0.22, 0.1) * mix(0.8, 1.2, g01(ghash(h ^ 0x2u)));
+    let fresh = autumn_color(species, h);
+    return mix(fresh, brown, clamp(0.1 + 0.7 * gu.season.w + 0.35 * g01(ghash(h ^ 0x3u)), 0.0, 1.0));
+}
+
+@vertex
+fn vs_litter(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsOut {
+    var o: VsOut;
+    o.clip = vec4(0.0, 0.0, -1.0, 1.0);
+    let l = litter[iid];
+    let species = l.species & 255u;
+    let anim = tree_anim[l.species >> 8u];
+    let h = ghash(bitcast<u32>(l.pos.x) ^ (bitcast<u32>(l.pos.z) * 0x9e3779b9u));
+    if (g01(ghash(h ^ 0x10u)) >= litter_amount(species) * min(anim.w, 1.0)) { return o; }
+    let to_cam = distance(frame.camera_pos.xyz, l.pos);
+    if (to_cam > 60.0) { return o; }
+    let corner = vid % 6u;
+    let cs = array<vec2<f32>, 6>(vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0),
+                                 vec2(-1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0));
+    let q = cs[corner];
+    let a = g01(ghash(h ^ 0x11u)) * 6.2831853;
+    let size = mix(0.16, 0.26, g01(ghash(h ^ 0x12u))) * select(1.0, 0.6, evergreen(species));
+    let r = vec3(cos(a), 0.0, sin(a));
+    let f = vec3(-sin(a), 0.0, cos(a));
+    // A slight curl: corners lift a little, so leaves don't read as decals.
+    let lift = 0.015 * (q.x * q.x) * g01(ghash(h ^ 0x13u));
+    let pos = l.pos + (r * q.x + f * q.y) * size * 0.5 + vec3(0.0, lift, 0.0);
+    var clip = frame.view_proj * vec4(pos, 1.0);
+    o.clip = vec4(clip.xy + frame.jitter.xy * clip.w, clip.zw);
+    o.uv = q;
+    o.normal = normalize(vec3(0.0, 1.0, 0.0) + r * 0.15 * (g01(ghash(h ^ 0x14u)) - 0.5));
+    o.color = fallen_color(species, h);
+    o.ao = 0.8;
+    o.kind = species | ((h & 3u) << 9u) | (1u << 12u);
+    return o;
+}
+
+// Falling leaves: per cluster FALL_PER_CLUSTER stateless leaves, each a few-second fall from the cluster's shell to the
+// ground, drifting downwind and fluttering; mostly in autumn (deciduous only).
+const FALL_PER_CLUSTER: u32 = 2u;
+
+@vertex
+fn vs_fall(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsOut {
+    var o: VsOut;
+    o.clip = vec4(0.0, 0.0, -1.0, 1.0);
+    var c = clusters[iid];
+    let anim = tree_anim[c.species >> 8u];
+    c.species = c.species & 255u;
+    if (evergreen(c.species) || anim.w < 0.99) { return o; }
+    let s = gu.season;
+    let rate = 0.03 * s.x + 0.08 * s.y + 1.0 * s.z + 0.04 * s.w;
+    let k = vid / 6u;
+    let corner = vid % 6u;
+    let hk = ghash(c.seed ^ (k * 0x85ebca6bu) ^ 0xfa11u);
+    let period = mix(5.0, 9.0, g01(hk));
+    let clock = gu.wind.w / period + g01(ghash(hk ^ 0x1u));
+    let cycle = u32(floor(clock));
+    let u = fract(clock);
+    let h = ghash(hk ^ (cycle * 0x9e3779b9u));
+    if (g01(ghash(h ^ 0x2u)) >= rate) { return o; }
+    // Start on the cluster's lower shell; fall to the ground under it.
+    let a0 = g01(ghash(h ^ 0x3u)) * 6.2831853;
+    let start = c.center + vec3(cos(a0), -0.4, sin(a0)) * c.radius * 0.9;
+    let drop = max(start.y - c.base_y, 0.5);
+    let dir = vec2(gu.wind.x, gu.wind.y);
+    let drift = dir * gu.wind.z * drop * 1.2 * u;
+    let flutter = vec3(sin(u * 17.0 + a0), 0.0, cos(u * 13.0 + a0)) * 0.35;
+    let p = start + vec3(drift.x, -drop * u, drift.y) + flutter * u;
+    let to_cam = distance(frame.camera_pos.xyz, p);
+    if (to_cam < 2.0 || to_cam > 70.0) { return o; }
+    // A spinning card (tumbling leaf), fading in and out at the ends of the fall.
+    let cs = array<vec2<f32>, 6>(vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0),
+                                 vec2(-1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0));
+    let q = cs[corner];
+    let spin = gu.wind.w * mix(2.0, 4.0, g01(ghash(h ^ 0x4u))) + a0;
+    let ax = normalize(vec3(cos(spin), 0.4, sin(spin)));
+    let ay = normalize(cross(ax, vec3(sin(spin * 0.7), 0.3, cos(spin * 0.7))) + vec3(0.0, 1e-4, 0.0));
+    let size = 0.14 * smoothstep(0.0, 0.08, u) * (1.0 - smoothstep(0.92, 1.0, u));
+    let pos = p + (ax * q.x + ay * q.y) * size * 0.5;
+    var clip = frame.view_proj * vec4(pos, 1.0);
+    o.clip = vec4(clip.xy + frame.jitter.xy * clip.w, clip.zw);
+    o.uv = q;
+    o.normal = normalize(cross(ax, ay) + vec3(0.0, 0.5, 0.0));
+    o.color = mix(autumn_color(c.species, h), fallen_color(c.species, h), 0.3);
+    o.ao = 1.0;
+    o.kind = c.species | ((h & 3u) << 9u) | (1u << 12u);
+    return o;
 }

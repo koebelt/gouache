@@ -113,6 +113,8 @@ impl Heightfield {
         let paint: f32 = self.paint.get(z * self.n + x).map_or(0.0, |p| p.iter().sum());
         let pad = pads.iter().map(|(fp, m)| fp.coverage(wx, wz, *m)).fold(0.0, f32::max);
         let [height, brushed] = self.grass.get(z * self.n + x).copied().unwrap_or([1.0, 1.0]);
+        let shade = self.canopy.get(z * self.n + x).copied().unwrap_or(0.0);
+        let height = height * (1.0 - 0.8 * shade);
         let keep = [
             1.0 - smoothstep(g.rock_fade[0], g.rock_fade[1], rock_max),
             1.0 - rock.path,
@@ -121,6 +123,7 @@ impl Heightfield {
             1.0 - paint.min(1.0),
             1.0 - pad,
             brushed,
+            1.0 - 0.9 * shade,
         ];
         let density = keep.iter().map(|k| k.clamp(0.0, 1.0)).product();
         let c = self.vertex(spec, x, z).color;
@@ -191,7 +194,8 @@ impl Heightfield {
         let mut out = Vec::with_capacity((x1 - x0 + 1) * (z1 - z0 + 1));
         for z in z0..=z1 {
             for x in x0..=x1 {
-                let h = self.grass.get(z * self.n + x).map_or(1.0, |g| g[0]);
+                let shade = self.canopy.get(z * self.n + x).copied().unwrap_or(0.0);
+                let h = self.grass.get(z * self.n + x).map_or(1.0, |g| g[0]) * (1.0 - 0.8 * shade);
                 let wx = self.origin[0] + x as f32 * self.cell;
                 let wz = self.origin[1] + z as f32 * self.cell;
                 let (m, d, p) = self.grass_climate(&spec.grass_field, x, z, wx, wz);
@@ -199,6 +203,40 @@ impl Heightfield {
             }
         }
         out
+    }
+
+    /// Clear the canopy shade (ADR-037).
+    pub fn clear_canopy(&mut self) {
+        self.canopy.clear();
+    }
+
+    /// Stamp a crown's shade: a disc at (x, z) of radius `r` m, full inside 60 % of it, fading to its rim (max with
+    /// what is there). Returns the touched grid rectangle (for re-deriving the grass field).
+    pub fn stamp_canopy(&mut self, x: f32, z: f32, r: f32) -> Option<crate::DirtyRect> {
+        if r <= 0.0 {
+            return None;
+        }
+        if self.canopy.len() != self.h.len() {
+            self.canopy = vec![0.0; self.h.len()];
+        }
+        let n = self.n as isize;
+        let g = |w: f32, o: f32| ((w - o) / self.cell).floor() as isize;
+        let (x0, x1) = (g(x - r, self.origin[0]).max(0), (g(x + r, self.origin[0]) + 1).min(n - 1));
+        let (z0, z1) = (g(z - r, self.origin[1]).max(0), (g(z + r, self.origin[1]) + 1).min(n - 1));
+        if x0 > x1 || z0 > z1 {
+            return None;
+        }
+        for gz in z0..=z1 {
+            for gx in x0..=x1 {
+                let wx = self.origin[0] + gx as f32 * self.cell;
+                let wz = self.origin[1] + gz as f32 * self.cell;
+                let d = ((wx - x).powi(2) + (wz - z).powi(2)).sqrt() / r;
+                let v = 1.0 - smoothstep(0.6, 1.0, d);
+                let c = &mut self.canopy[gz as usize * self.n + gx as usize];
+                *c = c.max(v);
+            }
+        }
+        Some(crate::DirtyRect { x0: x0 as usize, z0: z0 as usize, x1: x1 as usize, z1: z1 as usize })
     }
 
     /// Grass attributes of the whole field.

@@ -26,3 +26,12 @@ Remaining: willow strands are a little jagged close up (alpha-tested sprigs); pi
 Bookmarks `g4_pile`, `g4_see_through` (willow bookmarks removed). The first pile was a lollipop (colonisation rounds
 the crown) → clusters placed explicitly as a heap of rings. See-through: the first test camera looked past the
 foliage (no change visible) → camera inside an oak crown. Evidence docs/shots/g4/pile_and_see_through.png.
+
+## Forest floor, falling leaves, bark, hedges, LOD (2026-11-20, ADR-037)
+Evidence: docs/shots/g4/forest_floor.png (autumn low view: litter carpet + falling leaves | winter | bark close-up
+(bookmark `g4_bark`) | summer overview: leaf-mould floor), editor_hedge.png (one hedge stroke: 9 shrubs merged along
+the path), forest_lod.png (scene `g4_forest`, 400 trees: before | after the LOD work, 79 → 34 ms).
+Found on the way: litter rendered but was invisible (hidden by shortened grass, sprig mask discarding most of each
+card, low contrast in shade) → much sparser grass under crowns, a single broad leaf per litter card, fresher colour;
+falling-leaf draw needed its own bind group; bark fissures too faint → stronger.
+Remaining vs ref 01: canopies still lumpier than its fine fluffy masses; far forests want merged masses.

@@ -141,6 +141,11 @@ struct Pipelines {
     tuft_spawn: wgpu::ComputePipeline,
     /// Tree canopies: leaf cards per cluster (ADR-032).
     canopy: wgpu::RenderPipeline,
+    /// Leaf litter under trees and falling leaves (ADR-037).
+    canopy_litter: wgpu::RenderPipeline,
+    /// Per-cluster culling, LOD and wind, once per frame (ADR-037).
+    canopy_prep: wgpu::ComputePipeline,
+    canopy_fall: wgpu::RenderPipeline,
     /// Tree bark per tree, scaled about its base (growth animation).
     gbuffer_tree: wgpu::RenderPipeline,
     shadow_tree: wgpu::RenderPipeline,
@@ -402,14 +407,46 @@ fn cover_buffer(d: &wgpu::Device, n: u32) -> wgpu::Buffer {
     })
 }
 
+impl TreeGpu {
+    /// Bark indices to draw for tree `i` (ADR-037): trunk + main limbs when small on screen, + branches when
+    /// medium, everything up close. `px_per_rad` = screen pixels per radian (resolution.y / fov).
+    fn bark_range(
+        &self,
+        i: usize,
+        full: &std::ops::Range<u32>,
+        cam: Vec3,
+        px_per_rad: f32,
+    ) -> std::ops::Range<u32> {
+        let (lod, height) = self.lods[i];
+        let b = self.bases[i];
+        let dist = (Vec3::new(b[0], b[1] + height * 0.5, b[2]) - cam).length().max(0.1);
+        let px = height / dist * px_per_rad;
+        let n = if px < 70.0 {
+            lod[0]
+        } else if px < 260.0 {
+            lod[1]
+        } else {
+            lod[2]
+        };
+        full.start..full.start + n.min(full.end - full.start)
+    }
+}
+
 /// GPU resources of the trees (ADR-032).
 struct TreeGpu {
     vbuf: wgpu::Buffer,
     ibuf: wgpu::Buffer,
     /// Per tree: index range and base vertex (instance index = tree id).
     draws: Vec<(std::ops::Range<u32>, i32)>,
+    /// Per tree: bark LOD index counts (indices sorted thickest-first) and height (m), ADR-037.
+    lods: Vec<([u32; 3], f32)>,
     clusters: wgpu::Buffer,
     n_clusters: u32,
+    /// Per-cluster frame state (canopy_prep.wgsl): two vec4 per cluster.
+    cstate: wgpu::Buffer,
+    /// Fallen leaves (tree id in `species >> 8`).
+    litter: wgpu::Buffer,
+    n_litter: u32,
     /// Per tree: base xyz + scale (storage), and its CPU copy.
     anim: wgpu::Buffer,
     bases: Vec<[f32; 4]>,
@@ -1039,6 +1076,60 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
+        let canopy_litter = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("canopy_litter"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &cm,
+                entry_point: Some("vs_litter"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Greater),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &cm,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::TextureFormat::Rgba8UnormSrgb.into()), Some(HDR.into())],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let canopy_fall = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("canopy_fall"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &cm,
+                entry_point: Some("vs_fall"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Greater),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &cm,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::TextureFormat::Rgba8UnormSrgb.into()), Some(HDR.into())],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
         let canopy_shadow = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("canopy_shadow"),
             layout: None,
@@ -1067,6 +1158,9 @@ impl Renderer {
             cache: None,
         });
         Ok(Pipelines {
+            canopy_prep: compute(lib, "canopy_prep.wgsl")?,
+            canopy_litter,
+            canopy_fall,
             gbuffer_tree,
             shadow_tree,
             canopy,
@@ -1531,19 +1625,27 @@ impl Renderer {
         let mut verts: Vec<Vertex> = Vec::new();
         let mut idx: Vec<u32> = Vec::new();
         let mut draws = Vec::with_capacity(trees.len());
+        let mut lods = Vec::with_capacity(trees.len());
         let mut clusters = Vec::new();
         let mut anim = Vec::with_capacity(trees.len());
+        let mut litter: Vec<gouache_procgen::LitterLeaf> = Vec::new();
         for (i, t) in trees.iter().enumerate() {
             let (v0, i0) = (verts.len() as i32, idx.len() as u32);
             verts.extend_from_slice(&t.bark.vertices);
             idx.extend_from_slice(&t.bark.indices);
             draws.push((i0..idx.len() as u32, v0));
+            lods.push((t.bark_lod, t.height));
             for c in &t.clusters {
                 let mut c = *c;
                 c.species |= (i as u32) << 8;
                 clusters.push(c);
             }
             anim.push([t.base[0], t.base[1], t.base[2], 1.0f32]);
+            for l in &t.litter {
+                let mut l = *l;
+                l.species |= (i as u32) << 8;
+                litter.push(l);
+            }
         }
         let init = |label, contents: &[u8], usage| {
             d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents, usage })
@@ -1553,6 +1655,10 @@ impl Renderer {
         if clusters.is_empty() {
             clusters.push(bytemuck::Zeroable::zeroed());
         }
+        let n_litter = litter.len() as u32;
+        if litter.is_empty() {
+            litter.push(bytemuck::Zeroable::zeroed());
+        }
         if idx.is_empty() {
             verts.push(Vertex::default());
             idx.extend_from_slice(&[0, 0, 0]);
@@ -1561,8 +1667,17 @@ impl Renderer {
             vbuf: init("tree_bark_v", bytemuck::cast_slice(&verts), U::VERTEX),
             ibuf: init("tree_bark_i", bytemuck::cast_slice(&idx), U::INDEX),
             draws,
+            lods,
             clusters: init("canopy_clusters", bytemuck::cast_slice(&clusters), U::STORAGE),
             n_clusters: clusters.len() as u32,
+            cstate: d.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("canopy_state"),
+                size: clusters.len() as u64 * 32,
+                usage: U::STORAGE,
+                mapped_at_creation: false,
+            }),
+            litter: init("tree_litter", bytemuck::cast_slice(&litter), U::STORAGE),
+            n_litter,
             anim: init("tree_anim", bytemuck::cast_slice(&anim), U::STORAGE | U::COPY_DST),
             bases: anim,
         });
@@ -1768,6 +1883,9 @@ impl Renderer {
 
         let d = &ctx.device;
         let ub = self.uniforms.as_entire_binding();
+        // Bark LOD inputs (ADR-037).
+        let cam_pos = Vec3::from(cam.eye);
+        let px_per_rad = h as f32 / cam.fov_y_deg.to_radians().max(0.1);
         let t = &self.targets;
         let mut enc = d.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
 
@@ -2030,6 +2148,26 @@ impl Renderer {
                 ..bytemuck::Zeroable::zeroed()
             };
             ctx.queue.write_buffer(&self.canopy_uniforms, 0, bytemuck::bytes_of(&u));
+            if let Some(tr) = &self.trees {
+                let bg = self.bind(
+                    d,
+                    &self.pipes.canopy_prep.get_bind_group_layout(0),
+                    &[
+                        ub.clone(),
+                        self.canopy_uniforms.as_entire_binding(),
+                        tr.clusters.as_entire_binding(),
+                        tr.anim.as_entire_binding(),
+                        tr.cstate.as_entire_binding(),
+                    ],
+                );
+                let mut p = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("canopy_prep"),
+                    timestamp_writes: None,
+                });
+                p.set_pipeline(&self.pipes.canopy_prep);
+                p.set_bind_group(0, &bg, &[]);
+                p.dispatch_workgroups(tr.n_clusters.div_ceil(64), 1, 1);
+            }
         }
         // Shadow maps: the whole scene, then the near cascade around the focus (ADR-019).
         for (cascade, (target, fbuf)) in
@@ -2148,18 +2286,27 @@ impl Renderer {
                 p.set_vertex_buffer(0, tr.vbuf.slice(..));
                 p.set_index_buffer(tr.ibuf.slice(..), wgpu::IndexFormat::Uint32);
                 for (i, (range, base)) in tr.draws.iter().enumerate() {
-                    p.draw_indexed(range.clone(), *base, i as u32..i as u32 + 1);
+                    p.draw_indexed(
+                        tr.bark_range(i, range, cam_pos, px_per_rad),
+                        *base,
+                        i as u32..i as u32 + 1,
+                    );
                 }
-                let bg = self.bind(
-                    d,
-                    &self.pipes.canopy_shadow.get_bind_group_layout(0),
-                    &[
-                        ub.clone(),
-                        self.canopy_uniforms.as_entire_binding(),
-                        tr.clusters.as_entire_binding(),
-                        tr.anim.as_entire_binding(),
+                // Explicit binding numbers: canopy.wgsl uses 0-3 and 5 here (4 is the litter's).
+                let bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("canopy_shadow"),
+                    layout: &self.pipes.canopy_shadow.get_bind_group_layout(0),
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: ub.clone() },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: self.canopy_uniforms.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry { binding: 2, resource: tr.clusters.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 3, resource: tr.anim.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 5, resource: tr.cstate.as_entire_binding() },
                     ],
-                );
+                });
                 p.set_pipeline(&self.pipes.canopy_shadow);
                 p.set_bind_group(0, &bg, &[]);
                 p.draw(0..CANOPY_VERTS, 0..tr.n_clusters);
@@ -2341,11 +2488,34 @@ impl Renderer {
                 p.set_vertex_buffer(0, tr.vbuf.slice(..));
                 p.set_index_buffer(tr.ibuf.slice(..), wgpu::IndexFormat::Uint32);
                 for (i, (range, base)) in tr.draws.iter().enumerate() {
-                    p.draw_indexed(range.clone(), *base, i as u32..i as u32 + 1);
+                    p.draw_indexed(
+                        tr.bark_range(i, range, cam_pos, px_per_rad),
+                        *base,
+                        i as u32..i as u32 + 1,
+                    );
                 }
+                // Explicit binding numbers: canopy.wgsl uses 0-3 and 5 here (4 is the litter's).
+                let bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("canopy"),
+                    layout: &self.pipes.canopy.get_bind_group_layout(0),
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: ub.clone() },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: self.canopy_uniforms.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry { binding: 2, resource: tr.clusters.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 3, resource: tr.anim.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 5, resource: tr.cstate.as_entire_binding() },
+                    ],
+                });
+                p.set_pipeline(&self.pipes.canopy);
+                p.set_bind_group(0, &bg, &[]);
+                p.draw(0..CANOPY_VERTS, 0..tr.n_clusters);
+                // Falling leaves (same bindings as the canopy) and the litter on the ground (ADR-037).
                 let bg = self.bind(
                     d,
-                    &self.pipes.canopy.get_bind_group_layout(0),
+                    &self.pipes.canopy_fall.get_bind_group_layout(0),
                     &[
                         ub.clone(),
                         self.canopy_uniforms.as_entire_binding(),
@@ -2353,9 +2523,27 @@ impl Renderer {
                         tr.anim.as_entire_binding(),
                     ],
                 );
-                p.set_pipeline(&self.pipes.canopy);
+                p.set_pipeline(&self.pipes.canopy_fall);
                 p.set_bind_group(0, &bg, &[]);
-                p.draw(0..CANOPY_VERTS, 0..tr.n_clusters);
+                p.draw(0..12, 0..tr.n_clusters);
+                if tr.n_litter > 0 {
+                    let bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("canopy_litter"),
+                        layout: &self.pipes.canopy_litter.get_bind_group_layout(0),
+                        entries: &[
+                            wgpu::BindGroupEntry { binding: 0, resource: ub.clone() },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: self.canopy_uniforms.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry { binding: 3, resource: tr.anim.as_entire_binding() },
+                            wgpu::BindGroupEntry { binding: 4, resource: tr.litter.as_entire_binding() },
+                        ],
+                    });
+                    p.set_pipeline(&self.pipes.canopy_litter);
+                    p.set_bind_group(0, &bg, &[]);
+                    p.draw(0..6, 0..tr.n_litter);
+                }
             }
         }
         let groups = (w.div_ceil(8), h.div_ceil(8));

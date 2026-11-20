@@ -311,6 +311,12 @@ impl EditorApp {
                 if let Some(t) = std::env::var("GOUACHE_EDITOR_TOOL").ok().and_then(|v| Tool::parse(&v)) {
                     s.set_tool(t);
                 }
+                // GOUACHE_EDITOR_TREE_MODE=place|brush|hedge (smoke tests of the tree tool).
+                match std::env::var("GOUACHE_EDITOR_TREE_MODE").as_deref() {
+                    Ok("place") => s.tree_mode = TreeMode::Place,
+                    Ok("hedge") => s.tree_mode = TreeMode::Hedge,
+                    _ => {}
+                }
                 s
             },
             scene_path: PathBuf::from(&bm.scene),
@@ -430,6 +436,9 @@ impl Running {
             self.renderer.set_tree_scales(&self.ctx, &scales);
             self.trees_growing = growing;
             changed = true;
+        }
+        for (first, verts) in &self.sculptor.take_shade_rows() {
+            self.renderer.update_vertices(&self.ctx, *first, verts);
         }
         for [x, z, r] in self.sculptor.take_placed() {
             self.renderer.disturb_grass(x, z, r, TREE_KICK);

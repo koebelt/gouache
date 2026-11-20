@@ -15,4 +15,4 @@ pub use grass::{GrassSample, GrassSpec};
 pub use rocks::{PathIntent, RockSample, RockSpec, TerrainFeatures, WaterIntent};
 pub use season::SeasonWeights;
 pub use terrain::{Heightfield, TerrainSpec};
-pub use tree::{LeafCluster, Species, TreeIntent, TreeModel, grow_tree};
+pub use tree::{LeafCluster, LitterLeaf, Species, TreeIntent, TreeModel, grow_tree};

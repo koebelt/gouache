@@ -211,6 +211,7 @@ fn brush_ui(ui: &mut egui::Ui, s: &mut Sculptor, stats: &Stats, actions: &mut Ve
         ui.horizontal(|ui| {
             ui.radio_value(&mut s.tree_mode, TreeMode::Brush, "Brush (grove)");
             ui.radio_value(&mut s.tree_mode, TreeMode::Place, "Place one");
+            ui.radio_value(&mut s.tree_mode, TreeMode::Hedge, "Hedge");
         });
         egui::ComboBox::from_label("Species")
             .selected_text(s.tree_species.map_or("Mixed (by the ground)", |sp| sp.label()))

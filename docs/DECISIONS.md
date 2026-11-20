@@ -666,3 +666,27 @@ needles, evergreen. Mixed brush: 4 %. 11 species.
 **Amendment (2026-11-20, user: "a taller, conical canopy").** Scots pine: 15 m, crown from 42 % of the height (≈ 6 m
 of bare trunk), crown radius 0.27 h, whorls every 0.55-0.8 m with 5 near-level branches, branch length ∝ frac^0.85
 (a tall cone). Evidence docs/shots/g4/linden_scots_pine.png (updated).
+
+## ADR-037 Forest floor, falling leaves, bark, hedges, tree LOD (accepted, 2026-11-20)
+**Context.** User: "continue with the rest of G4" (canopy shading, falling leaves and leaf litter, bark, shrubs and
+hedges, LOD chain / forests at budget).
+**Decision.** (1) *Canopy shade*: tree intents stamp a shade disc (`tree::crown_radius`, full inside 60 %) onto the
+terrain grid (`Heightfield::canopy`, in `scene_build::terrain`, so every path agrees; the editor stamps on planting and
+restamps on undo). Under full shade grass is 10 % as dense and 20 % as tall, and the ground turns to leaf mould (dirt ×
+0.62/0.56/0.44, 70 %). (2) *Leaf litter*: per tree ~16 leaves/m² over 1.05 × the crown radius on the real ground
+(CPU, `TreeModel::litter`), drawn as flat slightly curled single-leaf cards; the season shows 10 % (spring), 25 %
+(summer), 100 % (autumn), 70 % browned (winter); evergreens 35 % needle litter. (3) *Falling leaves*: stateless, 2 per
+cluster, 5-9 s falls from the cluster's lower shell to the ground, drifting downwind, tumbling; rate 3/8/100/4 % by
+season, deciduous only. (4) *Bark*: material 5, G-buffer fissures (ridged noise stretched along the trunk, darkening
+to 38 %) + fine grain, normal tilted into the cracks. (5) *Hedge*: tree tool mode; shrubs every 0.75 m × size along
+the stroke, trunks ≥ 0.45 m apart, site rules apply; one undo step. (6) *LOD / cost*: a compute pre-pass per leaf
+cluster (`canopy_prep.wgsl`: frustum cull, screen-size card count down to 3 big blobs for far crowns, wind sway — the
+vertex shader used to recompute ~9 noise lookups per vertex); shadows use a third of the camera's cards at the same
+screen LOD (no full-detail shadow cards for distant trees); bark triangles sorted thickest-first with per-tree LOD
+prefixes (trunk + limbs < 70 px tall, + branches < 260 px, all); spruce 670 → 295 clusters (wider whorls, two larger
+pads per branch).
+**Effect.** Scene `g4_forest` (400 trees around the glade, overview), 1080p `--steady`: 79.5 → 34.2 ms (scene-cascade
+shadow 21.5 → 6.5, G-buffer 12.8 → 3.4). g4_trees 17.2 → 16.8, g4_trees_low 18.8 → 18.3 ms. Still over the frame budget
+with hundreds of trees: canopy cards ≈ 13 ms, litter/falling leaves < 0.1 ms.
+**Not yet.** Merged canopy masses / impostors beyond ~150 m and trees painted into the terrain colour at distance
+(Section 7 chain end); falling leaves do not cast shadows; litter ignores rock and water under the crown.

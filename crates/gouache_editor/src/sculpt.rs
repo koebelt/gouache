@@ -47,6 +47,8 @@ pub enum TreeMode {
     Place,
     /// Scatter while dragging, keeping the spacing rules.
     Brush,
+    /// A hedge: shrubs packed shoulder to shoulder along the stroke (ADR-037).
+    Hedge,
 }
 
 /// One undoable edit (ADR-033: strokes and tree placements share one history).
@@ -253,11 +255,15 @@ pub struct Sculptor {
     clock: f32,
     /// Trees changed since the last `take_trees_dirty` (the renderer re-uploads them).
     trees_dirty: bool,
+    /// Terrain area whose colours changed with the canopy shade (forest floor), not yet re-uploaded.
+    shade_dirty: Option<DirtyRect>,
     /// Trees placed since the last `take_placed` (x, z, crown radius): the grass is disturbed there.
     placed: Vec<[f32; 3]>,
     /// Trees added by the running tree stroke.
     tree_stroke: Option<usize>,
     scatter_carry: f32,
+    /// Where the running hedge stroke planted last.
+    hedge_last: Option<Vec2>,
     worker: Option<Receiver<Rebuilt>>,
     /// Union of grid rectangles edited since the last `take_rock_rect`.
     rock_dirty: Option<DirtyRect>,
@@ -301,9 +307,11 @@ impl Sculptor {
             born,
             clock: 0.0,
             trees_dirty: false,
+            shade_dirty: None,
             placed: Vec::new(),
             tree_stroke: None,
             scatter_carry: 0.0,
+            hedge_last: None,
             worker: None,
             rock_dirty: None,
             grass_dirty: None,
@@ -575,6 +583,10 @@ impl Sculptor {
                 self.born.truncate(k);
                 self.redo.push(Redo::Trees(removed));
                 self.trees_dirty = true;
+                gouache_buildings::scene_build::stamp_trees(&mut self.hf, &self.doc.trees);
+                let n = self.hf.n - 1;
+                self.grass_dirty = Some(DirtyRect { x0: 0, z0: 0, x1: n, z1: n });
+                self.shade_dirty = Some(DirtyRect { x0: 0, z0: 0, x1: n, z1: n });
                 self.request_rebuild();
                 None
             }
@@ -622,6 +634,11 @@ impl Sculptor {
     /// Whether the trees changed since the last call (re-upload them).
     pub fn take_trees_dirty(&mut self) -> bool {
         std::mem::take(&mut self.trees_dirty)
+    }
+
+    /// Terrain vertex rows recoloured by canopy shade since the last call (forest floor under new trees).
+    pub fn take_shade_rows(&mut self) -> VertexRows {
+        self.shade_dirty.take().map(|d| self.rows(d)).unwrap_or_default()
     }
 
     /// Trees placed since the last call: (x, z, crown radius).
@@ -679,6 +696,11 @@ impl Sculptor {
     }
 
     fn add_tree(&mut self, t: TreeIntent) {
+        // Shade under the new crown (ADR-037): the grass there re-derives.
+        if let Some(d) = self.hf.stamp_canopy(t.at[0], t.at[1], gouache_procgen::tree::crown_radius(&t)) {
+            self.grass_dirty = Some(self.grass_dirty.map_or(d, |r| r.union(d)));
+            self.shade_dirty = Some(self.shade_dirty.map_or(d, |r| r.union(d)));
+        }
         let m = gouache_procgen::grow_tree(&t, &|x, z| self.hf.sample(x, z));
         let crown = (m.height * 0.45).max(1.0);
         self.placed.push([t.at[0], t.at[1], crown]);
@@ -726,11 +748,19 @@ impl Sculptor {
                 self.try_plant(p.x, p.y, h, true);
             }
             TreeMode::Brush => self.tree_drag(p, 0.1),
+            TreeMode::Hedge => {
+                self.hedge_last = None;
+                self.hedge_to(p);
+            }
         }
     }
 
     /// Continue a brush stroke at `p` (`dt` s): scatter attempts inside the brush disc, a few per second.
     pub fn tree_drag(&mut self, p: Vec2, dt: f32) {
+        if self.tree_mode == TreeMode::Hedge && self.tree_stroke.is_some() {
+            self.hedge_to(p);
+            return;
+        }
         if self.tree_mode != TreeMode::Brush || self.tree_stroke.is_none() {
             return;
         }
@@ -745,6 +775,46 @@ impl Sculptor {
             let u = |s: u32| (gouache_math::hash_u32(h ^ s) >> 8) as f32 / 16_777_216.0;
             let (a, r) = (u(1) * std::f32::consts::TAU, u(2).sqrt() * self.radius);
             self.try_plant(p.x + a.cos() * r, p.y + a.sin() * r, h, false);
+        }
+    }
+
+    /// Extend the running hedge to `p`: shrubs every ~0.75 m (× size) along the stroke, slightly jittered, all of a
+    /// similar size so the row reads as one clipped mass. Site rules apply; only trunks keep apart.
+    fn hedge_to(&mut self, p: Vec2) {
+        let step = 0.75 * self.tree_size;
+        let mut from = match self.hedge_last {
+            Some(l) => l,
+            None => {
+                self.plant_hedge_shrub(p);
+                self.hedge_last = Some(p);
+                return;
+            }
+        };
+        while from.distance(p) >= step {
+            from += (p - from).normalize() * step;
+            self.plant_hedge_shrub(from);
+            self.hedge_last = Some(from);
+        }
+    }
+
+    fn plant_hedge_shrub(&mut self, at: Vec2) {
+        let h = gouache_math::hash_u32(at.x.to_bits() ^ at.y.to_bits().rotate_left(13) ^ 0x4ed9e);
+        let u = |k: u32| (gouache_math::hash_u32(h ^ k) >> 8) as f32 / 16_777_216.0;
+        let (x, z) = (at.x + (u(1) - 0.5) * 0.15, at.y + (u(2) - 0.5) * 0.15);
+        if !self.tree_site_ok(x, z, Species::Shrub, self.tree_size, Some(0.45 * self.tree_size)) {
+            return;
+        }
+        self.add_tree(TreeIntent {
+            species: Species::Shrub,
+            at: [x, z],
+            seed: h,
+            age: 1.0,
+            size: self.tree_size * (0.95 + 0.1 * u(3)),
+            lean_deg: 0.0,
+            health: 1.0,
+        });
+        if let Some(n) = &mut self.tree_stroke {
+            *n += 1;
         }
     }
 

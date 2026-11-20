@@ -86,6 +86,8 @@ pub struct Heightfield {
     /// Grass brush layer per sample: [blade height scale (× the look's length), density 0..1 (fraction of the
     /// blades the automatic rules allow)]; empty until the grass brush is used ([1, 1] everywhere).
     pub grass: Vec<[f32; 2]>,
+    /// Canopy shade per sample 0..1 (trees, ADR-037): grass grows thinner and shorter under crowns. Empty = none.
+    pub canopy: Vec<f32>,
 }
 
 impl Heightfield {
@@ -109,6 +111,7 @@ impl Heightfield {
             features: Default::default(),
             paint: Vec::new(),
             grass: Vec::new(),
+            canopy: Vec::new(),
         }
     }
 
@@ -122,6 +125,7 @@ impl Heightfield {
             features: Default::default(),
             paint: Vec::new(),
             grass: Vec::new(),
+            canopy: Vec::new(),
         }
     }
 
@@ -180,7 +184,15 @@ impl Heightfield {
         let curv = 0.5 * (self.curvature_at(xi, zi, r) + self.curvature_at(xi, zi, 2 * r));
         let rock = self.rock_at(&spec.rocks, wx, wz);
         let paint = self.paint.get(z * self.n + x).copied().unwrap_or_default();
-        let c = terrain_color(spec, [wx, wz], slope, curv, self.h[z * self.n + x], rock, paint);
+        let mut c = terrain_color(spec, [wx, wz], slope, curv, self.h[z * self.n + x], rock, paint);
+        // Forest floor under crowns (ADR-037): leaf mould, darker and browner than the meadow (rock and paths keep
+        // their own colours: they are already in `c` and the mould only tints).
+        let shade = self.canopy.get(z * self.n + x).copied().unwrap_or(0.0) * (1.0 - rock.amount);
+        if shade > 0.0 {
+            let mould = [spec.dirt[0] * 0.62, spec.dirt[1] * 0.56, spec.dirt[2] * 0.44];
+            let k = 0.7 * shade;
+            c = [c[0] + (mould[0] - c[0]) * k, c[1] + (mould[1] - c[1]) * k, c[2] + (mould[2] - c[2]) * k];
+        }
         // Concave areas collect a little painted-in occlusion.
         let ao = (1.0 - (curv * 2.0).clamp(0.0, 0.35)).clamp(0.0, 1.0);
         Vertex {
