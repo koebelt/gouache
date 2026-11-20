@@ -503,3 +503,23 @@ cover within 1.4 m, not under it; not on waterlogged banks) — six arching fron
 +0.11, shadow +0.05: clover and ferns add instances).
 **Not yet.** Reeds have no seed heads (cattails); ferns only at rock feet (also want woodland shade, G4); clover has no
 flowers; variants are blade-shape/colour variants of one blade, not distinct meshes.
+
+## ADR-028 Far grass: tufts on nested rings from the blade end to ~400 m (accepted, 2026-11-20)
+**Context.** User: "do simplified grass for distances of 50-400 m" (Section 7 foliage LOD). Blades ended at 48 m from
+the focus (× zoom); beyond, only the terrain colour: low cameras with a near focus saw grassy foreground and smooth
+painted hills behind (docs/shots/g3/far_grass.png, left).
+**Decision.** A third grass list, *tufts* (`spawn_tufts`, grass_spawn.wgsl): crossed pairs of wide 2-segment blades
+(cards) drawn by the far-blade pipeline (no new render pipeline; shading, wind and translucency shared, so their colour
+is the blades' far average). Four rings on nested world grids around the focus: ring L spacing 0.35 m·2^L·stride,
+outer radius lod_end·2^L (48/96/192/384 m at zoom 1, all × zoom). Ring 0 grows in over lod_full..lod_end exactly
+where blades thin out; neighbouring rings overlap over the outer 30 % and hand off by dithered growth (per-tuft hash
+vs ring weight, 0.25 growth window: no popping). Cards are at most 0.5 m wide; coarse rings emit several narrower
+pairs per cell (total width ∝ spacing: constant coverage, grassy silhouettes on far ridges). Density is the field
+minimum over the card's footprint (no overhang onto paths and pads); grass-brush height, path, clover and dryness rules
+and rock cover apply; nothing outside the terrain grid. Tufts cast into the near cascade only (as blades, ADR-024).
+Every ring dispatches the same cell count (radius and spacing both double): one dispatch, z = ring. Capacity 240k.
+**Effect.** Interleaved 1080p `--steady` vs the previous commit: g3_meadow p50 13.95 → 14.33, overview 13.51 → 13.69,
+g3_far_grass_high 14.80 → 15.43 ms. Views without ground past the blades unchanged (overview ΔE 0.000, G1 0.015);
+`stability` on g3_far_grass_high within noise of before.
+**Not yet.** Flowers stop at the blade end (far drifts should become colour speckle/patches); reeds and ferns have no
+far form; beyond the diorama edge fade (~70 m from the scene centre) tufts are spent on fogged ground.

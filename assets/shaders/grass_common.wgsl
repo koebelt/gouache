@@ -11,7 +11,7 @@ struct GrassUniforms {
     fsize: vec4<f32>,   // stem height min, max (m), cells per side, -
     wind2: vec4<f32>,   // gustiness 0..1, wave length (m), wave speed (m/s), rustle
     stride: vec4<f32>,  // zoom LOD: x grass cell stride, y flower cell stride (powers of 2), z fade 0..1 of the cells
-                        // that the next level drops, w unused
+                        // that the next level drops, w far-grass tuft capacity (ADR-028)
     wind3: vec4<f32>,   // wind lines: x amount 0..1, y brightness, z line count, w unused
     push: vec4<f32>,    // push field: origin x, origin z, texel (m), texels per side (0 = none)
 };

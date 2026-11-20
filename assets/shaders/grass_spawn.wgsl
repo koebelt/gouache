@@ -314,3 +314,124 @@ fn spawn_flowers(@builtin(global_invocation_id) gid: vec3<u32>) {
     flowers[idx] = fl;
 }
 
+
+// ---- Far grass (ADR-028): tufts beyond the blades. Section 7: blades to ~50 m, then clumped cards, coarser with
+// distance, to 400 m. A tuft is two crossed wide 2-segment blades (cards) drawn with the far-blade pipeline. Rings on
+// nested world grids around the focus: ring L has spacing TUFT_S0·2^L·stride and covers [r_in(L), r_out(L)] with
+// r_out = lod_end·2^L; neighbours overlap over the outer 30 % of a ring and hand off by dithered growth (a tuft grows
+// in where its hash passes the ring's weight, so coverage stays constant and nothing pops). Ring 0 grows in over
+// exactly the band where the blades thin out (lod_full..lod_end). Card width ∝ spacing keeps coverage per m²
+// constant; colour comes from the same field and shading as the blades (their far shading is the flat average).
+@group(0) @binding(13) var<storage, read_write> tufts: array<Blade>;
+@group(0) @binding(14) var<storage, read_write> args_tuft: Args;
+
+const TUFT_S0: f32 = 0.35;
+const TUFT_RINGS: u32 = 4u;
+
+fn ring_in(l: u32) -> f32 {
+    if (l == 0u) { return gu.lod.x; }
+    return gu.lod.y * exp2(f32(l - 1u)) * 0.7;
+}
+
+fn ring_out(l: u32) -> f32 {
+    return gu.lod.y * exp2(f32(l));
+}
+
+// Weight of ring `l` at distance `d` from the focus (rings sum to ~1 across overlaps; 0 past the last ring).
+fn ring_weight(l: u32, d: f32) -> f32 {
+    var fade_in = smoothstep(ring_in(l), select(ring_out(l - 1u), gu.lod.y, l == 0u), d);
+    if (l == 0u) { fade_in = smoothstep(gu.lod.x, gu.lod.y, d); }
+    var fade_out = 1.0;
+    if (l + 1u < TUFT_RINGS) { fade_out = 1.0 - smoothstep(ring_out(l) * 0.7, ring_out(l), d); }
+    else { fade_out = 1.0 - smoothstep(ring_out(l) * 0.85, ring_out(l), d); }
+    return fade_in * fade_out;
+}
+
+fn emit_tuft(b: Blade) {
+    let idx = atomicAdd(&args_tuft.instance_count, 1u);
+    if (idx < u32(gu.stride.w)) { tufts[idx] = b; }
+}
+
+// Field density under a card of half-width `hw` at `xz`: the minimum over its centre and four points at its reach,
+// so a card beside a path or a building pad does not overhang it.
+fn footprint_density(xz: vec2<f32>, hw: f32) -> f32 {
+    var m = field_at(xz).a;
+    m = min(m, field_at(xz + vec2(hw, 0.0)).a);
+    m = min(m, field_at(xz - vec2(hw, 0.0)).a);
+    m = min(m, field_at(xz + vec2(0.0, hw)).a);
+    m = min(m, field_at(xz - vec2(0.0, hw)).a);
+    return m;
+}
+
+// Widest card (m): coarse rings emit several narrower card pairs per cell instead of one squat triangle (same total
+// width, so the same coverage; more tips keep a grassy silhouette on far ridges).
+const TUFT_MAX_W: f32 = 0.5;
+
+@compute @workgroup_size(8, 8)
+fn spawn_tufts(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let l = gid.z;
+    let s = TUFT_S0 * gu.stride.x * exp2(f32(l));
+    let r_out = ring_out(l);
+    let side = u32(ceil(2.0 * r_out / s)) + 1u;
+    if (gid.x >= side || gid.y >= side) { return; }
+    let first = vec2<i32>(floor((gu.area.xy - r_out) / s));
+    let cell = first + vec2<i32>(gid.xy);
+    let hc = ghash2(cell, 0x7a11u + l * 0x3779u);
+    let pairs = u32(clamp(ceil(s * 0.9 / TUFT_MAX_W), 1.0, 6.0));
+    let width = s * 0.9 / f32(pairs);
+    for (var k = 0u; k < pairs; k++) {
+        let h0 = ghash(hc ^ (k * 0x9e3779b9u));
+        let xz = (vec2<f32>(cell) + vec2(g01(h0), g01(ghash(h0 ^ 0x51edu)))) * s;
+        spawn_tuft(xz, h0, l, width);
+    }
+}
+
+fn spawn_tuft(xz: vec2<f32>, h0: u32, l: u32, width: f32) {
+    let d = distance(xz, gu.area.xy);
+    let w = ring_weight(l, d);
+    // Dithered growth: tufts whose hash is under the weight grow in over a 0.25 window (no popping).
+    let t = g01(ghash(h0 ^ 0x6d2bu));
+    let grow = clamp((w - t * 0.75) / 0.25, 0.0, 1.0);
+    if (grow <= 0.0) { return; }
+    // Only on the terrain grid (outside it the field texture would repeat its edge).
+    let g = (xz - gu.grid.xy) / gu.grid.z;
+    if (any(g < vec2(0.0)) || any(g > vec2(gu.grid.w - 1.0))) { return; }
+    let f = field_at(xz);
+    if (g01(ghash(h0 ^ 0x2c1bu)) >= footprint_density(xz, width * 0.5)) { return; }
+    let at = attr_at(xz);
+    let scale = at.r * GRASS_HEIGHT_MAX;
+    if (scale < 0.02 || rock_cover_at(xz) > 0.25) { return; }
+    let y = height_at(xz);
+    var height = mix(gu.shape.x, gu.shape.y, 0.5 + 0.3 * (g01(ghash(h0 ^ 0x77u)) - 0.5)) * scale * grow;
+    height *= mix(1.0, 0.45, at.a) * mix(1.0, 0.25, clover_patch(xz, at)) * mix(1.0, 0.85, at.b);
+    // Frustum cull.
+    let pb = frame.view_proj * vec4(xz.x, y, xz.y, 1.0);
+    let pt = frame.view_proj * vec4(xz.x, y + height * 1.6, xz.y, 1.0);
+    let outb = pb.w <= 0.0 || any(abs(pb.xy) > vec2(pb.w * 1.2));
+    let outt = pt.w <= 0.0 || any(abs(pt.xy) > vec2(pt.w * 1.2));
+    if (outb && outt) { return; }
+    // Colour: the same clump tone jitter as the blades (1.6 m clumps), dry straw shift.
+    let ch = ghash2(vec2<i32>(floor(xz / 1.6)), 0x7f4au);
+    let tone = 1.0 + (g01(ghash(ch ^ 0x11u)) - 0.5) * 2.0 * gu.look.z;
+    let hue = (g01(ghash(ch ^ 0x22u)) - 0.5) * gu.look.z;
+    var tint = f.rgb * tone * vec3(1.0 - hue * 0.5, 1.0 + hue * 0.3, 1.0 - hue);
+    let lum = dot(tint, vec3(0.3, 0.55, 0.15));
+    tint = mix(tint, lum * vec3(1.45, 1.2, 0.6), smoothstep(0.2, 0.8, at.b) * 0.7);
+    var b: Blade;
+    b.pos = vec3(xz.x, y, xz.y);
+    b.height = height;
+    b.width = width;
+    b.tint = pack_tint(tint, false);
+    b.seed = h0;
+    let wind = wind_at(xz, h0, 0.0, height);
+    b.bend = wind.bend.xz;
+    b.gust = wind.gust;
+    b.pushed = 0.0;
+    // Two crossed cards.
+    let yaw = g01(ghash(h0 ^ 0x99u)) * 6.2831853;
+    b.yaw = yaw;
+    emit_tuft(b);
+    b.yaw = yaw + 1.5707963;
+    b.seed = ghash(h0 ^ 0x1u);
+    emit_tuft(b);
+}

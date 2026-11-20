@@ -123,3 +123,10 @@ the first fern was a 7-petal "flower" lying flat (read as a green star) → real
 and shaded pale teal under sky light → 9 cm, darker green.
 Top differences / next: reeds want seed heads; dry patches could carry seed-head grass; clover flowers (white balls);
 ferns in G4 woodland shade; far LOD 50-400 m (cards/patches) still missing.
+
+## Far grass (2026-11-20, ADR-028)
+Bookmarks `g3_far_grass` (eye 1.8 m, near focus, looking across the glade) and `g3_far_grass_high` (7 m).
+docs/shots/g3/far_grass.png: high view before | after | tufts tinted magenta; low view before | after | magenta.
+The bald, smooth far hill becomes grass; the blade→tuft handoff is not visible. Found: v1 cards up to 1.3 m wide read
+as triangles on the hill silhouette → width capped at 0.5 m, more pairs per cell; cards overhung the path → footprint
+density. Next: far flowers as speckle, so drifts don't end at 48 m.

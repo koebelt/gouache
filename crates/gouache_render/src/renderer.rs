@@ -137,6 +137,8 @@ struct Pipelines {
     grass_far: wgpu::RenderPipeline,
     grass_far_shadow: wgpu::RenderPipeline,
     flower_spawn: wgpu::ComputePipeline,
+    /// Far grass tufts, 50-400 m (ADR-028).
+    tuft_spawn: wgpu::ComputePipeline,
     flowers: wgpu::RenderPipeline,
     flower_shadow: wgpu::RenderPipeline,
     /// Grass push field spring step (ADR-021).
@@ -326,6 +328,11 @@ const SHADOW_MIN_CHAIN: [u32; 2] = [1024, 512];
 
 /// Blade capacity (`PLANT_BYTES` each).
 const GRASS_CAP: u32 = 400_000;
+/// Far grass tuft capacity (blades; two per tuft).
+const TUFT_CAP: u32 = 240_000;
+/// Far grass rings and base spacing (grass_spawn.wgsl TUFT_RINGS, TUFT_S0).
+const TUFT_RINGS: u32 = 4;
+const TUFT_S0: f32 = 0.35;
 /// Flower capacity (`PLANT_BYTES` each).
 const FLOWER_CAP: u32 = 60_000;
 /// Size of one `Blade` / `Flower` record (grass_common.wgsl).
@@ -355,6 +362,9 @@ struct GrassGpu {
     /// Far blades (vertex LOD) and their indirect args.
     blades_far: wgpu::Buffer,
     args_far: wgpu::Buffer,
+    /// Far grass tufts (crossed wide 2-segment blades, ADR-028) and their indirect args.
+    tufts: wgpu::Buffer,
+    args_tuft: wgpu::Buffer,
     flowers: wgpu::Buffer,
     fargs: wgpu::Buffer,
     uniforms: wgpu::Buffer,
@@ -821,6 +831,14 @@ impl Renderer {
             compilation_options: Default::default(),
             cache: None,
         });
+        let tuft_spawn = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("tuft_spawn"),
+            layout: None,
+            module: &gsm,
+            entry_point: Some("spawn_tufts"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
         let flowers = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("flowers"),
             layout: None,
@@ -907,6 +925,7 @@ impl Renderer {
             cache: None,
         });
         Ok(Pipelines {
+            tuft_spawn,
             grass_push: compute(lib, "grass_push.wgsl")?,
             wind_lines,
             flower_spawn,
@@ -1221,6 +1240,18 @@ impl Renderer {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let tufts = d.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("grass_tufts"),
+            size: u64::from(TUFT_CAP) * PLANT_BYTES,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
+        let args_tuft = d.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("grass_args_tuft"),
+            size: 16,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let fargs = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("flower_args"),
             size: 16,
@@ -1267,6 +1298,8 @@ impl Renderer {
             args,
             blades_far,
             args_far,
+            tufts,
+            args_tuft,
             flowers,
             fargs,
             uniforms,
@@ -1676,7 +1709,7 @@ impl Renderer {
                     0.0,
                 ],
                 push: push_area,
-                stride: [stride, stride, fade, 0.0],
+                stride: [stride, stride, fade, TUFT_CAP as f32],
                 lod: [gl.lod_full * zoom, gl.lod_end * zoom, side as f32, GRASS_CAP as f32],
                 flowers: [gl.flower_spacing, gl.flowers, gl.flower_size * zoom.sqrt(), FLOWER_CAP as f32],
                 fsize: [gl.flower_stem[0], gl.flower_stem[1], fside as f32, 0.0],
@@ -1686,6 +1719,7 @@ impl Renderer {
             // pass counts instances.
             ctx.queue.write_buffer(&g.args, 0, bytemuck::cast_slice(&[9u32, 0, 0, 0]));
             ctx.queue.write_buffer(&g.args_far, 0, bytemuck::cast_slice(&[5u32, 0, 0, 0]));
+            ctx.queue.write_buffer(&g.args_tuft, 0, bytemuck::cast_slice(&[5u32, 0, 0, 0]));
             ctx.queue.write_buffer(&g.fargs, 0, bytemuck::cast_slice(&[138u32, 0, 0, 0]));
             let tv = |v| wgpu::BindingResource::TextureView(v);
             let bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1712,6 +1746,27 @@ impl Renderer {
             p.set_pipeline(&self.pipes.grass_spawn);
             p.set_bind_group(0, &bg, &[]);
             p.dispatch_workgroups(side.div_ceil(8), side.div_ceil(8), 1);
+            // Far grass tufts (ADR-028): every ring's grid has the same cell count (radius and spacing both double).
+            {
+                let tside = (2.0 * gl.lod_end * zoom / (TUFT_S0 * stride)).ceil() as u32 + 1;
+                let tbg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("tuft_spawn"),
+                    layout: &self.pipes.tuft_spawn.get_bind_group_layout(0),
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: ub.clone() },
+                        wgpu::BindGroupEntry { binding: 1, resource: g.uniforms.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 2, resource: tv(&g.height_view) },
+                        wgpu::BindGroupEntry { binding: 3, resource: tv(&g.field_view) },
+                        wgpu::BindGroupEntry { binding: 9, resource: tv(&g.attr_view) },
+                        wgpu::BindGroupEntry { binding: 10, resource: self.rock_cover.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 13, resource: g.tufts.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 14, resource: g.args_tuft.as_entire_binding() },
+                    ],
+                });
+                p.set_pipeline(&self.pipes.tuft_spawn);
+                p.set_bind_group(0, &tbg, &[]);
+                p.dispatch_workgroups(tside.div_ceil(8), tside.div_ceil(8), TUFT_RINGS);
+            }
             // Flowers: same inputs, own list (explicit binding numbers: the entry uses 0-3 and 6-7).
             let fbg = d.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("flower_spawn"),
@@ -1825,6 +1880,14 @@ impl Renderer {
                 p.set_pipeline(&self.pipes.grass_far_shadow);
                 p.set_bind_group(0, &gbg, &[]);
                 p.draw_indirect(&g.args_far, 0);
+                let gbg = self.bind(
+                    d,
+                    &self.pipes.grass_far_shadow.get_bind_group_layout(0),
+                    &[ub.clone(), g.uniforms.as_entire_binding(), g.tufts.as_entire_binding()],
+                );
+                p.set_pipeline(&self.pipes.grass_far_shadow);
+                p.set_bind_group(0, &gbg, &[]);
+                p.draw_indirect(&g.args_tuft, 0);
                 let fbg = self.bind(
                     d,
                     &self.pipes.flower_shadow.get_bind_group_layout(0),
@@ -1980,6 +2043,14 @@ impl Renderer {
                 p.set_pipeline(&self.pipes.grass_far);
                 p.set_bind_group(0, &gbg, &[]);
                 p.draw_indirect(&g.args_far, 0);
+                let gbg = self.bind(
+                    d,
+                    &self.pipes.grass_far.get_bind_group_layout(0),
+                    &[ub.clone(), g.uniforms.as_entire_binding(), g.tufts.as_entire_binding()],
+                );
+                p.set_pipeline(&self.pipes.grass_far);
+                p.set_bind_group(0, &gbg, &[]);
+                p.draw_indirect(&g.args_tuft, 0);
                 let fbg = self.bind(
                     d,
                     &self.pipes.flowers.get_bind_group_layout(0),
