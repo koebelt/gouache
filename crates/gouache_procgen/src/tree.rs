@@ -203,9 +203,9 @@ fn params(s: Species) -> Params {
             bark: [0.44, 0.30, 0.22],
         },
         Species::ScotsPine => Params {
-            height: 14.0,
-            crown_base: 0.6,
-            crown_r: 0.32,
+            height: 15.0,
+            crown_base: 0.42,
+            crown_r: 0.27,
             trunk_r: 0.25,
             attractors: 0,
             cluster_r: 1.05,
@@ -384,8 +384,8 @@ pub fn grow_tree(t: &TreeIntent, ground: &dyn Fn(f32, f32) -> f32) -> TreeModel 
     // Conifer whorls: step range (m), branches per whorl, droop, length jitter, pads per branch.
     let (step, base_count, droop, len_jit, pads) = match t.species {
         Species::Spruce => ((0.32, 0.42), 7usize, 0.42, 0.12, 3usize),
-        // Scots pine: sparse near-horizontal whorls, irregular lengths (an uneven, flattish crown).
-        Species::ScotsPine => ((0.7, 1.0), 4usize, 0.05, 0.4, 2usize),
+        // Scots pine: near-horizontal whorls a little sparser than the pine's, irregular lengths (a tall, ragged cone).
+        Species::ScotsPine => ((0.55, 0.8), 5usize, 0.1, 0.3, 2usize),
         _ => ((0.55, 0.8), 5usize, 0.22, 0.3, 2usize),
     };
     match t.species {
@@ -405,9 +405,9 @@ pub fn grow_tree(t: &TreeIntent, ground: &dyn Fn(f32, f32) -> f32) -> TreeModel 
                 let trunk_i = ((y / h) * segs as f32).round() as usize + 1;
                 let trunk_i = trunk_i.min(nodes.len() - 1);
                 let mut frac = (h - y) / (h - crown_base);
-                // Scots pine: the crown stays broad up to near the top (flattish, umbrella-like), not a cone.
+                // Scots pine: a tall cone, a touch fuller in the middle than a straight line.
                 if t.species == Species::ScotsPine {
-                    frac = frac.powf(0.4);
+                    frac = frac.powf(0.85);
                 }
                 let count = base_count + (rng.f32() * 2.0) as usize;
                 for k in 0..count {

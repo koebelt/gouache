@@ -663,3 +663,6 @@ bark, conifer generator with sparse near-horizontal whorls (step 0.7-1.0 m, 4 br
 branch length ∝ frac^0.4 (broad up to near the top: a flattish, irregular crown instead of a cone); grey-green
 needles, evergreen. Mixed brush: 4 %. 11 species.
 **Evidence.** docs/shots/g4/linden_scots_pine.png (bookmarks `g4_linden`, `g4_scots_pine`).
+**Amendment (2026-11-20, user: "a taller, conical canopy").** Scots pine: 15 m, crown from 42 % of the height (≈ 6 m
+of bare trunk), crown radius 0.27 h, whorls every 0.55-0.8 m with 5 near-level branches, branch length ∝ frac^0.85
+(a tall cone). Evidence docs/shots/g4/linden_scots_pine.png (updated).
