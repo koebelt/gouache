@@ -603,3 +603,21 @@ hidden-surface removal on tile-based GPUs for whatever follows (measured: −2 t
 was 34/54 ms (120 cards, full-detail shadow cards, sin/pow mask, canopies drawn before grass).
 **Not yet.** Editor tree tools (stage 2); far LOD (cluster blobs → merged masses), falling leaves, leaf litter
 (stage 3); bark texture beyond vertex colour; hedges; grass still grows into trunks.
+
+## ADR-033 Tree tools: place / brush with spacing rules, spring growth, one undo history (accepted, 2026-11-20)
+**Context.** G4: "tree brush (scatter with spacing rules) and single-place tool with in-world size/shape gizmo and
+spring growth animation".
+**Decision.** Trees render per tree (bark: one indexed draw per tree, instance index = tree id; clusters carry the
+tree id in `species >> 8`) and scale about their base from a per-tree storage buffer, so placing a tree regrows only
+that tree and growth animates by a 16 B/tree upload (`Renderer::set_trees` / `set_tree_scales`); bark left the scene
+meshes (still in the GI volume via `BuiltScene::volume_meshes`). Editor Tree tool (key G): *Brush* scatters
+6 + 1.5·radius attempts/s inside the disc, *Place* plants one per click (trunks ≥ 1.2 m apart). Sites must not be
+rock, water or path, steeper than 32°, or within 2 m of the terrain edge; brush spacing per pair = spacing ×
+mean species footprint (shrub 0.45 … willow 1.1) × size. Species: fixed, or *Mixed by the ground* (willows near
+water, else oak 35 / birch 23 / pine 14 / blossom 10 / shrub 18 %); size ±18 %, age 0.6-1 when scattered, small lean.
+Growth: scale 1 − e^(−4.5t)·cos 7t over 1.6 s (a little overshoot); the grass flicks around each new tree
+(`disturb_grass`, ADR-030). One undo history for strokes and tree strokes (a tree stroke is one step); the GI volume
+rebuilds after; sculpting regrows trees on the new ground (background rebuild). The ring shows the brush, or in Place
+mode the approximate crown (the size gizmo).
+**Evidence.** docs/shots/g4/editor_tree_brush.png (smoke test: a brush stroke planted 10 trees along the path).
+**Not yet.** Erasing single trees (undo only); dragging a placed tree's size handle; hedges along a line.

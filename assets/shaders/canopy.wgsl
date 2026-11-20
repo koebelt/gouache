@@ -11,6 +11,8 @@
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var<uniform> gu: GrassUniforms;
 @group(0) @binding(2) var<storage, read> clusters: array<Cluster>;
+// Per-tree base and scale (growth animation, ADR-032 stage 2); a cluster's tree is `species >> 8`.
+@group(0) @binding(3) var<storage, read> tree_anim: array<vec4<f32>>;
 
 struct Cluster {
     center: vec3<f32>,
@@ -66,7 +68,12 @@ fn evergreen(species: u32) -> bool {
 fn card(vid: u32, iid: u32, for_shadow: bool) -> VsOut {
     var o: VsOut;
     o.clip = vec4(0.0, 0.0, -1.0, 1.0);
-    let c = clusters[iid];
+    var c = clusters[iid];
+    let anim = tree_anim[c.species >> 8u];
+    c.species = c.species & 255u;
+    c.center = anim.xyz + (c.center - anim.xyz) * anim.w;
+    c.radius *= anim.w;
+    if (anim.w <= 0.001) { return o; }
     let k = vid / 6u;
     let corner = vid % 6u;
     let h = ghash(c.seed ^ (k * 0x9e3779b9u));

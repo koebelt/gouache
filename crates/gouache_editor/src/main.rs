@@ -26,7 +26,7 @@ use glam::{Vec2, Vec3};
 use gouache_render::{GpuContext, RenderSettings, Renderer, ShaderLibrary};
 use gouache_world::{Bookmark, CameraSpec, DayClock, Look, SceneDoc, TimeOfDay, load_json};
 use panel::{Action, Panel, Stats};
-use sculpt::{Sculptor, Tool};
+use sculpt::{Sculptor, Tool, TreeMode};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, Modifiers, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -75,6 +75,8 @@ const CURSOR_PUSH_RADIUS: f32 = 0.45;
 const STROKE_KICK: f32 = 5.0;
 const DRAG_PUSH_PER_S: f32 = 22.0;
 const UNDO_KICK: f32 = 5.0;
+/// Grass flick around a newly planted tree (ADR-033).
+const TREE_KICK: f32 = 6.0;
 
 /// Input accumulated from window events since the last frame (ECS resource).
 #[derive(Resource, Default, Debug)]
@@ -132,6 +134,8 @@ struct Running {
     shaders: ShaderLibrary,
     world: World,
     schedule: Schedule,
+    /// A tree growth animation is running (ADR-033).
+    trees_growing: bool,
     look: Look,
     /// Time-of-day clock driving `look.time` (ADR-020).
     clock: DayClock,
@@ -257,7 +261,7 @@ impl EditorApp {
             gouache_render::volume::build_volume(Some(&built.heightfield), &built.volume_meshes(), 0.5, 384);
         let mut renderer = Renderer::new(&ctx, RenderSettings { width: w, height: h, ..Default::default() })?;
         renderer.set_scene(&ctx, &built.meshes, &vol);
-        renderer.set_canopy(&ctx, &built.canopy);
+        renderer.set_trees(&ctx, &built.trees);
         if let Some(rect) = gouache_buildings::scene_build::rock_rect(&doc, &hf) {
             let mask = hf.rock_grid(&doc.terrain.rocks);
             renderer.set_rocks(&ctx, rect, (hf.origin, hf.cell, hf.n as u32), &hf.h, &mask);
@@ -311,6 +315,7 @@ impl EditorApp {
             },
             scene_path: PathBuf::from(&bm.scene),
             dt: 0.0,
+            trees_growing: false,
             sculpt_ms: 0.0,
             modifiers: Modifiers::default(),
             panel,
@@ -363,14 +368,33 @@ impl Running {
             let (o, d) = self.cursor_ray(cam, c);
             self.sculptor.hf.raycast(o, d, 600.0)
         });
-        self.renderer.set_brush(hit.map(|p| [p.x, p.z, self.sculptor.radius]));
+        // The ring shows the brush, or (placing single trees) roughly the crown a tree will have.
+        let ring = if self.sculptor.tool == Tool::Tree && self.sculptor.tree_mode == TreeMode::Place {
+            2.5 * self.sculptor.tree_size
+        } else {
+            self.sculptor.radius
+        };
+        self.renderer.set_brush(hit.map(|p| [p.x, p.z, ring]));
         // The cursor walks through the grass like a character: it parts around the hit point and springs back once
         // the cursor moves on (ADR-021).
         let pushers: Vec<[f32; 4]> = hit.map(|p| [p.x, p.y, p.z, CURSOR_PUSH_RADIUS]).into_iter().collect();
         self.renderer.set_pushers(&pushers);
         let mut rows = Vec::new();
         let mut changed = false;
+        let tree_tool = self.sculptor.tool == Tool::Tree;
         match (dragging, hit) {
+            // Tree tool (ADR-033): plant or scatter; trees grow in with a spring.
+            (true, Some(p)) if tree_tool => {
+                let p = Vec2::new(p.x, p.z);
+                if self.sculptor.tree_active() {
+                    self.sculptor.tree_drag(p, self.dt);
+                } else {
+                    self.sculptor.tree_begin(p);
+                }
+            }
+            (false, _) if self.sculptor.tree_active() => {
+                self.sculptor.tree_end();
+            }
             (true, Some(p)) => {
                 let p = Vec2::new(p.x, p.z);
                 // Tools disturb the grass (ADR-030): a flick outward when the stroke starts, then a gentle push
@@ -395,6 +419,21 @@ impl Running {
         for (first, verts) in &rows {
             self.renderer.update_vertices(&self.ctx, *first, verts);
         }
+        // Trees: re-upload when the set changed; animate growth; flick the grass where one was planted.
+        self.sculptor.tick(self.dt);
+        if self.sculptor.take_trees_dirty() {
+            self.renderer.set_trees(&self.ctx, &self.sculptor.trees);
+            self.trees_growing = true;
+        }
+        if self.trees_growing {
+            let (scales, growing) = self.sculptor.tree_scales();
+            self.renderer.set_tree_scales(&self.ctx, &scales);
+            self.trees_growing = growing;
+            changed = true;
+        }
+        for [x, z, r] in self.sculptor.take_placed() {
+            self.renderer.disturb_grass(x, z, r, TREE_KICK);
+        }
         // Rocks follow the sculpt live: upload the edited part of the heights + rock mask (re-drapes next frame).
         if let Some((rect, heights, field, attrs)) = self.sculptor.take_grass_rect() {
             self.renderer.update_grass_rect(&self.ctx, rect, &heights, &field, &attrs);
@@ -406,7 +445,7 @@ impl Running {
             match rb.meshes {
                 Some(m) => {
                     self.renderer.set_scene(&self.ctx, &m, &rb.volume);
-                    self.renderer.set_canopy(&self.ctx, &rb.canopy);
+                    self.renderer.set_trees(&self.ctx, &rb.trees);
                 }
                 None => self.renderer.set_volume(&self.ctx, &rb.volume),
             }
@@ -518,7 +557,12 @@ impl Running {
         }
         // A running day relights every frame: render on the moving (clamped TAA) path like the wind.
         let lighting_moves = self.look.time != time_before || day_moved;
-        let still = !moved && !self.sculptor.is_active() && !windy && !lighting_moves;
+        let still = !moved
+            && !self.sculptor.is_active()
+            && !self.sculptor.tree_active()
+            && !self.trees_growing
+            && !windy
+            && !lighting_moves;
         self.renderer.render(&self.ctx, &cam, &self.look, still, self.t0.elapsed().as_secs_f32());
 
         let frame = match self.surface.get_current_texture() {
@@ -798,6 +842,7 @@ impl ApplicationHandler for EditorApp {
                     KeyCode::Digit8 => r.sculptor.set_tool(Tool::Pond),
                     KeyCode::Digit9 => r.sculptor.set_tool(Tool::Paint),
                     KeyCode::Digit0 => r.sculptor.set_tool(Tool::Grass),
+                    KeyCode::KeyG => r.sculptor.set_tool(Tool::Tree),
                     KeyCode::KeyT => r.clock.running = !r.clock.running,
                     KeyCode::BracketLeft => r.sculptor.radius = (r.sculptor.radius / 1.15).max(1.0),
                     KeyCode::BracketRight => r.sculptor.radius = (r.sculptor.radius * 1.15).min(40.0),

@@ -20,6 +20,10 @@ struct VsOut {
 
 @vertex
 fn vs(v: VsIn) -> VsOut {
+    return vertex(v);
+}
+
+fn vertex(v: VsIn) -> VsOut {
     var o: VsOut;
     var clip = frame.view_proj * vec4(v.pos, 1.0);
     clip = vec4(clip.xy + frame.jitter.xy * clip.w, clip.zw);
@@ -29,6 +33,18 @@ fn vs(v: VsIn) -> VsOut {
     o.params = v.params;
     o.world = v.pos;
     return o;
+}
+
+// Tree bark (ADR-032 stage 2): drawn per tree, instance index = tree id; each tree scales about its base (spring
+// growth animation when placed in the editor).
+@group(0) @binding(1) var<storage, read> tree_anim: array<vec4<f32>>; // base xyz, scale
+
+@vertex
+fn vs_tree(v: VsIn, @builtin(instance_index) iid: u32) -> VsOut {
+    let a = tree_anim[iid];
+    var w = v;
+    w.pos = a.xyz + (v.pos - a.xyz) * a.w;
+    return vertex(w);
 }
 
 struct GOut {

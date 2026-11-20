@@ -4,7 +4,7 @@
 use egui_wgpu::{Renderer, RendererOptions, ScreenDescriptor};
 use winit::window::Window;
 
-use crate::sculpt::{Sculptor, Tool};
+use crate::sculpt::{Sculptor, Tool, TreeMode};
 use gouache_procgen::PaintMaterial;
 use gouache_world::{DayClock, TimeOfDay, WindLook};
 
@@ -146,10 +146,11 @@ impl Panel {
 }
 
 fn brush_ui(ui: &mut egui::Ui, s: &mut Sculptor, stats: &Stats, actions: &mut Vec<Action>) {
-    ui.label("Brush (keys 1-9, 0)");
+    ui.label("Brush (keys 1-9, 0, G)");
     for (i, tool) in Tool::ALL.iter().enumerate() {
         let selected = s.tool == *tool;
-        if ui.selectable_label(selected, format!("{}  {}", (i + 1) % 10, tool.label())).clicked() {
+        let key = if i < 10 { ((i + 1) % 10).to_string() } else { "G".to_string() };
+        if ui.selectable_label(selected, format!("{key}  {}", tool.label())).clicked() {
             s.set_tool(*tool);
         }
     }
@@ -206,12 +207,31 @@ fn brush_ui(ui: &mut egui::Ui, s: &mut Sculptor, stats: &Stats, actions: &mut Ve
             }
         });
     }
+    if s.tool == Tool::Tree {
+        ui.horizontal(|ui| {
+            ui.radio_value(&mut s.tree_mode, TreeMode::Brush, "Brush (grove)");
+            ui.radio_value(&mut s.tree_mode, TreeMode::Place, "Place one");
+        });
+        egui::ComboBox::from_label("Species")
+            .selected_text(s.tree_species.map_or("Mixed (by the ground)", |sp| sp.label()))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut s.tree_species, None, "Mixed (by the ground)");
+                for sp in gouache_procgen::Species::ALL {
+                    ui.selectable_value(&mut s.tree_species, Some(sp), sp.label());
+                }
+            });
+        ui.add(egui::Slider::new(&mut s.tree_size, 0.4..=2.0).text("Size").suffix("×"));
+        if s.tree_mode == TreeMode::Brush {
+            ui.add(egui::Slider::new(&mut s.tree_spacing, 2.0..=15.0).text("Spacing").suffix(" m"));
+        }
+        ui.small(format!("{} trees · undo removes the last stroke's trees", s.trees.len()));
+    }
     if s.tool == Tool::Pond {
         ui.add(egui::Slider::new(&mut s.pond_depth, 0.3..=5.0).text("Depth").suffix(" m"));
     }
     ui.separator();
     ui.horizontal(|ui| {
-        if ui.add_enabled(s.stroke_count() > 0, egui::Button::new("Undo")).clicked() {
+        if ui.add_enabled(s.can_undo(), egui::Button::new("Undo")).clicked() {
             actions.push(Action::Undo);
         }
         if ui.add_enabled(s.can_redo(), egui::Button::new("Redo")).clicked() {

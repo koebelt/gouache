@@ -35,7 +35,7 @@ pub fn run(bookmark: &Path, frames: u32, w: u32, h: u32, steady: bool, out: Opti
         RenderSettings { width: w, height: h, gi_mode, profile: true, ..Default::default() },
     )?;
     r.set_scene(&ctx, &built.meshes, &vol);
-    r.set_canopy(&ctx, &built.canopy);
+    r.set_trees(&ctx, &built.trees);
     crate::install_rocks(&mut r, &ctx, &doc, &built.heightfield);
     let warmup = 16;
     let mut per_pass = vec![Vec::new(); PASSES.len()];

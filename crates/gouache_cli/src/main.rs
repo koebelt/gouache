@@ -318,7 +318,7 @@ pub(crate) fn render_shot(
     };
     let mut r = Renderer::new(&ctx, RenderSettings { width, height, view, gi_mode, ..Default::default() })?;
     r.set_scene(&ctx, &built.meshes, &vol);
-    r.set_canopy(&ctx, &built.canopy);
+    r.set_trees(&ctx, &built.trees);
     install_rocks(&mut r, &ctx, &doc, &built.heightfield);
     // GOUACHE_WIND_TIME=seconds freezes the foliage wind at that moment (documentation shots of gusts).
     if let Some(t) = std::env::var("GOUACHE_WIND_TIME").ok().and_then(|v| v.parse().ok()) {

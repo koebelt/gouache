@@ -7,7 +7,9 @@ use std::sync::mpsc::{Receiver, channel};
 use glam::Vec2;
 use gouache_math::mesh::Vertex;
 use gouache_procgen::brush::{DAB_SPACING, StrokeState, resample_path, segment_dabs, stroke_water};
-use gouache_procgen::{BrushKind, BrushStroke, DirtyRect, Heightfield, PaintMaterial};
+use gouache_procgen::{
+    BrushKind, BrushStroke, DirtyRect, Heightfield, PaintMaterial, Species, TreeIntent, TreeModel,
+};
 use gouache_render::volume::SceneVolume;
 use gouache_world::SceneDoc;
 
@@ -34,11 +36,58 @@ pub enum Tool {
     Paint,
     /// Set grass blade height and density (key 0).
     Grass,
+    /// Place trees and bushes, one by one or scattered by a brush (key G; ADR-033).
+    Tree,
+}
+
+/// Tree tool mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TreeMode {
+    /// One tree per click.
+    Place,
+    /// Scatter while dragging, keeping the spacing rules.
+    Brush,
+}
+
+/// One undoable edit (ADR-033: strokes and tree placements share one history).
+#[derive(Clone, Copy, Debug)]
+enum Edit {
+    Stroke,
+    Trees(usize),
+}
+
+/// One redoable edit.
+#[derive(Clone, Debug)]
+enum Redo {
+    Stroke(BrushStroke),
+    Trees(Vec<TreeIntent>),
+}
+
+/// Spring growth of a newly placed tree (scale over seconds since placement): overshoots a little and settles.
+pub fn growth(t: f32) -> f32 {
+    if t <= 0.0 {
+        return 0.0;
+    }
+    if t >= 1.6 {
+        return 1.0;
+    }
+    (1.0 - (-4.5 * t).exp() * (7.0 * t).cos()).max(0.0)
+}
+
+/// Spacing footprint of a species (× the tool's spacing): shrubs pack closer than oaks and willows.
+fn spacing_factor(s: Species) -> f32 {
+    match s {
+        Species::Shrub => 0.45,
+        Species::Birch => 0.7,
+        Species::Pine | Species::Blossom => 0.8,
+        Species::Oak => 1.0,
+        Species::Willow => 1.1,
+    }
 }
 
 impl Tool {
     /// All tools in panel/key order.
-    pub const ALL: [Tool; 10] = [
+    pub const ALL: [Tool; 11] = [
         Tool::Raise,
         Tool::Lower,
         Tool::Smooth,
@@ -49,6 +98,7 @@ impl Tool {
         Tool::Pond,
         Tool::Paint,
         Tool::Grass,
+        Tool::Tree,
     ];
 
     /// Default strength per dab and flat-core hardness.
@@ -62,6 +112,7 @@ impl Tool {
             Tool::Ramp => (0.6, 0.5),
             Tool::Pond => (0.3, 0.5),
             Tool::Paint | Tool::Grass => (0.25, 0.4),
+            Tool::Tree => (1.0, 0.0),
         }
     }
 
@@ -86,6 +137,7 @@ impl Tool {
             Tool::Pond => "Pond",
             Tool::Paint => "Paint material",
             Tool::Grass => "Grass height / density",
+            Tool::Tree => "Tree / bush",
         }
     }
 
@@ -103,6 +155,10 @@ impl Tool {
             Tool::Ramp => "Drag from one point to another: the ground between them becomes a straight slope.",
             Tool::Pond => "Carve a pit and fill it with water; its banks turn rocky by themselves.",
             Tool::Paint => "Paint dirt, sand or mud; grass erases. Steep ground stays rock.",
+            Tool::Tree => {
+                "Click to plant a tree, or brush to scatter a grove. Trees keep their distance and avoid rock, \
+                 water and paths; they grow in with a spring."
+            }
             Tool::Grass => {
                 "Brush blade height and density: mow a lawn, grow a tall meadow, thin a patch. Rock, \
                             paths and water still have no grass."
@@ -150,8 +206,8 @@ pub struct Rebuilt {
     pub volume: SceneVolume,
     /// Full meshes (only when the scene has primitives or trees that must re-conform to the terrain).
     pub meshes: Option<Vec<gouache_math::mesh::MeshData>>,
-    /// Tree leaf clusters regrown on the new terrain (with `meshes`).
-    pub canopy: Vec<gouache_procgen::LeafCluster>,
+    /// Trees regrown on the new terrain (with `meshes`).
+    pub trees: Vec<gouache_procgen::TreeModel>,
 }
 
 /// Sculpting state.
@@ -179,7 +235,29 @@ pub struct Sculptor {
     /// Grass tool target: density 0..1.
     pub grass_density: f32,
     active: Option<Active>,
-    redo: Vec<BrushStroke>,
+    redo: Vec<Redo>,
+    /// Undo history (strokes and tree placements, newest last).
+    history: Vec<Edit>,
+    /// Tree tool mode.
+    pub tree_mode: TreeMode,
+    /// Tree tool species (`None` = mixed, chosen by the ground).
+    pub tree_species: Option<Species>,
+    /// Tree tool size multiplier.
+    pub tree_size: f32,
+    /// Tree brush spacing between oaks (m; other species scale it).
+    pub tree_spacing: f32,
+    /// Grown trees, parallel to `doc.trees`.
+    pub trees: Vec<TreeModel>,
+    /// When each tree was placed (editor clock, s; growth animation).
+    born: Vec<f32>,
+    clock: f32,
+    /// Trees changed since the last `take_trees_dirty` (the renderer re-uploads them).
+    trees_dirty: bool,
+    /// Trees placed since the last `take_placed` (x, z, crown radius): the grass is disturbed there.
+    placed: Vec<[f32; 3]>,
+    /// Trees added by the running tree stroke.
+    tree_stroke: Option<usize>,
+    scatter_carry: f32,
     worker: Option<Receiver<Rebuilt>>,
     /// Union of grid rectangles edited since the last `take_rock_rect`.
     rock_dirty: Option<DirtyRect>,
@@ -193,6 +271,13 @@ pub struct Sculptor {
 impl Sculptor {
     /// Start from a scene (its strokes already replayed into `hf`).
     pub fn new(doc: SceneDoc, hf: Heightfield) -> Self {
+        let mut history = vec![Edit::Stroke; doc.terrain_edits.len()];
+        if !doc.trees.is_empty() {
+            history.push(Edit::Trees(doc.trees.len()));
+        }
+        let trees: Vec<TreeModel> =
+            doc.trees.iter().map(|t| gouache_procgen::grow_tree(t, &|x, z| hf.sample(x, z))).collect();
+        let born = vec![-10.0; doc.trees.len()];
         Self {
             doc,
             hf,
@@ -207,6 +292,18 @@ impl Sculptor {
             grass_density: 1.0,
             active: None,
             redo: Vec::new(),
+            history,
+            tree_mode: TreeMode::Brush,
+            tree_species: None,
+            tree_size: 1.0,
+            tree_spacing: 5.0,
+            trees,
+            born,
+            clock: 0.0,
+            trees_dirty: false,
+            placed: Vec::new(),
+            tree_stroke: None,
+            scatter_carry: 0.0,
             worker: None,
             rock_dirty: None,
             grass_dirty: None,
@@ -293,6 +390,8 @@ impl Sculptor {
             }
             Tool::Paint => BrushKind::Paint { material: self.paint_material },
             Tool::Grass => BrushKind::Grass { height: self.grass_height, density: self.grass_density },
+            // Routed to `tree_begin` by the editor; a neutral grass stroke if called anyway.
+            Tool::Tree => BrushKind::Grass { height: 1.0, density: 1.0 },
             Tool::Pond => {
                 // Water fills 65 % of the pit: a visible bank above the waterline.
                 let floor = self.hf.sample(p.x, p.y) - self.pond_depth.max(0.1);
@@ -445,6 +544,7 @@ impl Sculptor {
                 self.hf.features.water.push(w);
             }
             self.doc.terrain_edits.push(a.stroke);
+            self.history.push(Edit::Stroke);
             // Building pads are applied after the strokes in replay: re-run it so they stay level on top of the
             // new sculpting (the rebuild then uploads the terrain mesh with the primitives).
             if gouache_buildings::scene_build::has_pads(&self.doc) {
@@ -460,18 +560,201 @@ impl Sculptor {
     /// when nothing was undone or the change animates (drive it with [`Sculptor::anim_step`]).
     pub fn undo(&mut self) -> Option<Vec<Vertex>> {
         self.end();
+        self.tree_end();
         self.anim_step(f32::INFINITY);
-        let s = self.doc.terrain_edits.pop()?;
-        self.redo.push(s);
-        self.replay()
+        match self.history.pop()? {
+            Edit::Stroke => {
+                let s = self.doc.terrain_edits.pop()?;
+                self.redo.push(Redo::Stroke(s));
+                self.replay()
+            }
+            Edit::Trees(n) => {
+                let k = self.doc.trees.len().saturating_sub(n);
+                let removed = self.doc.trees.split_off(k);
+                self.trees.truncate(k);
+                self.born.truncate(k);
+                self.redo.push(Redo::Trees(removed));
+                self.trees_dirty = true;
+                self.request_rebuild();
+                None
+            }
+        }
     }
 
     /// Redo the last undone stroke (same return convention as [`Sculptor::undo`]).
     pub fn redo(&mut self) -> Option<Vec<Vertex>> {
         self.anim_step(f32::INFINITY);
-        let s = self.redo.pop()?;
-        self.doc.terrain_edits.push(s);
-        self.replay()
+        match self.redo.pop()? {
+            Redo::Stroke(s) => {
+                self.history.push(Edit::Stroke);
+                self.doc.terrain_edits.push(s);
+                self.replay()
+            }
+            Redo::Trees(v) => {
+                let n = v.len();
+                for t in v {
+                    self.add_tree(t);
+                }
+                self.history.push(Edit::Trees(n));
+                self.request_rebuild();
+                None
+            }
+        }
+    }
+
+    /// Whether undo has something to take back.
+    pub fn can_undo(&self) -> bool {
+        !self.history.is_empty()
+    }
+
+    /// Advance the editor clock (tree growth animations).
+    pub fn tick(&mut self, dt: f32) {
+        self.clock += dt;
+    }
+
+    /// Per-tree growth scales now, and whether any tree is still growing.
+    pub fn tree_scales(&self) -> (Vec<f32>, bool) {
+        let s: Vec<f32> = self.born.iter().map(|b| growth(self.clock - b)).collect();
+        let growing = self.born.iter().any(|b| self.clock - b < 1.6);
+        (s, growing)
+    }
+
+    /// Whether the trees changed since the last call (re-upload them).
+    pub fn take_trees_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.trees_dirty)
+    }
+
+    /// Trees placed since the last call: (x, z, crown radius).
+    pub fn take_placed(&mut self) -> Vec<[f32; 3]> {
+        std::mem::take(&mut self.placed)
+    }
+
+    /// Whether a tree of `species` (spacing scaled by `size`) may stand at (x, z): not on rock, water or paths, not
+    /// on steep ground or the terrain's edge, and keeping its distance from the other trees (`min_gap` overrides the
+    /// spacing: placing by hand only keeps the trunks apart).
+    fn tree_site_ok(&self, x: f32, z: f32, species: Species, size: f32, min_gap: Option<f32>) -> bool {
+        let r = self.hf.rock_at(&self.doc.terrain.rocks, x, z);
+        if r.amount > 0.2 || r.path > 0.3 || r.water > 0.05 || self.hf.slope_deg_at(x, z) > 32.0 {
+            return false;
+        }
+        let half = (self.hf.n - 1) as f32 * self.hf.cell * 0.5;
+        let c = [self.hf.origin[0] + half, self.hf.origin[1] + half];
+        if (x - c[0]).abs() > half - 2.0 || (z - c[1]).abs() > half - 2.0 {
+            return false;
+        }
+        self.doc.trees.iter().all(|t| {
+            let d = ((t.at[0] - x).powi(2) + (t.at[1] - z).powi(2)).sqrt();
+            let need = min_gap.unwrap_or(
+                self.tree_spacing
+                    * 0.5
+                    * (spacing_factor(species) * size + spacing_factor(t.species) * t.size),
+            );
+            d >= need
+        })
+    }
+
+    /// The species for a site: the tool's choice, or a mix chosen by the ground (willows by water).
+    fn pick_species(&self, x: f32, z: f32, h: u32) -> Species {
+        if let Some(s) = self.tree_species {
+            return s;
+        }
+        let r = self.hf.rock_at(&self.doc.terrain.rocks, x, z);
+        let u = (gouache_math::hash_u32(h ^ 0x5bec) >> 8) as f32 / 16_777_216.0;
+        if r.shore > 0.2 && u < 0.6 {
+            return Species::Willow;
+        }
+        match (u * 100.0) as u32 {
+            0..35 => Species::Oak,
+            35..58 => Species::Birch,
+            58..72 => Species::Pine,
+            72..82 => Species::Blossom,
+            _ => Species::Shrub,
+        }
+    }
+
+    fn add_tree(&mut self, t: TreeIntent) {
+        let m = gouache_procgen::grow_tree(&t, &|x, z| self.hf.sample(x, z));
+        let crown = (m.height * 0.45).max(1.0);
+        self.placed.push([t.at[0], t.at[1], crown]);
+        self.doc.trees.push(t);
+        self.trees.push(m);
+        self.born.push(self.clock);
+        self.trees_dirty = true;
+    }
+
+    /// Try to plant a tree at (x, z) (`h`: variation hash). Returns whether it was planted.
+    fn try_plant(&mut self, x: f32, z: f32, h: u32, by_hand: bool) -> bool {
+        let species = self.pick_species(x, z, h);
+        let u = |k: u32| (gouache_math::hash_u32(h ^ k) >> 8) as f32 / 16_777_216.0;
+        let size = self.tree_size * (0.82 + 0.36 * u(0x51));
+        let gap = by_hand.then_some(1.2 * self.tree_size);
+        if !self.tree_site_ok(x, z, species, size, gap) {
+            return false;
+        }
+        let t = TreeIntent {
+            species,
+            at: [x, z],
+            seed: h,
+            age: if by_hand { 1.0 } else { 0.6 + 0.4 * u(0x52) },
+            size,
+            lean_deg: 6.0 * u(0x53),
+            health: 1.0,
+        };
+        self.add_tree(t);
+        if let Some(n) = &mut self.tree_stroke {
+            *n += 1;
+        }
+        true
+    }
+
+    /// Start a tree stroke at `p` (place mode plants here; brush mode starts scattering).
+    pub fn tree_begin(&mut self, p: Vec2) {
+        self.redo.clear();
+        self.tree_stroke = Some(0);
+        self.scatter_carry = 0.0;
+        let h = gouache_math::hash_u32(
+            p.x.to_bits() ^ p.y.to_bits().rotate_left(16) ^ self.doc.trees.len() as u32,
+        );
+        match self.tree_mode {
+            TreeMode::Place => {
+                self.try_plant(p.x, p.y, h, true);
+            }
+            TreeMode::Brush => self.tree_drag(p, 0.1),
+        }
+    }
+
+    /// Continue a brush stroke at `p` (`dt` s): scatter attempts inside the brush disc, a few per second.
+    pub fn tree_drag(&mut self, p: Vec2, dt: f32) {
+        if self.tree_mode != TreeMode::Brush || self.tree_stroke.is_none() {
+            return;
+        }
+        self.scatter_carry += dt * (6.0 + self.radius * 1.5);
+        let mut k = 0u32;
+        while self.scatter_carry >= 1.0 {
+            self.scatter_carry -= 1.0;
+            let h = gouache_math::hash_u32(
+                (self.clock * 1000.0) as u32 ^ k.wrapping_mul(0x9e37_79b9) ^ self.doc.trees.len() as u32,
+            );
+            k += 1;
+            let u = |s: u32| (gouache_math::hash_u32(h ^ s) >> 8) as f32 / 16_777_216.0;
+            let (a, r) = (u(1) * std::f32::consts::TAU, u(2).sqrt() * self.radius);
+            self.try_plant(p.x + a.cos() * r, p.y + a.sin() * r, h, false);
+        }
+    }
+
+    /// End a tree stroke: its trees are one undo step; the GI volume rebuilds.
+    pub fn tree_end(&mut self) {
+        if let Some(n) = self.tree_stroke.take()
+            && n > 0
+        {
+            self.history.push(Edit::Trees(n));
+            self.request_rebuild();
+        }
+    }
+
+    /// Whether a tree stroke is running.
+    pub fn tree_active(&self) -> bool {
+        self.tree_stroke.is_some()
     }
 
     /// Replay the strokes. Height changes animate (the old heights stay in place and ease to the new ones);
@@ -554,7 +837,7 @@ impl Sculptor {
             );
             let meshes = (!doc.primitives.is_empty() || !doc.trees.is_empty()).then_some(built.meshes);
             // The receiver may be gone if the editor closed; nothing to do then.
-            let _ = tx.send(Rebuilt { volume, meshes, canopy: built.canopy });
+            let _ = tx.send(Rebuilt { volume, meshes, trees: built.trees });
         });
         self.worker = Some(rx);
     }
@@ -563,6 +846,11 @@ impl Sculptor {
     pub fn poll_rebuild(&mut self) -> Option<Rebuilt> {
         let r = self.worker.as_ref()?.try_recv().ok()?;
         self.worker = None;
+        // Trees regrown on the new ground (only if no tree was added or removed meanwhile).
+        if r.meshes.is_some() && r.trees.len() == self.trees.len() {
+            self.trees.clone_from(&r.trees);
+            self.trees_dirty = true;
+        }
         if std::mem::take(&mut self.rebuild_pending) {
             self.request_rebuild();
         }

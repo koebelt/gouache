@@ -11,10 +11,10 @@ use crate::primitives::{RoundedBox, rounded_box};
 pub struct BuiltScene {
     /// Terrain heightfield (for queries and conforming).
     pub heightfield: Heightfield,
-    /// All meshes (terrain first; tree bark included).
+    /// All meshes (terrain first). Trees are separate (`trees`): the renderer draws and animates them per tree.
     pub meshes: Vec<MeshData>,
-    /// Leaf clusters of every tree (rendered as canopy cards, ADR-032).
-    pub canopy: Vec<gouache_procgen::LeafCluster>,
+    /// Grown trees (bark + leaf clusters, ADR-032).
+    pub trees: Vec<gouache_procgen::TreeModel>,
 }
 
 impl BuiltScene {
@@ -22,8 +22,9 @@ impl BuiltScene {
     /// bounce light; the cards themselves are GPU-only).
     pub fn volume_meshes(&self) -> Vec<MeshData> {
         let mut v = self.meshes.clone();
-        if !self.canopy.is_empty() {
-            v.push(gouache_procgen::tree::cluster_proxies(&self.canopy));
+        for t in &self.trees {
+            v.push(t.bark.clone());
+            v.push(gouache_procgen::tree::cluster_proxies(&t.clusters));
         }
         v
     }
@@ -106,13 +107,8 @@ pub fn build_with(doc: &SceneDoc, hf: Heightfield) -> BuiltScene {
             }
         }
     }
-    let mut canopy = Vec::new();
-    for t in &doc.trees {
-        let m = gouache_procgen::grow_tree(t, &|x, z| hf.sample(x, z));
-        meshes.push(m.bark);
-        canopy.extend(m.clusters);
-    }
-    BuiltScene { heightfield: hf, meshes, canopy }
+    let trees = doc.trees.iter().map(|t| gouache_procgen::grow_tree(t, &|x, z| hf.sample(x, z))).collect();
+    BuiltScene { heightfield: hf, meshes, trees }
 }
 
 #[cfg(test)]

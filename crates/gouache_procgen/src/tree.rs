@@ -95,6 +95,7 @@ pub struct LeafCluster {
 }
 
 /// A grown tree.
+#[derive(Clone)]
 pub struct TreeModel {
     /// Trunk and branches.
     pub bark: MeshData,
@@ -104,6 +105,8 @@ pub struct TreeModel {
     pub trunk_radius: f32,
     /// Height (m).
     pub height: f32,
+    /// Base of the trunk (world): the tree scales about it (growth animation).
+    pub base: [f32; 3],
 }
 
 /// Species growth parameters.
@@ -529,7 +532,7 @@ pub fn grow_tree(t: &TreeIntent, ground: &dyn Fn(f32, f32) -> f32) -> TreeModel 
             seed,
         });
     }
-    TreeModel { bark, clusters, trunk_radius: trunk_r, height: h }
+    TreeModel { bark, clusters, trunk_radius: trunk_r, height: h, base: origin.to_array() }
 }
 
 /// A coarse sphere mesh per cluster (GI volume proxy: canopies occlude and bounce light), leaf-green albedo.
