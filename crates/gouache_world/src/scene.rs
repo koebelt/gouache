@@ -137,6 +137,9 @@ pub struct SceneDoc {
     /// Placed primitives.
     #[serde(default)]
     pub primitives: Vec<Primitive>,
+    /// Trees and bushes (G4, intent; grown deterministically at build time).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trees: Vec<gouache_procgen::TreeIntent>,
     /// Default look.
     #[serde(default)]
     pub look: Look,

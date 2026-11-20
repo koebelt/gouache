@@ -139,6 +139,9 @@ struct Pipelines {
     flower_spawn: wgpu::ComputePipeline,
     /// Far grass tufts, 50-400 m (ADR-028).
     tuft_spawn: wgpu::ComputePipeline,
+    /// Tree canopies: leaf cards per cluster (ADR-032).
+    canopy: wgpu::RenderPipeline,
+    canopy_shadow: wgpu::RenderPipeline,
     flowers: wgpu::RenderPipeline,
     flower_shadow: wgpu::RenderPipeline,
     /// Grass push field spring step (ADR-021).
@@ -200,6 +203,9 @@ pub struct Renderer {
     pushers: Vec<[f32; 4]>,
     /// Time of the last push step (s) for its dt.
     push_time: Option<f32>,
+    /// Tree canopy (ADR-032): leaf clusters, their count, and a uniform buffer with the foliage wind and season.
+    canopy: Option<(wgpu::Buffer, u32)>,
+    canopy_uniforms: wgpu::Buffer,
     /// Grass disturbances queued for the next frame (x, z, radius, kick), at most `MAX_PUSHERS` (ADR-030).
     impulses: Vec<[f32; 4]>,
     frame_index: u32,
@@ -332,6 +338,8 @@ const SHADOW_MIN_CHAIN: [u32; 2] = [1024, 512];
 
 /// Blade capacity (`PLANT_BYTES` each).
 const GRASS_CAP: u32 = 400_000;
+/// Vertices per leaf cluster (canopy.wgsl CARDS × 6).
+const CANOPY_VERTS: u32 = 90 * 6;
 /// Far grass tuft capacity (blades; two per tuft).
 const TUFT_CAP: u32 = 240_000;
 /// Far grass rings and base spacing (grass_spawn.wgsl TUFT_RINGS, TUFT_S0).
@@ -519,6 +527,13 @@ impl Renderer {
             pushers: Vec::new(),
             push_time: None,
             impulses: Vec::new(),
+            canopy: None,
+            canopy_uniforms: d.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("canopy_uniforms"),
+                size: std::mem::size_of::<GrassUniforms>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
             rock_cover: cover_buffer(d, 0),
             rock_cover_n: 0,
             profiler,
@@ -929,7 +944,64 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
+        let cm = lib.module(d, "canopy.wgsl")?;
+        let canopy = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("canopy"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &cm,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Greater),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &cm,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::TextureFormat::Rgba8UnormSrgb.into()), Some(HDR.into())],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let canopy_shadow = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("canopy_shadow"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &cm,
+                entry_point: Some("vs_shadow"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: wgpu::DepthBiasState { constant: 2, slope_scale: 2.0, clamp: 0.0 },
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &cm,
+                entry_point: Some("fs_shadow"),
+                compilation_options: Default::default(),
+                targets: &[],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
         Ok(Pipelines {
+            canopy,
+            canopy_shadow,
             tuft_spawn,
             grass_push: compute(lib, "grass_push.wgsl")?,
             wind_lines,
@@ -1379,6 +1451,20 @@ impl Renderer {
         self.pushers = pushers.iter().take(MAX_PUSHERS).copied().collect();
     }
 
+    /// Install the tree canopies (leaf clusters from `BuiltScene::canopy`, ADR-032); empty removes them.
+    pub fn set_canopy(&mut self, ctx: &GpuContext, clusters: &[gouache_procgen::LeafCluster]) {
+        if clusters.is_empty() {
+            self.canopy = None;
+            return;
+        }
+        let buf = ctx.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("canopy_clusters"),
+            contents: bytemuck::cast_slice(clusters),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        self.canopy = Some((buf, clusters.len() as u32));
+    }
+
     /// Disturb the grass once (ADR-030): blades within `radius` m of (x, z) get a velocity kick `kick` (tip lean per
     /// second) outward from the centre, then spring back with a little overshoot. For tools: brush dabs, undo/redo,
     /// placing props and trees. Queued for the next frame; beyond `MAX_PUSHERS` per frame, later ones are dropped.
@@ -1818,6 +1904,19 @@ impl Renderer {
             p.set_bind_group(0, &fbg, &[]);
             p.dispatch_workgroups(fside.div_ceil(8), fside.div_ceil(8), 1);
         }
+        // Canopy uniforms: the foliage wind and season (same fields as the grass's; ADR-032).
+        if self.canopy.is_some() {
+            let wl = &look.wind;
+            let wind = gouache_world::WindState::at(wl, self.wind_time);
+            let s = look.season();
+            let u = GrassUniforms {
+                wind: [wind.dir[0], wind.dir[1], wind.strength, self.wind_time],
+                wind2: [wl.gust, wl.gust_size, wl.gust_speed, wl.flutter],
+                season: [s.spring, s.summer, s.autumn, s.winter],
+                ..bytemuck::Zeroable::zeroed()
+            };
+            ctx.queue.write_buffer(&self.canopy_uniforms, 0, bytemuck::bytes_of(&u));
+        }
         // Shadow maps: the whole scene, then the near cascade around the focus (ADR-019).
         for (cascade, (target, fbuf)) in
             [(&self.shadow_view, &self.uniforms), (&self.shadow_near_view, &self.uniforms_near)]
@@ -1921,6 +2020,18 @@ impl Renderer {
                 p.set_pipeline(&self.pipes.flower_shadow);
                 p.set_bind_group(0, &fbg, &[]);
                 p.draw_indirect(&g.fargs, 0);
+            }
+            // Tree canopies cast (after the opaque casters: alpha-tested draws disable hidden-surface removal on
+            // tile-based GPUs for whatever follows them), into both cascades (big masses; alpha-tested leaf cards).
+            if let Some((cb, cn)) = &self.canopy {
+                let bg = self.bind(
+                    d,
+                    &self.pipes.canopy_shadow.get_bind_group_layout(0),
+                    &[ub.clone(), self.canopy_uniforms.as_entire_binding(), cb.as_entire_binding()],
+                );
+                p.set_pipeline(&self.pipes.canopy_shadow);
+                p.set_bind_group(0, &bg, &[]);
+                p.draw(0..CANOPY_VERTS, 0..*cn);
             }
         }
         // Min-depth maps of both cascades for the lighting's blocker search (ADR-025).
@@ -2084,6 +2195,18 @@ impl Renderer {
                 p.set_pipeline(&self.pipes.flowers);
                 p.set_bind_group(0, &fbg, &[]);
                 p.draw_indirect(&g.fargs, 0);
+            }
+            // Tree canopies last: alpha-tested (discard) draws disable hidden-surface removal on tile-based GPUs for
+            // whatever follows them, so all opaque geometry goes first.
+            if let Some((cb, cn)) = &self.canopy {
+                let bg = self.bind(
+                    d,
+                    &self.pipes.canopy.get_bind_group_layout(0),
+                    &[ub.clone(), self.canopy_uniforms.as_entire_binding(), cb.as_entire_binding()],
+                );
+                p.set_pipeline(&self.pipes.canopy);
+                p.set_bind_group(0, &bg, &[]);
+                p.draw(0..CANOPY_VERTS, 0..*cn);
             }
         }
         let groups = (w.div_ceil(8), h.div_ceil(8));

@@ -253,9 +253,11 @@ impl EditorApp {
 
         let hf = gouache_buildings::scene_build::terrain(&doc);
         let built = gouache_buildings::scene_build::build_with(&doc, hf.clone());
-        let vol = gouache_render::volume::build_volume(Some(&built.heightfield), &built.meshes, 0.5, 384);
+        let vol =
+            gouache_render::volume::build_volume(Some(&built.heightfield), &built.volume_meshes(), 0.5, 384);
         let mut renderer = Renderer::new(&ctx, RenderSettings { width: w, height: h, ..Default::default() })?;
         renderer.set_scene(&ctx, &built.meshes, &vol);
+        renderer.set_canopy(&ctx, &built.canopy);
         if let Some(rect) = gouache_buildings::scene_build::rock_rect(&doc, &hf) {
             let mask = hf.rock_grid(&doc.terrain.rocks);
             renderer.set_rocks(&ctx, rect, (hf.origin, hf.cell, hf.n as u32), &hf.h, &mask);
@@ -402,7 +404,10 @@ impl Running {
         }
         if let Some(rb) = self.sculptor.poll_rebuild() {
             match rb.meshes {
-                Some(m) => self.renderer.set_scene(&self.ctx, &m, &rb.volume),
+                Some(m) => {
+                    self.renderer.set_scene(&self.ctx, &m, &rb.volume);
+                    self.renderer.set_canopy(&self.ctx, &rb.canopy);
+                }
                 None => self.renderer.set_volume(&self.ctx, &rb.volume),
             }
             changed = true;

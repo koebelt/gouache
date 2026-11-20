@@ -575,3 +575,31 @@ bluebell, autumn lavender/orange poppy/poppy/wild rose, summer all. Ferns thin i
 320, 15 at two views).
 **Not yet.** No snow; deciduous colour (trees, G4) will read the same weights; winter's darkness is partly the real low
 sun at day 15 (time-of-day keys are the same all year).
+
+## ADR-032 Trees: space-colonization skeletons, bark meshes, leaf clusters rendered as GPU leaf-card balls (accepted, 2026-11-20)
+**Context.** User: "do G4". Spec G4: procedural species via space colonization/L-system skeleton + layered
+leaf-cluster canopies (fluffy, clumped, soft-edged like ref 01), seasons, wind, shadows, LOD.
+**Decision.** (1) *Intent*: `SceneDoc.trees: Vec<TreeIntent>` (species, position, seed, age, size, lean, health).
+(2) *Growth* (`gouache_procgen::tree`, CPU, deterministic PCG): space colonization toward attractors in the species'
+crown envelope (closest-node cache updated against new nodes only); pines: straight leader with whorls of drooping
+branches; shrubs: several stems from the ground. Pipe-model radii (exponent 2.5) normalised to the species trunk
+radius; lean rotates the tree about its base; it stands on the lowest ground under the trunk. (3) *Bark*: a 7-sided
+ring per node, the main child continues the parent's ring, side branches start from an overlapping ring inside the
+parent (fork blend), root buttresses flare the first 0.6 m; streaked vertex colour (birch: white with dark bands);
+appended to the scene meshes, so shadows, GI and the G-buffer need nothing new. (4) *Leaf clusters* (32 B GPU
+records): twig nodes in a seeded order accepted ≥ 0.95 r apart (tips first); pines: pads along each branch; willow:
+rim and crown top only (an open curtain); health drops clusters. GI: a coarse sphere per cluster joins the volume
+(`BuiltScene::volume_meshes`). (5) *Canopy* (canopy.wgsl): instance = cluster, 90 cards: 88 % on the ball's shell,
+camera-facing with a random in-plane turn (+ wind flutter), alpha-tested to a sprig of five lanceolate leaves (pine:
+a needle fan; willow: hanging strands, full at the top; blossom: five-petal flowers), spherized normals (soft
+volumetric shading), inner/lower cards darker, translucency 0.75. Wind: clusters sway with height above the ground
+(stiffness 0.9). Seasons (ADR-031): per-cluster autumn golds/oranges/reds (birch yellow), fresher spring, blossom
+pink in spring, deciduous trees bare in winter (1.5 % dead leaves stay); pines evergreen. LOD: clusters small on
+screen draw fewer, larger cards. Shadows: both cascades, every 3rd card enlarged with a cheap round mask.
+(6) *Order*: canopies draw after all opaque geometry in the G-buffer and shadow passes — alpha-tested draws disable
+hidden-surface removal on tile-based GPUs for whatever follows (measured: −2 to −3 ms).
+**Cost.** 1080p `--steady`: g4_trees (18 trees, overview) 17.2 ms, g4_trees_low (trees fill the screen) 18.8 ms vs
+~11-14 ms without trees: canopy G-buffer + shadows ~2-3 ms, the rest is lighting/GI on canopy pixels. First version
+was 34/54 ms (120 cards, full-detail shadow cards, sin/pow mask, canopies drawn before grass).
+**Not yet.** Editor tree tools (stage 2); far LOD (cluster blobs → merged masses), falling leaves, leaf litter
+(stage 3); bark texture beyond vertex colour; hedges; grass still grows into trunks.

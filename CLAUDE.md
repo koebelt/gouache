@@ -41,7 +41,7 @@ picks the primary GI (default screen, ADR-010).
 ## Architecture map
 ```
 crates/gouache_math      f64 WorldPos, TileCoord quadtree, PCG32/hash, Catmull-Rom, MeshData   [no GPU]
-crates/gouache_procgen   gradient noise/fBm, Heightfield + terrain colouring                    [no GPU]
+crates/gouache_procgen   noise/fBm, Heightfield + colouring, grass rules, seasons, trees (grow_tree) [no GPU]
 crates/gouache_world     SceneDoc, Look (+ resolved()), Bookmark, tod (keyframes, solar sun), wind  [no GPU]
 crates/gouache_buildings beveled primitives, scene_build (intent -> meshes)                        [no GPU]
 crates/gouache_paint     procedural materials/palettes (stub)

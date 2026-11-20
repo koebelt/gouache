@@ -130,7 +130,8 @@ pub fn run(bookmark: &Path, out_dir: &Path, frames: u32, deg_per_frame: f32, w: 
         look.time = Some(gouache_world::TimeOfDay { tod: t, ..time });
     }
     let built = gouache_buildings::scene_build::build(&doc);
-    let vol = gouache_render::volume::build_volume(Some(&built.heightfield), &built.meshes, 0.5, 384);
+    let vol =
+        gouache_render::volume::build_volume(Some(&built.heightfield), &built.volume_meshes(), 0.5, 384);
     let ctx = GpuContext::headless()?;
     let gi_mode = match std::env::var("GOUACHE_GI") {
         Ok(v) => GiMode::parse(&v).with_context(|| format!("GOUACHE_GI must be probes|screen, got {v}"))?,
@@ -138,6 +139,7 @@ pub fn run(bookmark: &Path, out_dir: &Path, frames: u32, deg_per_frame: f32, w: 
     };
     let mut r = Renderer::new(&ctx, RenderSettings { width: w, height: h, gi_mode, ..Default::default() })?;
     r.set_scene(&ctx, &built.meshes, &vol);
+    r.set_canopy(&ctx, &built.canopy);
     crate::install_rocks(&mut r, &ctx, &doc, &built.heightfield);
     std::fs::create_dir_all(out_dir)?;
     // Probes/GI warm-up so both runs start from converged world-space lighting.

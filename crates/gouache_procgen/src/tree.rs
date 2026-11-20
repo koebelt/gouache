@@ -1,0 +1,598 @@
+//! Trees and bushes (G4, ADR-032). A tree is intent (`TreeIntent`: species, position, seed, age, size, lean, health);
+//! everything else is derived deterministically: a branch skeleton grown by space colonization inside the species'
+//! crown envelope (pines: a straight leader with whorls), a bark mesh (tapered rings, pipe-model radii, smooth forks,
+//! root flare), and *leaf clusters* at the branch tips. The renderer turns each cluster into a soft ball of
+//! procedural leaf cards (canopy.wgsl): the "fluffy, clumped" canopy of the references.
+
+use glam::{Quat, Vec3};
+use gouache_math::Pcg32;
+use gouache_math::mesh::{MeshData, Vertex};
+use serde::{Deserialize, Serialize};
+
+/// Tree species.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Species {
+    /// Broad rounded oak.
+    Oak,
+    /// Tall narrow birch, white bark.
+    Birch,
+    /// Conical pine / fir (evergreen).
+    Pine,
+    /// Weeping willow (hanging curtains).
+    Willow,
+    /// Small blossom / fruit tree (pink in spring).
+    Blossom,
+    /// Shrub: several stems from the ground, a leafy dome.
+    Shrub,
+}
+
+impl Species {
+    /// All species (editor order).
+    pub const ALL: [Species; 6] =
+        [Species::Oak, Species::Birch, Species::Pine, Species::Willow, Species::Blossom, Species::Shrub];
+
+    /// GPU index (canopy.wgsl).
+    pub fn index(self) -> u32 {
+        self as u32
+    }
+
+    /// Display name.
+    pub fn label(self) -> &'static str {
+        match self {
+            Species::Oak => "Oak",
+            Species::Birch => "Birch",
+            Species::Pine => "Pine",
+            Species::Willow => "Willow",
+            Species::Blossom => "Blossom",
+            Species::Shrub => "Shrub",
+        }
+    }
+}
+
+/// One tree (scene intent).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TreeIntent {
+    /// Species.
+    pub species: Species,
+    /// Position (world x, z); the trunk stands on the terrain there.
+    pub at: [f32; 2],
+    /// Variation seed.
+    pub seed: u32,
+    /// Age 0..1 (young trees are smaller and sparser).
+    pub age: f32,
+    /// Size multiplier.
+    pub size: f32,
+    /// Lean (degrees, direction from the seed).
+    pub lean_deg: f32,
+    /// Health 0..1 (sparser canopy below 1).
+    pub health: f32,
+}
+
+impl Default for TreeIntent {
+    fn default() -> Self {
+        Self { species: Species::Oak, at: [0.0; 2], seed: 1, age: 1.0, size: 1.0, lean_deg: 0.0, health: 1.0 }
+    }
+}
+
+/// A leaf cluster (GPU record, 32 bytes; canopy.wgsl `Cluster`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct LeafCluster {
+    /// Centre (world).
+    pub center: [f32; 3],
+    /// Radius (m).
+    pub radius: f32,
+    /// Vertical scale of the ball (pine pads < 1, willow curtains > 1).
+    pub stretch: f32,
+    /// Ground height under the tree (wind: sway grows with height above it).
+    pub base_y: f32,
+    /// Species index.
+    pub species: u32,
+    /// Hash seed.
+    pub seed: u32,
+}
+
+/// A grown tree.
+pub struct TreeModel {
+    /// Trunk and branches.
+    pub bark: MeshData,
+    /// Leaf clusters.
+    pub clusters: Vec<LeafCluster>,
+    /// Trunk radius at the base (m).
+    pub trunk_radius: f32,
+    /// Height (m).
+    pub height: f32,
+}
+
+/// Species growth parameters.
+struct Params {
+    height: f32,
+    crown_base: f32, // fraction of height
+    crown_r: f32,    // fraction of height (horizontal radius)
+    trunk_r: f32,
+    attractors: u32,
+    cluster_r: f32,
+    stretch: f32,
+    up: f32, // upward tropism
+    bark: [f32; 3],
+}
+
+fn params(s: Species) -> Params {
+    match s {
+        Species::Oak => Params {
+            height: 9.0,
+            crown_base: 0.32,
+            crown_r: 0.55,
+            trunk_r: 0.34,
+            attractors: 520,
+            cluster_r: 1.35,
+            stretch: 0.9,
+            up: 0.05,
+            bark: [0.40, 0.34, 0.28],
+        },
+        Species::Birch => Params {
+            height: 11.0,
+            crown_base: 0.36,
+            crown_r: 0.27,
+            trunk_r: 0.17,
+            attractors: 360,
+            cluster_r: 0.8,
+            stretch: 1.1,
+            up: 0.35,
+            bark: [0.86, 0.84, 0.79],
+        },
+        Species::Pine => Params {
+            height: 12.0,
+            crown_base: 0.14,
+            crown_r: 0.3,
+            trunk_r: 0.26,
+            attractors: 0,
+            cluster_r: 0.95,
+            stretch: 0.45,
+            up: 0.0,
+            bark: [0.44, 0.30, 0.22],
+        },
+        Species::Willow => Params {
+            height: 8.5,
+            crown_base: 0.3,
+            crown_r: 0.62,
+            trunk_r: 0.36,
+            attractors: 480,
+            cluster_r: 1.0,
+            stretch: 1.9,
+            up: 0.2,
+            bark: [0.38, 0.34, 0.29],
+        },
+        Species::Blossom => Params {
+            height: 5.5,
+            crown_base: 0.35,
+            crown_r: 0.5,
+            trunk_r: 0.16,
+            attractors: 300,
+            cluster_r: 0.9,
+            stretch: 0.9,
+            up: 0.1,
+            bark: [0.34, 0.27, 0.24],
+        },
+        Species::Shrub => Params {
+            height: 1.5,
+            crown_base: 0.0,
+            crown_r: 0.85,
+            trunk_r: 0.05,
+            attractors: 160,
+            cluster_r: 0.55,
+            stretch: 0.85,
+            up: 0.15,
+            bark: [0.38, 0.31, 0.24],
+        },
+    }
+}
+
+struct Node {
+    pos: Vec3,
+    parent: Option<usize>,
+}
+
+/// Space colonization: grow `nodes` toward `attractors` (segment `d`, influence `di`, kill `dk`, upward tropism).
+fn colonize(nodes: &mut Vec<Node>, mut attractors: Vec<Vec3>, d: f32, di: f32, dk: f32, up: f32) {
+    // Closest node per attractor, updated only against new nodes each iteration.
+    let mut closest: Vec<(usize, f32)> = attractors
+        .iter()
+        .map(|a| {
+            nodes
+                .iter()
+                .enumerate()
+                .map(|(i, n)| (i, n.pos.distance(*a)))
+                .fold((0, f32::MAX), |b, c| if c.1 < b.1 { c } else { b })
+        })
+        .collect();
+    for _ in 0..120 {
+        if attractors.is_empty() {
+            break;
+        }
+        let mut pull: Vec<(Vec3, u32)> = vec![(Vec3::ZERO, 0); nodes.len()];
+        for (a, (ni, dist)) in attractors.iter().zip(&closest) {
+            if *dist < di {
+                let v = (*a - nodes[*ni].pos).normalize_or_zero();
+                pull[*ni].0 += v;
+                pull[*ni].1 += 1;
+            }
+        }
+        let first_new = nodes.len();
+        for (i, (v, n)) in pull.iter().enumerate() {
+            if *n == 0 {
+                continue;
+            }
+            let dir = (*v / *n as f32 + Vec3::Y * up).normalize_or_zero();
+            if dir == Vec3::ZERO {
+                continue;
+            }
+            nodes.push(Node { pos: nodes[i].pos + dir * d, parent: Some(i) });
+        }
+        if nodes.len() == first_new {
+            break;
+        }
+        // Update closest + kill reached attractors.
+        let mut keep_a = Vec::with_capacity(attractors.len());
+        let mut keep_c = Vec::with_capacity(attractors.len());
+        for (a, mut c) in attractors.into_iter().zip(closest) {
+            for (k, n) in nodes.iter().enumerate().skip(first_new) {
+                let dist = n.pos.distance(a);
+                if dist < c.1 {
+                    c = (k, dist);
+                }
+            }
+            if c.1 > dk {
+                keep_a.push(a);
+                keep_c.push(c);
+            }
+        }
+        attractors = keep_a;
+        closest = keep_c;
+    }
+}
+
+fn hash01(x: u32) -> f32 {
+    (gouache_math::hash_u32(x) >> 8) as f32 * (1.0 / 16_777_216.0)
+}
+
+/// Grow a tree standing on `ground(x, z)`.
+pub fn grow_tree(t: &TreeIntent, ground: &dyn Fn(f32, f32) -> f32) -> TreeModel {
+    let p = params(t.species);
+    let mut rng = Pcg32::new(u64::from(t.seed), 0x7ee);
+    let age = t.age.clamp(0.05, 1.0);
+    let scale = t.size.max(0.05) * (0.35 + 0.65 * age) * rng.range(0.88, 1.12);
+    let h = p.height * scale;
+    let trunk_r = p.trunk_r * scale.powf(1.2);
+    // Stand on the lowest ground under the trunk (never floats on a slope).
+    let mut base_y = f32::MAX;
+    for (dx, dz) in [(0.0, 0.0), (trunk_r, 0.0), (-trunk_r, 0.0), (0.0, trunk_r), (0.0, -trunk_r)] {
+        base_y = base_y.min(ground(t.at[0] + dx, t.at[1] + dz));
+    }
+    let crown_base = h * p.crown_base;
+    let rx = h * p.crown_r;
+    let d = (h * 0.04).max(0.06);
+
+    // Skeleton in tree space (base at the origin).
+    let mut nodes: Vec<Node> = Vec::new();
+    let mut extra_clusters: Vec<(Vec3, f32, f32)> = Vec::new(); // (centre, radius scale, stretch) for pines
+    match t.species {
+        Species::Pine => {
+            // Straight leader with gentle wobble; whorls of drooping branches, shorter toward the top.
+            let segs = (h / 0.6).ceil() as usize;
+            nodes.push(Node { pos: Vec3::new(0.0, -0.3, 0.0), parent: None });
+            for i in 1..=segs {
+                let y = h * i as f32 / segs as f32;
+                let w = Vec3::new(rng.jitter(0.04), 0.0, rng.jitter(0.04));
+                let parent = nodes.len() - 1;
+                nodes.push(Node { pos: Vec3::new(0.0, y, 0.0) + w * y * 0.1, parent: Some(parent) });
+            }
+            let mut y = crown_base;
+            let mut phase = rng.range(0.0, std::f32::consts::TAU);
+            while y < h * 0.92 {
+                let trunk_i = ((y / h) * segs as f32).round() as usize + 1;
+                let trunk_i = trunk_i.min(nodes.len() - 1);
+                let frac = (h - y) / (h - crown_base);
+                let count = 5 + (rng.f32() * 2.0) as usize;
+                for k in 0..count {
+                    let a = phase + k as f32 * std::f32::consts::TAU / count as f32 + rng.jitter(0.25);
+                    let dir = Vec3::new(a.cos(), 0.0, a.sin());
+                    let len = rx * frac * rng.range(0.8, 1.1) + 0.3;
+                    let start = nodes[trunk_i].pos;
+                    let mut prev = trunk_i;
+                    for s in 1..=3 {
+                        let f = s as f32 / 3.0;
+                        let pos =
+                            start + dir * len * f + Vec3::new(0.0, -len * 0.22 * f * f + len * 0.08 * f, 0.0);
+                        nodes.push(Node { pos, parent: Some(prev) });
+                        prev = nodes.len() - 1;
+                    }
+                    let tip = nodes[prev].pos;
+                    let rs = 0.55 + 0.45 * frac;
+                    extra_clusters.push((tip - dir * len * 0.15, rs, p.stretch));
+                    extra_clusters.push((start + dir * len * 0.55 + Vec3::Y * 0.05, rs * 0.85, p.stretch));
+                }
+                y += rng.range(0.55, 0.8) * scale.sqrt();
+                phase += 0.7;
+            }
+            extra_clusters.push((Vec3::new(0.0, h - 0.5 * scale, 0.0), 0.6, 1.4));
+        }
+        _ => {
+            let roots: Vec<usize> = if t.species == Species::Shrub {
+                // Several stems fanning out from the ground.
+                let n = 5 + (rng.f32() * 3.0) as usize;
+                (0..n)
+                    .map(|k| {
+                        let a = k as f32 * std::f32::consts::TAU / n as f32 + rng.jitter(0.4);
+                        nodes.push(Node {
+                            pos: Vec3::new(a.cos() * 0.05, -0.1, a.sin() * 0.05),
+                            parent: None,
+                        });
+                        nodes.len() - 1
+                    })
+                    .collect()
+            } else {
+                // Trunk to the crown base (slight wander).
+                nodes.push(Node { pos: Vec3::new(0.0, -0.3, 0.0), parent: None });
+                let segs = ((crown_base + 0.3) / d).ceil().max(1.0) as usize;
+                let mut pos = Vec3::new(0.0, -0.3, 0.0);
+                for _ in 0..segs {
+                    pos += Vec3::new(rng.jitter(0.15), 1.0, rng.jitter(0.15)).normalize() * d;
+                    let parent = nodes.len() - 1;
+                    nodes.push(Node { pos, parent: Some(parent) });
+                }
+                vec![nodes.len() - 1]
+            };
+            let _ = roots;
+            // Attractors: an ellipsoid crown (shrubs: a dome from the ground); willows hang lower at the rim.
+            let n = ((p.attractors as f32) * (0.4 + 0.6 * age)) as usize;
+            let cy = 0.5 * (crown_base + h);
+            let ry = 0.5 * (h - crown_base);
+            let mut attractors = Vec::with_capacity(n);
+            while attractors.len() < n {
+                let v = Vec3::new(rng.jitter(1.0), rng.jitter(1.0), rng.jitter(1.0));
+                if v.length_squared() > 1.0 {
+                    continue;
+                }
+                let mut a = Vec3::new(v.x * rx, cy + v.y * ry, v.z * rx);
+                if t.species == Species::Shrub {
+                    a.y = a.y.abs().max(0.15);
+                }
+                attractors.push(a);
+            }
+            colonize(&mut nodes, attractors, d, rx.max(1.0) * 0.9, d * 2.2, p.up);
+        }
+    }
+
+    // Lean: rotate the whole tree about its base (direction from the seed).
+    let lean_az = hash01(t.seed ^ 0x1ea) * std::f32::consts::TAU;
+    let lean = Quat::from_axis_angle(Vec3::new(lean_az.cos(), 0.0, lean_az.sin()), t.lean_deg.to_radians());
+
+    // Radii: pipe model from the tips down, normalised so the base is the species trunk radius.
+    let n = nodes.len();
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (i, nd) in nodes.iter().enumerate() {
+        if let Some(pi) = nd.parent {
+            children[pi].push(i);
+        }
+    }
+    let mut r = vec![1.0f32; n];
+    for i in (0..n).rev() {
+        if !children[i].is_empty() {
+            let s: f32 = children[i].iter().map(|c| r[*c].powf(2.5)).sum();
+            r[i] = s.powf(1.0 / 2.5);
+        }
+    }
+    let rmax = (0..n).filter(|i| nodes[*i].parent.is_none()).map(|i| r[i]).fold(0.0f32, f32::max).max(1e-3);
+    let roots_n = (0..n).filter(|i| nodes[*i].parent.is_none()).count().max(1) as f32;
+    let base_r = trunk_r / roots_n.sqrt();
+    for v in &mut r {
+        *v = (*v / rmax * base_r).max(0.012 * scale.sqrt());
+    }
+
+    let origin = Vec3::new(t.at[0], base_y, t.at[1]);
+    let world = |v: Vec3| origin + lean * v;
+
+    // Bark mesh: a ring per node along its incoming direction; the main child continues the parent's ring, other
+    // children start from a ring inside the parent (overlapping fork blend).
+    let mut bark = MeshData::default();
+    const SIDES: usize = 7;
+    let bark_c = p.bark;
+    let ring_at = |bark: &mut MeshData, c: Vec3, dir: Vec3, rad: f32, flare: f32, seed: u32| -> u32 {
+        let dir = dir.normalize_or(Vec3::Y);
+        let refv = if dir.x.abs() < 0.9 { Vec3::X } else { Vec3::Z };
+        let t1 = dir.cross(refv).normalize();
+        let t2 = dir.cross(t1);
+        let start = bark.vertices.len() as u32;
+        for s in 0..SIDES {
+            let a = s as f32 * std::f32::consts::TAU / SIDES as f32;
+            let nrm = t1 * a.cos() + t2 * a.sin();
+            let buttress = 1.0 + flare * (0.75 + 0.25 * (5.0 * a + hash01(seed) * 6.0).cos());
+            let pos = c + nrm * rad * buttress;
+            let wp = world(pos);
+            let wn = lean * nrm;
+            // Bark tone: vertical streaks + per-ring noise; birch gets dark bands.
+            let streak = 0.85 + 0.15 * hash01(seed ^ (s as u32 * 977));
+            let mut col = [bark_c[0] * streak, bark_c[1] * streak, bark_c[2] * streak];
+            if t.species == Species::Birch && hash01(seed ^ 0xb1 ^ (s as u32 / 2)) < 0.22 {
+                col = [0.18, 0.17, 0.16];
+            }
+            let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0) as u8;
+            bark.vertices.push(Vertex {
+                pos: wp.to_array(),
+                normal: wn.to_array(),
+                color: [q(col[0]), q(col[1]), q(col[2]), 235],
+                params: [200, 0, 0, 0],
+            });
+        }
+        start
+    };
+    let connect = |bark: &mut MeshData, a: u32, b: u32| {
+        for s in 0..SIDES as u32 {
+            let s1 = (s + 1) % SIDES as u32;
+            // Counter-clockwise seen from outside (the G-buffer flips back-facing normals).
+            bark.indices.extend_from_slice(&[a + s, b + s1, b + s, a + s, a + s1, b + s1]);
+        }
+    };
+    let dir_of = |i: usize| -> Vec3 {
+        match nodes[i].parent {
+            Some(pi) => nodes[i].pos - nodes[pi].pos,
+            None => children[i].first().map_or(Vec3::Y, |c| nodes[*c].pos - nodes[i].pos),
+        }
+    };
+    let mut ring = vec![u32::MAX; n];
+    let min_r = 0.014 * scale.sqrt();
+    for i in 0..n {
+        if r[i] < min_r && nodes[i].parent.is_some_and(|pi| r[pi] < min_r) {
+            continue;
+        }
+        let y = nodes[i].pos.y;
+        let flare = if nodes[i].parent.is_none() || y < 0.6 * scale {
+            0.9 * (1.0 - (y.max(0.0) / (0.6 * scale)).min(1.0)).powi(2)
+        } else {
+            0.0
+        };
+        let flare = if t.species == Species::Shrub { 0.0 } else { flare };
+        ring[i] = ring_at(&mut bark, nodes[i].pos, dir_of(i), r[i], flare, t.seed ^ (i as u32 * 31));
+        if let Some(pi) = nodes[i].parent {
+            if ring[pi] == u32::MAX {
+                continue;
+            }
+            let main = children[pi].iter().copied().max_by(|a, b| r[*a].total_cmp(&r[*b])) == Some(i);
+            if main {
+                connect(&mut bark, ring[pi], ring[i]);
+            } else {
+                let fork = ring_at(
+                    &mut bark,
+                    nodes[pi].pos,
+                    dir_of(i),
+                    r[i].min(r[pi]) * 1.05,
+                    0.0,
+                    t.seed ^ i as u32,
+                );
+                connect(&mut bark, fork, ring[i]);
+            }
+        }
+    }
+
+    // Leaf clusters.
+    let cr = p.cluster_r * scale.powf(0.8).max(0.3);
+    let mut centres: Vec<(Vec3, f32, f32)> = Vec::new();
+    if t.species == Species::Pine {
+        for (c, rs, st) in extra_clusters {
+            centres.push((c, cr * rs, st));
+        }
+    } else {
+        // Candidate twig nodes (thin, in the crown), visited in a seeded order; accept when far from accepted ones.
+        let mut cand: Vec<usize> = (0..n)
+            .filter(|i| {
+                children[*i].len() <= 1
+                    && r[*i] < (base_r * 0.35).max(min_r * 1.5)
+                    && nodes[*i].pos.y > (crown_base * 0.75).max(h * 0.2)
+            })
+            .collect();
+        for k in (1..cand.len()).rev() {
+            let j = (rng.next_u32() as usize) % (k + 1);
+            cand.swap(k, j);
+        }
+        // Tips first (they define the silhouette).
+        cand.sort_by_key(|i| !children[*i].is_empty());
+        let spacing = cr * 0.95;
+        for i in cand {
+            let c = nodes[i].pos;
+            // Willow: strands hang from the rim and the top of the crown (canopy.wgsl), the inside stays open so the
+            // arching branches and the trunk show through the curtain.
+            if t.species == Species::Willow && c.x.hypot(c.z) < rx * 0.45 && c.y < h * 0.8 {
+                continue;
+            }
+            if centres.iter().all(|(o, _, _)| o.distance(c) > spacing) {
+                centres.push((c, cr * rng.range(0.8, 1.2), p.stretch));
+            }
+        }
+    }
+    let health = t.health.clamp(0.0, 1.0);
+    let mut clusters = Vec::with_capacity(centres.len());
+    for (k, (c, rad, st)) in centres.into_iter().enumerate() {
+        let seed = gouache_math::hash_u32(t.seed.wrapping_mul(0x9e37_79b9) ^ k as u32);
+        if hash01(seed ^ 0x4ea1) > 0.3 + 0.7 * health {
+            continue;
+        }
+        let w = world(c);
+        clusters.push(LeafCluster {
+            center: w.to_array(),
+            radius: rad,
+            stretch: st,
+            base_y,
+            species: t.species.index(),
+            seed,
+        });
+    }
+    TreeModel { bark, clusters, trunk_radius: trunk_r, height: h }
+}
+
+/// A coarse sphere mesh per cluster (GI volume proxy: canopies occlude and bounce light), leaf-green albedo.
+pub fn cluster_proxies(clusters: &[LeafCluster]) -> MeshData {
+    let mut m = MeshData::default();
+    const RINGS: usize = 4;
+    const SEGS: usize = 6;
+    for c in clusters {
+        let start = m.vertices.len() as u32;
+        let ctr = Vec3::from(c.center);
+        for i in 0..=RINGS {
+            let th = std::f32::consts::PI * i as f32 / RINGS as f32;
+            for j in 0..SEGS {
+                let ph = std::f32::consts::TAU * j as f32 / SEGS as f32;
+                let n = Vec3::new(th.sin() * ph.cos(), th.cos(), th.sin() * ph.sin());
+                let pos = ctr + Vec3::new(n.x, n.y * c.stretch, n.z) * c.radius * 0.75;
+                m.vertices.push(Vertex {
+                    pos: pos.to_array(),
+                    normal: n.to_array(),
+                    color: [70, 100, 40, 255],
+                    params: [230, 180, 0, 0],
+                });
+            }
+        }
+        for i in 0..RINGS as u32 {
+            for j in 0..SEGS as u32 {
+                let j1 = (j + 1) % SEGS as u32;
+                let a = start + i * SEGS as u32;
+                let b = a + SEGS as u32;
+                m.indices.extend_from_slice(&[a + j, b + j, b + j1, a + j, b + j1, a + j1]);
+            }
+        }
+    }
+    m
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_species_grows_a_valid_deterministic_tree() {
+        for s in Species::ALL {
+            let t = TreeIntent { species: s, at: [3.0, -2.0], seed: 7, ..TreeIntent::default() };
+            let a = grow_tree(&t, &|_, _| 1.0);
+            let b = grow_tree(&t, &|_, _| 1.0);
+            a.bark.validate().expect("valid bark");
+            assert!(!a.bark.indices.is_empty(), "{s:?} has bark");
+            assert!(a.clusters.len() >= 4, "{s:?} has {} clusters", a.clusters.len());
+            assert_eq!(a.bark.content_hash(), b.bark.content_hash(), "{s:?} deterministic");
+            assert_eq!(a.clusters, b.clusters);
+            for c in &a.clusters {
+                assert!(c.center[1] > 1.0 - 0.5 && c.center[1] < 1.0 + a.height * 1.3, "{s:?} {c:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn age_and_health_shrink_and_thin() {
+        let full = grow_tree(&TreeIntent::default(), &|_, _| 0.0);
+        let young = grow_tree(&TreeIntent { age: 0.3, ..TreeIntent::default() }, &|_, _| 0.0);
+        let sick = grow_tree(&TreeIntent { health: 0.2, ..TreeIntent::default() }, &|_, _| 0.0);
+        assert!(young.height < full.height * 0.7);
+        assert!(sick.clusters.len() < full.clusters.len());
+    }
+}

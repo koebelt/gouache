@@ -306,7 +306,8 @@ pub(crate) fn render_shot(
         m.validate().context("generated mesh invalid")?;
     }
     let t_gen = t0.elapsed();
-    let vol = gouache_render::volume::build_volume(Some(&built.heightfield), &built.meshes, 0.5, 384);
+    let vol =
+        gouache_render::volume::build_volume(Some(&built.heightfield), &built.volume_meshes(), 0.5, 384);
     let t_vol = t0.elapsed();
     let ctx = GpuContext::headless()?;
     let info = ctx.info();
@@ -317,6 +318,7 @@ pub(crate) fn render_shot(
     };
     let mut r = Renderer::new(&ctx, RenderSettings { width, height, view, gi_mode, ..Default::default() })?;
     r.set_scene(&ctx, &built.meshes, &vol);
+    r.set_canopy(&ctx, &built.canopy);
     install_rocks(&mut r, &ctx, &doc, &built.heightfield);
     // GOUACHE_WIND_TIME=seconds freezes the foliage wind at that moment (documentation shots of gusts).
     if let Some(t) = std::env::var("GOUACHE_WIND_TIME").ok().and_then(|v| v.parse().ok()) {

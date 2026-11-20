@@ -22,7 +22,8 @@ pub fn run(bookmark: &Path, frames: u32, w: u32, h: u32, steady: bool, out: Opti
     doc.sync_season(&bm.look.clone().unwrap_or_else(|| doc.look.clone()));
     let look = bm.look.clone().unwrap_or_else(|| doc.look.clone());
     let built = gouache_buildings::scene_build::build(&doc);
-    let vol = gouache_render::volume::build_volume(Some(&built.heightfield), &built.meshes, 0.5, 384);
+    let vol =
+        gouache_render::volume::build_volume(Some(&built.heightfield), &built.volume_meshes(), 0.5, 384);
     let ctx = GpuContext::headless()?;
     let info = ctx.info();
     let gi_mode = match std::env::var("GOUACHE_GI") {
@@ -34,6 +35,7 @@ pub fn run(bookmark: &Path, frames: u32, w: u32, h: u32, steady: bool, out: Opti
         RenderSettings { width: w, height: h, gi_mode, profile: true, ..Default::default() },
     )?;
     r.set_scene(&ctx, &built.meshes, &vol);
+    r.set_canopy(&ctx, &built.canopy);
     crate::install_rocks(&mut r, &ctx, &doc, &built.heightfield);
     let warmup = 16;
     let mut per_pass = vec![Vec::new(); PASSES.len()];

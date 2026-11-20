@@ -7,6 +7,7 @@ pub mod noise;
 pub mod rocks;
 pub mod season;
 pub mod terrain;
+pub mod tree;
 
 pub use brush::{BrushKind, BrushStroke, DirtyRect, GRASS_HEIGHT_MAX, PaintMaterial};
 pub use conform::Footprint;
@@ -14,3 +15,4 @@ pub use grass::{GrassSample, GrassSpec};
 pub use rocks::{PathIntent, RockSample, RockSpec, TerrainFeatures, WaterIntent};
 pub use season::SeasonWeights;
 pub use terrain::{Heightfield, TerrainSpec};
+pub use tree::{LeafCluster, Species, TreeIntent, TreeModel, grow_tree};

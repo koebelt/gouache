@@ -148,8 +148,10 @@ pub type GrassRect = ([u32; 4], Vec<f32>, Vec<[u8; 4]>, Vec<[u8; 4]>);
 pub struct Rebuilt {
     /// New volume.
     pub volume: SceneVolume,
-    /// Full meshes (only when the scene has primitives that must re-conform to the terrain).
+    /// Full meshes (only when the scene has primitives or trees that must re-conform to the terrain).
     pub meshes: Option<Vec<gouache_math::mesh::MeshData>>,
+    /// Tree leaf clusters regrown on the new terrain (with `meshes`).
+    pub canopy: Vec<gouache_procgen::LeafCluster>,
 }
 
 /// Sculpting state.
@@ -544,11 +546,15 @@ impl Sculptor {
         let hf = self.hf.clone();
         std::thread::spawn(move || {
             let built = gouache_buildings::scene_build::build_with(&doc, hf);
-            let volume =
-                gouache_render::volume::build_volume(Some(&built.heightfield), &built.meshes, 0.5, 384);
-            let meshes = (!doc.primitives.is_empty()).then_some(built.meshes);
+            let volume = gouache_render::volume::build_volume(
+                Some(&built.heightfield),
+                &built.volume_meshes(),
+                0.5,
+                384,
+            );
+            let meshes = (!doc.primitives.is_empty() || !doc.trees.is_empty()).then_some(built.meshes);
             // The receiver may be gone if the editor closed; nothing to do then.
-            let _ = tx.send(Rebuilt { volume, meshes });
+            let _ = tx.send(Rebuilt { volume, meshes, canopy: built.canopy });
         });
         self.worker = Some(rx);
     }
