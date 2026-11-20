@@ -100,7 +100,9 @@ _Last updated: 2026-11-20 (BotW-style wind, ADR-021; G2 tagged, G3 in progress).
    BotW-style wind rework (ADR-021: wandering wind state, rolling waves + spring response, push field — the editor
    cursor parts the grass —, sheen, wind lines; LOOKDEV_G3 last section). Grass brush (ADR-022: key 0, height × / density
    layer replayed like paint; scene g3_grass_brush). Grass to the rock foot from a GPU rock-cover buffer;
-   blades 0.6-0.7 m, 8 cm wide on a 0.12 m grid (ADR-023 + amendment; re-bench with no editor open). Next: BotW reference frames for a match
+   blades 0.6-0.7 m, 8 cm wide on a 0.12 m grid (ADR-023 + amendments). Profiler foliage slots +
+   `bench --steady`; foliage shadows near cascade only + blade vertex LOD (ADR-024: −0.6/−1.7 ms). Next perf: lighting
+   (~5 ms, PCSS), SSGI ~2 ms, GTAO. Next: BotW reference frames for a match
    pass (user), stronger mid-range waves, cloud shadows, foliage motion vectors, flower read at mid range.
 2. Perf: 6.85 ms at 1080p vs ≤4 ms working budget (docs/BENCH.md); 0.25 m terrain mesh gen 53 ms (full rebuilds only on
    undo/redo).

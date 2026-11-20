@@ -108,3 +108,13 @@ spills into the start of the next compute pass (`grass_push` read 1.2 ms worst c
 | **foliage total** | **2.80** | **4.73** |
 Foliage shadows (1.7-2.7 ms) cost more than drawing the foliage (0.9-1.2 ms); the scene-wide cascade's share
 (0.6-1.3 ms) draws blades thinner than its 5 cm texels. Lighting (~6 ms) is still the largest single pass.
+
+Near-cascade-only foliage shadows + blade vertex LOD (ADR-024), old and new builds interleaved in one session
+(cross-session numbers drift up to ~25 %, e.g. lighting 6.7 vs 5.3 ms for the same build):
+| | g3_meadow old → new | g2_pass_overview old → new |
+|---|---|---|
+| frame p50 | 14.84 → 14.23 | 16.61 → 14.90 |
+| grass_shadow (scene cascade) | 0.46 → 0 | 0.96 → 0 |
+| grass_shadow_near | 0.78 → 0.93 | 1.07 → 0.92 |
+| grass_gbuffer | 0.77 → 0.70 | 1.11 → 0.94 |
+| lighting | 5.41 → 5.25 | 5.32 → 4.85 |

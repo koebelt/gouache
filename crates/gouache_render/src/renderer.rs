@@ -133,6 +133,9 @@ struct Pipelines {
     grass_spawn: wgpu::ComputePipeline,
     grass: wgpu::RenderPipeline,
     grass_shadow: wgpu::RenderPipeline,
+    /// Vertex LOD: far blades (2 segments) from their own list.
+    grass_far: wgpu::RenderPipeline,
+    grass_far_shadow: wgpu::RenderPipeline,
     flower_spawn: wgpu::ComputePipeline,
     flowers: wgpu::RenderPipeline,
     flower_shadow: wgpu::RenderPipeline,
@@ -338,6 +341,9 @@ struct GrassGpu {
     hscale_view: wgpu::TextureView,
     blades: wgpu::Buffer,
     args: wgpu::Buffer,
+    /// Far blades (vertex LOD) and their indirect args.
+    blades_far: wgpu::Buffer,
+    args_far: wgpu::Buffer,
     flowers: wgpu::Buffer,
     fargs: wgpu::Buffer,
     uniforms: wgpu::Buffer,
@@ -689,12 +695,70 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
+        let grass_far = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("grass_far"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &grm,
+                entry_point: Some("vs_far"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            // Blades are thin two-sided strips.
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleStrip,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Greater),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &grm,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::TextureFormat::Rgba8UnormSrgb.into()), Some(HDR.into())],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
         let grass_shadow = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("grass_shadow"),
             layout: None,
             vertex: wgpu::VertexState {
                 module: &grm,
                 entry_point: Some("vs_shadow"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleStrip,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: wgpu::DepthBiasState { constant: 2, slope_scale: 2.0, clamp: 0.0 },
+            }),
+            multisample: Default::default(),
+            fragment: None,
+            multiview_mask: None,
+            cache: None,
+        });
+        let grass_far_shadow = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("grass_far_shadow"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &grm,
+                entry_point: Some("vs_shadow_far"),
                 compilation_options: Default::default(),
                 buffers: &[],
             },
@@ -819,6 +883,8 @@ impl Renderer {
             grass_spawn: compute(lib, "grass_spawn.wgsl")?,
             grass,
             grass_shadow,
+            grass_far,
+            grass_far_shadow,
             sky_sh: compute(lib, "sky_sh.wgsl")?,
             shadow,
             gbuffer,
@@ -1109,6 +1175,18 @@ impl Renderer {
             usage: wgpu::BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
+        let blades_far = d.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("grass_blades_far"),
+            size: u64::from(GRASS_CAP) * PLANT_BYTES,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
+        let args_far = d.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("grass_args_far"),
+            size: 16,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let fargs = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("flower_args"),
             size: 16,
@@ -1153,6 +1231,8 @@ impl Renderer {
             field: field_t,
             blades,
             args,
+            blades_far,
+            args_far,
             flowers,
             fargs,
             uniforms,
@@ -1568,8 +1648,10 @@ impl Renderer {
                 fsize: [gl.flower_stem[0], gl.flower_stem[1], fside as f32, 0.0],
             };
             ctx.queue.write_buffer(&g.uniforms, 0, bytemuck::bytes_of(&u));
-            // Indirect args: 9 strip vertices per blade, 66 per flower; the spawn pass counts instances.
+            // Indirect args: 9 strip vertices per near blade, 5 per far blade, 66 per flower; the spawn pass counts
+            // instances.
             ctx.queue.write_buffer(&g.args, 0, bytemuck::cast_slice(&[9u32, 0, 0, 0]));
+            ctx.queue.write_buffer(&g.args_far, 0, bytemuck::cast_slice(&[5u32, 0, 0, 0]));
             ctx.queue.write_buffer(&g.fargs, 0, bytemuck::cast_slice(&[66u32, 0, 0, 0]));
             let tv = |v| wgpu::BindingResource::TextureView(v);
             let bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1582,6 +1664,8 @@ impl Renderer {
                     wgpu::BindGroupEntry { binding: 3, resource: tv(&g.field_view) },
                     wgpu::BindGroupEntry { binding: 4, resource: g.blades.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 5, resource: g.args.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 11, resource: g.blades_far.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 12, resource: g.args_far.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 8, resource: tv(&g.push[cur]) },
                     wgpu::BindGroupEntry { binding: 9, resource: tv(&g.hscale_view) },
                     wgpu::BindGroupEntry { binding: 10, resource: self.rock_cover.as_entire_binding() },
@@ -1663,9 +1747,12 @@ impl Renderer {
                     );
                 }
             }
-            // Grass casts too (same blades as the camera pass, from the sun). While profiling it gets its own pass
-            // (timestamps exist only at pass boundaries).
-            if let Some(g) = &self.grass {
+            // Grass casts too (same blades as the camera pass, from the sun), into the near cascade only: in the
+            // scene-wide map a texel (~5 cm) is wider than a blade seen from the sun, so it bought little shading for
+            // 0.6-1.3 ms (docs/BENCH.md). While profiling it gets its own pass (timestamps only at pass boundaries).
+            if let Some(g) = &self.grass
+                && cascade == 1
+            {
                 if let Some(prof) = &self.profiler {
                     drop(p);
                     p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1696,6 +1783,14 @@ impl Renderer {
                 p.set_pipeline(&self.pipes.grass_shadow);
                 p.set_bind_group(0, &gbg, &[]);
                 p.draw_indirect(&g.args, 0);
+                let gbg = self.bind(
+                    d,
+                    &self.pipes.grass_far_shadow.get_bind_group_layout(0),
+                    &[ub.clone(), g.uniforms.as_entire_binding(), g.blades_far.as_entire_binding()],
+                );
+                p.set_pipeline(&self.pipes.grass_far_shadow);
+                p.set_bind_group(0, &gbg, &[]);
+                p.draw_indirect(&g.args_far, 0);
                 let fbg = self.bind(
                     d,
                     &self.pipes.flower_shadow.get_bind_group_layout(0),
@@ -1806,6 +1901,14 @@ impl Renderer {
                 p.set_pipeline(&self.pipes.grass);
                 p.set_bind_group(0, &gbg, &[]);
                 p.draw_indirect(&g.args, 0);
+                let gbg = self.bind(
+                    d,
+                    &self.pipes.grass_far.get_bind_group_layout(0),
+                    &[ub.clone(), g.uniforms.as_entire_binding(), g.blades_far.as_entire_binding()],
+                );
+                p.set_pipeline(&self.pipes.grass_far);
+                p.set_bind_group(0, &gbg, &[]);
+                p.draw_indirect(&g.args_far, 0);
                 let fbg = self.bind(
                     d,
                     &self.pipes.flowers.get_bind_group_layout(0),

@@ -437,3 +437,18 @@ fringe, where the GPU decides). (4) Defaults: blades 0.6-0.7 m, spawn grid 0.07 
 back to 400k; blade root width 0.05 → 0.08 m. Not benched: the user's editor was rendering at the same time (bench
 read 32 ms); blade count equals the pre-density state, so the density cost above no longer applies.
 **Amendment 2 (user: "bit less dense").** Spawn grid 0.1 → 0.12 m (≈ 30 % fewer blades, ~70 per m²).
+
+## ADR-024 Foliage casts into the near cascade only; two-level blade vertex LOD (accepted, 2026-11-20)
+**Context.** Profiling (docs/BENCH.md, "Grass / foliage profiling"): foliage shadows cost more than drawing the
+foliage; the scene-wide cascade's ~5 cm texels are wider than a blade seen from the sun. User: "go ahead".
+**Decision.** (1) Grass and flowers render into the near shadow cascade only (ADR-019 amended): beyond its radius
+(0.75 × focus distance, 8-45 m) foliage no longer self-shadows or darkens the ground under it. (2) The spawn pass
+measures each blade's on-screen height and appends blades under 24 px to a second list drawn with 2 segments (5 strip
+vertices) instead of 4 (9), through `vs_far` / `vs_shadow_far` and a second indirect draw (no first-instance feature
+needed).
+**Effect.** Interleaved old/new runs (same session, 1080p, `bench --steady`): g3_meadow p50 14.84 → 14.23 ms,
+g2_pass_overview 16.61 → 14.90 ms; scene-cascade foliage 0.46-0.97 ms → 0; lighting −0.15/−0.5 ms (fewer blockers in
+the scene map); grass G-buffer −0.07/−0.17 ms (LOD). Images: mean ΔE 0.7 (meadow), 1.0 (overview), 1.7 (raised mound:
+far grass loses its faint self-shadow) — below the ~2.3 just-noticeable difference.
+**Note.** Benches from different sessions differ by up to ~25 % in unrelated passes (GPU clock/thermal state):
+compare old and new builds back to back.

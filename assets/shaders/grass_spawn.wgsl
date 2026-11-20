@@ -20,12 +20,17 @@ struct Args {
 @group(0) @binding(5) var<storage, read_write> args: Args;
 @group(0) @binding(6) var<storage, read_write> flowers: array<Flower>;
 @group(0) @binding(7) var<storage, read_write> fargs: Args;
+// Far blade list (vertex LOD): blades under ~24 px tall on screen draw with 2 segments instead of 4.
+@group(0) @binding(11) var<storage, read_write> blades_far: array<Blade>;
+@group(0) @binding(12) var<storage, read_write> args_far: Args;
 // Push field (ADR-021): xy = horizontal displacement of a plant's top per unit height, zw = its velocity.
 @group(0) @binding(8) var t_push: texture_2d<f32>;
 // Grass brush: blade height scale per terrain sample (r = scale / GRASS_HEIGHT_MAX).
 @group(0) @binding(9) var t_hscale: texture_2d<f32>;
 
 const GRASS_HEIGHT_MAX: f32 = 2.5; // gouache_procgen::GRASS_HEIGHT_MAX
+// Blades shorter than this on screen (px) use the 2-segment far list.
+const FAR_PX: f32 = 24.0;
 // Rock cover (mm above the ground per terrain sample, from the rock drape; ADR-023).
 @group(0) @binding(10) var<storage, read> rock_cover: array<u32>;
 
@@ -157,7 +162,18 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let tone = 1.0 + (g01(ghash(ch ^ 0x11u)) - 0.5) * 2.0 * gu.look.z;
     let hue = (g01(ghash(ch ^ 0x22u)) - 0.5) * gu.look.z;
     let tint = f.rgb * tone * vec3(1.0 - hue * 0.5, 1.0 + hue * 0.3, 1.0 - hue);
-    let idx = atomicAdd(&args.instance_count, 1u);
+    // On-screen height of the blade (px) picks its list.
+    let ptip = frame.view_proj * vec4(xz.x, y + height, xz.y, 1.0);
+    var far = false;
+    if (pb.w > 0.0 && ptip.w > 0.0) {
+        far = abs(ptip.y / ptip.w - pb.y / pb.w) * frame.resolution.y * 0.5 < FAR_PX;
+    }
+    var idx = 0u;
+    if (far) {
+        idx = atomicAdd(&args_far.instance_count, 1u);
+    } else {
+        idx = atomicAdd(&args.instance_count, 1u);
+    }
     if (idx >= u32(gu.lod.w)) { return; }
     var b: Blade;
     b.pos = vec3(xz.x, y, xz.y);
@@ -173,7 +189,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     b.bend = wind.bend.xz * (1.0 - 0.6 * pushed) + push;
     b.gust = wind.gust;
     b.pushed = pushed;
-    blades[idx] = b;
+    if (far) {
+        blades_far[idx] = b;
+    } else {
+        blades[idx] = b;
+    }
 }
 
 // Flowers: a coarser world grid; they grow only where grass grows, in drifts (low-frequency noise patches), one

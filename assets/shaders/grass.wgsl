@@ -27,10 +27,10 @@ struct BladePoint {
 
 // Strip vertex `vid` of blade `b`: curved by lean and wind, tapered, half-facing the camera, never thinner than
 // ~1.5 px on screen (shared by the camera and shadow passes so shadows match the blades).
-fn blade_point(b: Blade, vid: u32, for_shadow: bool) -> BladePoint {
+fn blade_point(b: Blade, vid: u32, for_shadow: bool, segs: u32) -> BladePoint {
     var o: BladePoint;
-    let level = min(vid / 2u, 4u);
-    let t = f32(level) / 4.0;
+    let level = min(vid / 2u, segs);
+    let t = f32(level) / f32(segs);
     let side = select(-0.5, 0.5, (vid & 1u) == 1u);
     let facing = vec3(cos(b.yaw), 0.0, sin(b.yaw));
     // Half-face the camera: blades edge-on to the view would vanish into lines.
@@ -73,15 +73,26 @@ fn blade_point(b: Blade, vid: u32, for_shadow: bool) -> BladePoint {
     return o;
 }
 
+// Vertex LOD (spawn pass sorts blades by on-screen height): near blades are 4 segments (9 strip vertices), far
+// blades 2 segments (5 vertices), drawn from their own list with the `_far` entry points.
 @vertex
 fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsOut {
+    return shade(vid, iid, 4u);
+}
+
+@vertex
+fn vs_far(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsOut {
+    return shade(vid, iid, 2u);
+}
+
+fn shade(vid: u32, iid: u32, segs: u32) -> VsOut {
     var o: VsOut;
     if (iid >= u32(gu.lod.w)) {
         o.clip = vec4(0.0, 0.0, -1.0, 1.0);
         return o;
     }
     let b = blades[iid];
-    let bp = blade_point(b, vid, false);
+    let bp = blade_point(b, vid, false, segs);
     let t = bp.t;
     var clip = frame.view_proj * vec4(bp.p, 1.0);
     clip = vec4(clip.xy + frame.jitter.xy * clip.w, clip.zw);
@@ -111,10 +122,19 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsO
 // Sun shadow depth (blades cast onto the ground and each other).
 @vertex
 fn vs_shadow(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> @builtin(position) vec4<f32> {
+    return shadow_point(vid, iid, 4u);
+}
+
+@vertex
+fn vs_shadow_far(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> @builtin(position) vec4<f32> {
+    return shadow_point(vid, iid, 2u);
+}
+
+fn shadow_point(vid: u32, iid: u32, segs: u32) -> vec4<f32> {
     if (iid >= u32(gu.lod.w)) {
         return vec4(0.0, 0.0, -1.0, 1.0);
     }
-    return frame.sun_view_proj * vec4(blade_point(blades[iid], vid, true).p, 1.0);
+    return frame.sun_view_proj * vec4(blade_point(blades[iid], vid, true, segs).p, 1.0);
 }
 
 struct GOut {
