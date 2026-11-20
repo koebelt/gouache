@@ -78,9 +78,10 @@ pub fn growth(t: f32) -> f32 {
 fn spacing_factor(s: Species) -> f32 {
     match s {
         Species::Shrub => 0.45,
+        Species::Poplar => 0.55,
         Species::Birch => 0.7,
-        Species::Pine | Species::Blossom => 0.8,
-        Species::Oak => 1.0,
+        Species::Pine | Species::Spruce | Species::Blossom | Species::Apple => 0.8,
+        Species::Oak | Species::Maple => 1.0,
         Species::Willow => 1.1,
     }
 }
@@ -664,10 +665,14 @@ impl Sculptor {
             return Species::Willow;
         }
         match (u * 100.0) as u32 {
-            0..35 => Species::Oak,
-            35..58 => Species::Birch,
-            58..72 => Species::Pine,
-            72..82 => Species::Blossom,
+            0..22 => Species::Oak,
+            22..34 => Species::Maple,
+            34..48 => Species::Birch,
+            48..54 => Species::Poplar,
+            54..63 => Species::Pine,
+            63..70 => Species::Spruce,
+            70..76 => Species::Blossom,
+            76..82 => Species::Apple,
             _ => Species::Shrub,
         }
     }

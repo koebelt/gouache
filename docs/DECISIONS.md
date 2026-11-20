@@ -621,3 +621,20 @@ rebuilds after; sculpting regrows trees on the new ground (background rebuild). 
 mode the approximate crown (the size gizmo).
 **Evidence.** docs/shots/g4/editor_tree_brush.png (smoke test: a brush stroke planted 10 trees along the path).
 **Not yet.** Erasing single trees (undo only); dragging a placed tree's size handle; hedges along a line.
+
+## ADR-034 Willow rebuilt as dome + hanging strands; four more species (accepted, 2026-11-20)
+**Context.** User: "the willow tree is a complete failure; I would also like more tree types".
+**Finding.** The willow drew each cluster as a ball of long upright streaks: close up a wall of giant grass blades,
+from above a grass tuft; no crown mass, no curtain.
+**Decision.** (1) Willow (canopy.wgsl): per cluster 24 cards form a dome on the upper shell and 66 cards form 11
+*strands* — 6 overlapping cards each, hanging 2-3.2 × the cluster radius from anchors on the upper half of the ball,
+flaring outward, brighter toward the tips, swinging more toward the tips (pendulum); cards are sprigs of five narrow
+leaves pointing down. LOD thins only the dome (the strands are the tree's identity; index-order LOD had dropped them
+first). CPU: clusters on the rim and crown top, stretch 1. (2) New species (appended, GPU indices stable): Maple
+(broad crown, palmate five-lobed leaf mask, crimson/scarlet/orange autumn), Lombardy Poplar (columnar, light green,
+yellow autumn), Spruce (dense dark cone, whorls every 0.32-0.42 m, 7 branches, droopier, three pads per branch,
+branches to the ground; shares the conifer generator with Pine), Apple (small gnarled trunk, white-pink blossom in
+spring, red apples on 9 % of the cards in summer/autumn). Editor mixed brush: oak 22, maple 12, birch 14, poplar 6,
+pine 9, spruce 7, blossom 6, apple 6, shrub 18 % (willows by water).
+**Evidence.** docs/shots/g4/willow_v2.png (old willow | new close | line-up), species_seasons.png (scene
+`g4_species`: all ten species, days 115/200/320/15).

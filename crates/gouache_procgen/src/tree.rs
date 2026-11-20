@@ -25,16 +25,39 @@ pub enum Species {
     Blossom,
     /// Shrub: several stems from the ground, a leafy dome.
     Shrub,
+    /// Maple: broad crown, palmate leaves, red in autumn.
+    Maple,
+    /// Lombardy poplar: tall narrow column, yellow in autumn.
+    Poplar,
+    /// Spruce: dense dark cone, branches to the ground (evergreen).
+    Spruce,
+    /// Apple: small gnarled tree, white blossom in spring, red fruit in summer and autumn.
+    Apple,
 }
 
 impl Species {
     /// All species (editor order).
-    pub const ALL: [Species; 6] =
-        [Species::Oak, Species::Birch, Species::Pine, Species::Willow, Species::Blossom, Species::Shrub];
+    pub const ALL: [Species; 10] = [
+        Species::Oak,
+        Species::Maple,
+        Species::Birch,
+        Species::Poplar,
+        Species::Pine,
+        Species::Spruce,
+        Species::Willow,
+        Species::Blossom,
+        Species::Apple,
+        Species::Shrub,
+    ];
 
-    /// GPU index (canopy.wgsl).
+    /// GPU index (canopy.wgsl; stable: new species are appended).
     pub fn index(self) -> u32 {
         self as u32
+    }
+
+    /// Conifers grow a straight leader with whorls instead of colonising a crown.
+    pub fn is_conifer(self) -> bool {
+        matches!(self, Species::Pine | Species::Spruce)
     }
 
     /// Display name.
@@ -46,6 +69,10 @@ impl Species {
             Species::Willow => "Willow",
             Species::Blossom => "Blossom",
             Species::Shrub => "Shrub",
+            Species::Maple => "Maple",
+            Species::Poplar => "Poplar",
+            Species::Spruce => "Spruce",
+            Species::Apple => "Apple",
         }
     }
 }
@@ -164,7 +191,7 @@ fn params(s: Species) -> Params {
             trunk_r: 0.36,
             attractors: 480,
             cluster_r: 1.0,
-            stretch: 1.9,
+            stretch: 1.0,
             up: 0.2,
             bark: [0.38, 0.34, 0.29],
         },
@@ -178,6 +205,50 @@ fn params(s: Species) -> Params {
             stretch: 0.9,
             up: 0.1,
             bark: [0.34, 0.27, 0.24],
+        },
+        Species::Maple => Params {
+            height: 8.0,
+            crown_base: 0.3,
+            crown_r: 0.62,
+            trunk_r: 0.3,
+            attractors: 500,
+            cluster_r: 1.25,
+            stretch: 0.8,
+            up: 0.06,
+            bark: [0.46, 0.43, 0.39],
+        },
+        Species::Poplar => Params {
+            height: 14.0,
+            crown_base: 0.1,
+            crown_r: 0.13,
+            trunk_r: 0.24,
+            attractors: 380,
+            cluster_r: 0.8,
+            stretch: 1.35,
+            up: 0.3,
+            bark: [0.42, 0.40, 0.36],
+        },
+        Species::Spruce => Params {
+            height: 13.0,
+            crown_base: 0.05,
+            crown_r: 0.3,
+            trunk_r: 0.28,
+            attractors: 0,
+            cluster_r: 0.85,
+            stretch: 0.6,
+            up: 0.0,
+            bark: [0.36, 0.26, 0.2],
+        },
+        Species::Apple => Params {
+            height: 4.8,
+            crown_base: 0.32,
+            crown_r: 0.62,
+            trunk_r: 0.17,
+            attractors: 280,
+            cluster_r: 0.85,
+            stretch: 0.85,
+            up: 0.0,
+            bark: [0.36, 0.29, 0.25],
         },
         Species::Shrub => Params {
             height: 1.5,
@@ -281,8 +352,14 @@ pub fn grow_tree(t: &TreeIntent, ground: &dyn Fn(f32, f32) -> f32) -> TreeModel 
     // Skeleton in tree space (base at the origin).
     let mut nodes: Vec<Node> = Vec::new();
     let mut extra_clusters: Vec<(Vec3, f32, f32)> = Vec::new(); // (centre, radius scale, stretch) for pines
+    // Conifer whorls: step range (m), branches per whorl, droop, length jitter, pads per branch.
+    let (step, base_count, droop, len_jit, pads) = if t.species == Species::Spruce {
+        ((0.32, 0.42), 7usize, 0.42, 0.12, 3usize)
+    } else {
+        ((0.55, 0.8), 5usize, 0.22, 0.3, 2usize)
+    };
     match t.species {
-        Species::Pine => {
+        Species::Pine | Species::Spruce => {
             // Straight leader with gentle wobble; whorls of drooping branches, shorter toward the top.
             let segs = (h / 0.6).ceil() as usize;
             nodes.push(Node { pos: Vec3::new(0.0, -0.3, 0.0), parent: None });
@@ -298,26 +375,31 @@ pub fn grow_tree(t: &TreeIntent, ground: &dyn Fn(f32, f32) -> f32) -> TreeModel 
                 let trunk_i = ((y / h) * segs as f32).round() as usize + 1;
                 let trunk_i = trunk_i.min(nodes.len() - 1);
                 let frac = (h - y) / (h - crown_base);
-                let count = 5 + (rng.f32() * 2.0) as usize;
+                let count = base_count + (rng.f32() * 2.0) as usize;
                 for k in 0..count {
                     let a = phase + k as f32 * std::f32::consts::TAU / count as f32 + rng.jitter(0.25);
                     let dir = Vec3::new(a.cos(), 0.0, a.sin());
-                    let len = rx * frac * rng.range(0.8, 1.1) + 0.3;
+                    let len = rx * frac * rng.range(1.0 - len_jit, 1.0 + len_jit * 0.4) + 0.3;
                     let start = nodes[trunk_i].pos;
                     let mut prev = trunk_i;
                     for s in 1..=3 {
                         let f = s as f32 / 3.0;
-                        let pos =
-                            start + dir * len * f + Vec3::new(0.0, -len * 0.22 * f * f + len * 0.08 * f, 0.0);
+                        let pos = start
+                            + dir * len * f
+                            + Vec3::new(0.0, -len * droop * f * f + len * 0.08 * f, 0.0);
                         nodes.push(Node { pos, parent: Some(prev) });
                         prev = nodes.len() - 1;
                     }
                     let tip = nodes[prev].pos;
                     let rs = 0.55 + 0.45 * frac;
-                    extra_clusters.push((tip - dir * len * 0.15, rs, p.stretch));
-                    extra_clusters.push((start + dir * len * 0.55 + Vec3::Y * 0.05, rs * 0.85, p.stretch));
+                    // Pads along the branch (spruce: three, overlapping into a closed cone).
+                    for q in 0..pads {
+                        let f = 1.0 - (q as f32 + 0.5) / pads as f32 * 0.85;
+                        let at = start + (tip - start) * f;
+                        extra_clusters.push((at + Vec3::Y * 0.05, rs * (0.85 + 0.15 * f), p.stretch));
+                    }
                 }
-                y += rng.range(0.55, 0.8) * scale.sqrt();
+                y += rng.range(step.0, step.1) * scale.sqrt();
                 phase += 0.7;
             }
             extra_clusters.push((Vec3::new(0.0, h - 0.5 * scale, 0.0), 0.6, 1.4));
@@ -342,7 +424,8 @@ pub fn grow_tree(t: &TreeIntent, ground: &dyn Fn(f32, f32) -> f32) -> TreeModel 
                 let segs = ((crown_base + 0.3) / d).ceil().max(1.0) as usize;
                 let mut pos = Vec3::new(0.0, -0.3, 0.0);
                 for _ in 0..segs {
-                    pos += Vec3::new(rng.jitter(0.15), 1.0, rng.jitter(0.15)).normalize() * d;
+                    let wander = if t.species == Species::Apple { 0.45 } else { 0.15 };
+                    pos += Vec3::new(rng.jitter(wander), 1.0, rng.jitter(wander)).normalize() * d;
                     let parent = nodes.len() - 1;
                     nodes.push(Node { pos, parent: Some(parent) });
                 }
@@ -365,7 +448,7 @@ pub fn grow_tree(t: &TreeIntent, ground: &dyn Fn(f32, f32) -> f32) -> TreeModel 
                 }
                 attractors.push(a);
             }
-            colonize(&mut nodes, attractors, d, rx.max(1.0) * 0.9, d * 2.2, p.up);
+            colonize(&mut nodes, attractors, d, (rx * 0.9).max(1.6), d * 2.2, p.up);
         }
     }
 
@@ -483,7 +566,7 @@ pub fn grow_tree(t: &TreeIntent, ground: &dyn Fn(f32, f32) -> f32) -> TreeModel 
     // Leaf clusters.
     let cr = p.cluster_r * scale.powf(0.8).max(0.3);
     let mut centres: Vec<(Vec3, f32, f32)> = Vec::new();
-    if t.species == Species::Pine {
+    if t.species.is_conifer() {
         for (c, rs, st) in extra_clusters {
             centres.push((c, cr * rs, st));
         }
@@ -491,8 +574,8 @@ pub fn grow_tree(t: &TreeIntent, ground: &dyn Fn(f32, f32) -> f32) -> TreeModel 
         // Candidate twig nodes (thin, in the crown), visited in a seeded order; accept when far from accepted ones.
         let mut cand: Vec<usize> = (0..n)
             .filter(|i| {
-                children[*i].len() <= 1
-                    && r[*i] < (base_r * 0.35).max(min_r * 1.5)
+                (children[*i].is_empty()
+                    || children[*i].len() <= 1 && r[*i] < (base_r * 0.35).max(min_r * 1.5))
                     && nodes[*i].pos.y > (crown_base * 0.75).max(h * 0.2)
             })
             .collect();
@@ -507,7 +590,7 @@ pub fn grow_tree(t: &TreeIntent, ground: &dyn Fn(f32, f32) -> f32) -> TreeModel 
             let c = nodes[i].pos;
             // Willow: strands hang from the rim and the top of the crown (canopy.wgsl), the inside stays open so the
             // arching branches and the trunk show through the curtain.
-            if t.species == Species::Willow && c.x.hypot(c.z) < rx * 0.45 && c.y < h * 0.8 {
+            if t.species == Species::Willow && c.x.hypot(c.z) < rx * 0.4 && c.y < h * 0.6 {
                 continue;
             }
             if centres.iter().all(|(o, _, _)| o.distance(c) > spacing) {

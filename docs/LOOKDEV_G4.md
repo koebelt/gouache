@@ -14,3 +14,10 @@ Top differences vs ref 01's canopies:
 3. Pines read as spiky needle-fan balls more than layered conifer tiers.
 4. Ref's warm-light/cool-shadow split inside the canopy is stronger (ours: translucency + AO only).
 5. No leaf litter, falling leaves or far LOD masses yet.
+
+## Willow v2 + four species (2026-11-20, ADR-034; user: "the willow is a complete failure; more tree types")
+Scene `g4_species` (all ten species in a line) + bookmarks `g4_species`, `g4_willow2`, `g4_willow3`. Willow:
+dome + 11 strands per cluster; iterations: strands first read as dashed fringes over a bare skeleton (no dome, gaps)
+→ dome cards + overlapping segments; at distance a mushroom with a short fringe (LOD dropped strands first) → LOD
+thins the dome only, longer strands. Evidence docs/shots/g4/willow_v2.png, species_seasons.png.
+Remaining: willow strands are a little jagged close up (alpha-tested sprigs); pine tiers read as stacked puffs.
