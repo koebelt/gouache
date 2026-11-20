@@ -107,8 +107,8 @@ _Last updated: 2026-11-20 (BotW-style wind, ADR-021; G2 tagged, G3 in progress).
    Flowers v2 (ADR-026): cup-shaped 8-petal heads, 8 species, mixed drifts, basal leaves. Grass variants by rule
    (ADR-027): reeds on banks, dry straw on ridges, trampled path edges, clover patches, ferns at rock feet. Far grass tufts to
    ~400 m on nested rings (ADR-028); far flowers as speckle (ADR-029); tools disturb the grass (ADR-030: brush strokes,
-   undo/redo; `disturb_grass` for props). Butterflies/bees out of scope (user). G3 still open:, tools disturbing grass, seasonal palettes, the ref 03 /
-   ref 01 match pass. Next: BotW reference frames for a match
+   undo/redo; `disturb_grass` for props). Butterflies/bees out of scope (user). G3 still open: seasonal palettes,
+   the ref 03 / ref 01 match pass. Next: BotW reference frames for a match
    pass (user), stronger mid-range waves, cloud shadows, foliage motion vectors, flower read at mid range.
 2. Perf: 6.85 ms at 1080p vs ≤4 ms working budget (docs/BENCH.md); 0.25 m terrain mesh gen 53 ms (full rebuilds only on
    undo/redo).
