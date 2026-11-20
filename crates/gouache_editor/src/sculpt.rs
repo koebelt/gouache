@@ -81,8 +81,7 @@ fn spacing_factor(s: Species) -> f32 {
         Species::Poplar => 0.55,
         Species::Birch => 0.7,
         Species::Pine | Species::Spruce | Species::Blossom | Species::Apple => 0.8,
-        Species::Oak | Species::Maple => 1.0,
-        Species::Willow => 1.1,
+        Species::Oak | Species::Maple | Species::Pile => 1.0,
     }
 }
 
@@ -654,7 +653,7 @@ impl Sculptor {
         })
     }
 
-    /// The species for a site: the tool's choice, or a mix chosen by the ground (willows by water).
+    /// The species for a site: the tool's choice, or a mix (birches and poplars like water banks).
     fn pick_species(&self, x: f32, z: f32, h: u32) -> Species {
         if let Some(s) = self.tree_species {
             return s;
@@ -662,17 +661,18 @@ impl Sculptor {
         let r = self.hf.rock_at(&self.doc.terrain.rocks, x, z);
         let u = (gouache_math::hash_u32(h ^ 0x5bec) >> 8) as f32 / 16_777_216.0;
         if r.shore > 0.2 && u < 0.6 {
-            return Species::Willow;
+            return if u < 0.35 { Species::Birch } else { Species::Poplar };
         }
         match (u * 100.0) as u32 {
-            0..22 => Species::Oak,
-            22..34 => Species::Maple,
-            34..48 => Species::Birch,
+            0..18 => Species::Oak,
+            18..30 => Species::Maple,
+            30..48 => Species::Birch,
             48..54 => Species::Poplar,
             54..63 => Species::Pine,
             63..70 => Species::Spruce,
             70..76 => Species::Blossom,
             76..82 => Species::Apple,
+            82..86 => Species::Pile,
             _ => Species::Shrub,
         }
     }

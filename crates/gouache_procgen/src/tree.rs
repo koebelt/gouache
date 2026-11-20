@@ -19,8 +19,6 @@ pub enum Species {
     Birch,
     /// Conical pine / fir (evergreen).
     Pine,
-    /// Weeping willow (hanging curtains).
-    Willow,
     /// Small blossom / fruit tree (pink in spring).
     Blossom,
     /// Shrub: several stems from the ground, a leafy dome.
@@ -33,6 +31,8 @@ pub enum Species {
     Spruce,
     /// Apple: small gnarled tree, white blossom in spring, red fruit in summer and autumn.
     Apple,
+    /// Pile: a tall bare trunk carrying a heaped crown (wide at the bottom, narrowing to the top).
+    Pile,
 }
 
 impl Species {
@@ -44,15 +44,26 @@ impl Species {
         Species::Poplar,
         Species::Pine,
         Species::Spruce,
-        Species::Willow,
         Species::Blossom,
         Species::Apple,
+        Species::Pile,
         Species::Shrub,
     ];
 
-    /// GPU index (canopy.wgsl; stable: new species are appended).
+    /// GPU index (canopy.wgsl). Stable: 3 was the retired willow (ADR-035).
     pub fn index(self) -> u32 {
-        self as u32
+        match self {
+            Species::Oak => 0,
+            Species::Birch => 1,
+            Species::Pine => 2,
+            Species::Blossom => 4,
+            Species::Shrub => 5,
+            Species::Maple => 6,
+            Species::Poplar => 7,
+            Species::Spruce => 8,
+            Species::Apple => 9,
+            Species::Pile => 10,
+        }
     }
 
     /// Conifers grow a straight leader with whorls instead of colonising a crown.
@@ -66,13 +77,13 @@ impl Species {
             Species::Oak => "Oak",
             Species::Birch => "Birch",
             Species::Pine => "Pine",
-            Species::Willow => "Willow",
             Species::Blossom => "Blossom",
             Species::Shrub => "Shrub",
             Species::Maple => "Maple",
             Species::Poplar => "Poplar",
             Species::Spruce => "Spruce",
             Species::Apple => "Apple",
+            Species::Pile => "Pile (tall trunk)",
         }
     }
 }
@@ -111,7 +122,7 @@ pub struct LeafCluster {
     pub center: [f32; 3],
     /// Radius (m).
     pub radius: f32,
-    /// Vertical scale of the ball (pine pads < 1, willow curtains > 1).
+    /// Vertical scale of the ball (pine pads < 1, poplar columns > 1).
     pub stretch: f32,
     /// Ground height under the tree (wind: sway grows with height above it).
     pub base_y: f32,
@@ -184,16 +195,16 @@ fn params(s: Species) -> Params {
             up: 0.0,
             bark: [0.44, 0.30, 0.22],
         },
-        Species::Willow => Params {
-            height: 8.5,
-            crown_base: 0.3,
-            crown_r: 0.62,
-            trunk_r: 0.36,
-            attractors: 480,
-            cluster_r: 1.0,
-            stretch: 1.0,
-            up: 0.2,
-            bark: [0.38, 0.34, 0.29],
+        Species::Pile => Params {
+            height: 10.5,
+            crown_base: 0.5,
+            crown_r: 0.38,
+            trunk_r: 0.26,
+            attractors: 420,
+            cluster_r: 1.1,
+            stretch: 0.85,
+            up: 0.15,
+            bark: [0.44, 0.38, 0.31],
         },
         Species::Blossom => Params {
             height: 5.5,
@@ -432,7 +443,8 @@ pub fn grow_tree(t: &TreeIntent, ground: &dyn Fn(f32, f32) -> f32) -> TreeModel 
                 vec![nodes.len() - 1]
             };
             let _ = roots;
-            // Attractors: an ellipsoid crown (shrubs: a dome from the ground); willows hang lower at the rim.
+            // Attractors: an ellipsoid crown (shrubs: a dome from the ground; piles: a heap, wide at the bottom and
+            // narrowing to the top).
             let n = ((p.attractors as f32) * (0.4 + 0.6 * age)) as usize;
             let cy = 0.5 * (crown_base + h);
             let ry = 0.5 * (h - crown_base);
@@ -443,6 +455,15 @@ pub fn grow_tree(t: &TreeIntent, ground: &dyn Fn(f32, f32) -> f32) -> TreeModel 
                     continue;
                 }
                 let mut a = Vec3::new(v.x * rx, cy + v.y * ry, v.z * rx);
+                if t.species == Species::Pile {
+                    let up = 0.5 + 0.5 * v.y;
+                    let taper = 1.35 - 1.05 * up;
+                    a = Vec3::new(
+                        v.x * rx * taper,
+                        crown_base + (h - crown_base) * up.powf(0.85),
+                        v.z * rx * taper,
+                    );
+                }
                 if t.species == Species::Shrub {
                     a.y = a.y.abs().max(0.15);
                 }
@@ -566,7 +587,40 @@ pub fn grow_tree(t: &TreeIntent, ground: &dyn Fn(f32, f32) -> f32) -> TreeModel 
     // Leaf clusters.
     let cr = p.cluster_r * scale.powf(0.8).max(0.3);
     let mut centres: Vec<(Vec3, f32, f32)> = Vec::new();
-    if t.species.is_conifer() {
+    if t.species == Species::Pile {
+        // A heap of puffs on top of the bare trunk: stacked rings, wide at the bottom and narrowing tier by tier to a
+        // single rounded top, bigger puffs low; a jittered spiral so rings don't line up.
+        let tiers = 5;
+        let span = h - crown_base;
+        for i in 0..tiers {
+            let f = i as f32 / (tiers - 1) as f32;
+            let y = crown_base + span * (0.12 + 0.8 * f.powf(0.9));
+            let ring = rx * 1.3 * (1.0 - f).powf(0.85);
+            let rad = cr * (1.3 - 0.5 * f);
+            let count = if ring < rad * 0.5 {
+                1
+            } else {
+                ((std::f32::consts::TAU * ring) / (rad * 1.25)).round().max(3.0) as usize
+            };
+            let phase = rng.range(0.0, std::f32::consts::TAU);
+            if count == 1 {
+                centres.push((Vec3::new(rng.jitter(0.2), y, rng.jitter(0.2)), rad, p.stretch));
+            }
+            for k in 0..count.max(2) - if count == 1 { 2 } else { 0 } {
+                let a = phase + k as f32 * std::f32::consts::TAU / count as f32 + rng.jitter(0.2);
+                let r = ring * rng.range(0.85, 1.05);
+                centres.push((
+                    Vec3::new(a.cos() * r, y + rng.jitter(0.2 * rad), a.sin() * r),
+                    rad * rng.range(0.85, 1.1),
+                    p.stretch,
+                ));
+            }
+            // Fill the inside of each tier so the heap reads solid from above.
+            if ring > rad * 1.5 {
+                centres.push((Vec3::new(rng.jitter(0.3), y + rad * 0.3, rng.jitter(0.3)), rad, p.stretch));
+            }
+        }
+    } else if t.species.is_conifer() {
         for (c, rs, st) in extra_clusters {
             centres.push((c, cr * rs, st));
         }
@@ -588,13 +642,14 @@ pub fn grow_tree(t: &TreeIntent, ground: &dyn Fn(f32, f32) -> f32) -> TreeModel 
         let spacing = cr * 0.95;
         for i in cand {
             let c = nodes[i].pos;
-            // Willow: strands hang from the rim and the top of the crown (canopy.wgsl), the inside stays open so the
-            // arching branches and the trunk show through the curtain.
-            if t.species == Species::Willow && c.x.hypot(c.z) < rx * 0.4 && c.y < h * 0.6 {
-                continue;
-            }
             if centres.iter().all(|(o, _, _)| o.distance(c) > spacing) {
-                centres.push((c, cr * rng.range(0.8, 1.2), p.stretch));
+                // Pile: big clusters at the bottom of the heap, smaller toward the top.
+                let heap = if t.species == Species::Pile {
+                    1.25 - 0.55 * ((c.y - crown_base) / (h - crown_base)).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                centres.push((c, cr * heap * rng.range(0.8, 1.2), p.stretch));
             }
         }
     }
@@ -671,6 +726,14 @@ mod tests {
                 assert!(c.center[1] > 1.0 - 0.5 && c.center[1] < 1.0 + a.height * 1.3, "{s:?} {c:?}");
             }
         }
+    }
+
+    #[test]
+    fn pile_keeps_a_bare_trunk() {
+        let t = TreeIntent { species: Species::Pile, seed: 3, ..TreeIntent::default() };
+        let m = grow_tree(&t, &|_, _| 0.0);
+        let lowest = m.clusters.iter().map(|c| c.center[1] - c.radius * c.stretch).fold(f32::MAX, f32::min);
+        assert!(lowest > 3.5, "no leaves for the first metres: lowest leaf at {lowest} m");
     }
 
     #[test]

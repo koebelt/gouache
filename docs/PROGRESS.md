@@ -111,8 +111,9 @@ _Last updated: 2026-11-20 (BotW-style wind, ADR-021; G2 tagged, G3 in progress).
    of year (ADR-031). G3 closed by the user (match pass waived, 2026-11-20).
    **G4 in progress (docs/LOOKDEV_G4.md):** stage 1 done — tree generator (6 species), bark meshes, leaf-card
    canopies with seasons, wind, shadows, LOD by screen size (ADR-032). Stage 2 done: tree brush + place tool (key G),
-   spacing/site rules, spring growth, shared undo (ADR-033). Willow rebuilt (dome + strands), maple,
-   poplar, spruce, apple added: 10 species (ADR-034). Next: stage 3 far LOD masses, falling leaves, leaf litter; canopy cost. Next: BotW reference frames for a match
+   spacing/site rules, spring growth, shared undo (ADR-033). Maple, poplar, spruce, apple added (ADR-034);
+   willow retired by the user, Pile tree added, leaves near the camera / on the view axis dissolve (ADR-035).
+   10 species. Next: stage 3 far LOD masses, falling leaves, leaf litter; canopy cost. Next: BotW reference frames for a match
    pass (user), stronger mid-range waves, cloud shadows, foliage motion vectors, flower read at mid range.
 2. Perf: 6.85 ms at 1080p vs ≤4 ms working budget (docs/BENCH.md); 0.25 m terrain mesh gen 53 ms (full rebuilds only on
    undo/redo).

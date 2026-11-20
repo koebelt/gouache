@@ -24,10 +24,11 @@ struct Cluster {
 };
 
 const CARDS: u32 = 90u;
-// Willow strands: cards per strand (90 / 6 = 15 strands per cluster).
-const WILLOW_SEGS: u32 = 6u;
-// Willow dome cards per cluster (the rest: (90 - 24) / 6 = 11 strands).
-const WILLOW_DOME: u32 = 24u;
+// See-through (ADR-035): leaves between the camera and its focus, near the view axis, dissolve; so do leaves within a
+// few metres of the lens. Cone radius at the camera and at the focus (m), and the near fade range (m).
+const SEE_R0: f32 = 2.0;
+const SEE_R1: f32 = 3.0;
+const NEAR_FADE: vec2<f32> = vec2(2.0, 5.0);
 // Shadow pass: every SHADOW_EVERY-th card, enlarged (shadows need mass, not sprig detail).
 const SHADOW_EVERY: u32 = 3u;
 
@@ -46,7 +47,7 @@ fn leaf_color(species: u32, h: u32) -> vec3<f32> {
     switch species {
         case 1u: { c = vec3(0.2, 0.33, 0.06); }    // birch: light yellow-green
         case 2u: { c = vec3(0.05, 0.14, 0.06); }   // pine: dark blue-green
-        case 3u: { c = vec3(0.3, 0.44, 0.1); }     // willow: light yellow-green
+        case 10u: { c = vec3(0.12, 0.25, 0.055); } // pile
         case 4u: { c = vec3(0.15, 0.27, 0.06); }   // blossom
         case 5u: { c = vec3(0.1, 0.22, 0.045); }   // shrub
         case 6u: { c = vec3(0.13, 0.26, 0.05); }   // maple
@@ -106,52 +107,39 @@ fn card(vid: u32, iid: u32, for_shadow: bool) -> VsOut {
         if (k % SHADOW_EVERY != 0u) { return o; }
         keep = CARDS;
     }
-    // Willow: the strands are the tree's identity, so distance thins only the dome.
-    if (c.species == 3u && !for_shadow) {
-        if (k < WILLOW_DOME && k >= keep * WILLOW_DOME / CARDS) { return o; }
-    } else if (k >= keep) {
-        return o;
-    }
+    if (k >= keep) { return o; }
     var grow = sqrt(f32(CARDS) / f32(keep));
-    if (c.species == 3u && k >= WILLOW_DOME) { grow = 1.0; }
+    var see_scale = 1.0;
     if (for_shadow) { grow = sqrt(f32(SHADOW_EVERY)) * 1.1; }
     // Card position in the ball: 88 % on the shell, 12 % inside.
     let z = g01(ghash(h ^ 0x10u)) * 2.0 - 1.0;
     let ph = g01(ghash(h ^ 0x11u)) * 6.2831853;
-    var dir = vec3(sqrt(1.0 - z * z) * cos(ph), z, sqrt(1.0 - z * z) * sin(ph));
+    let dir = vec3(sqrt(1.0 - z * z) * cos(ph), z, sqrt(1.0 - z * z) * sin(ph));
     let inner = g01(ghash(h ^ 0x12u)) < 0.12;
-    var rr = select(mix(0.82, 1.0, g01(ghash(h ^ 0x13u))), mix(0.3, 0.75, g01(ghash(h ^ 0x13u))), inner);
+    let rr = select(mix(0.82, 1.0, g01(ghash(h ^ 0x13u))), mix(0.3, 0.75, g01(ghash(h ^ 0x13u))), inner);
     var local = dir * rr * c.radius;
     local.y *= c.stretch;
-    // Willow (ADR-034): the cards form hanging strands — WILLOW_SEGS cards each, from anchors on the upper half of
-    // the ball down about twice its radius, flaring out a little; strands swing more toward their tips.
-    var hang = 0.0;
-    var strand_len = 0.0;
-    // The first WILLOW_DOME cards make the crown's dome (upper shell); the rest hang as strands.
-    if (c.species == 3u && k < WILLOW_DOME) {
-        dir.y = abs(dir.y) * 0.9 + 0.1;
-        dir = normalize(dir);
-        local = dir * rr * c.radius;
-    }
-    if (c.species == 3u && k >= WILLOW_DOME) {
-        let strand = (k - WILLOW_DOME) / WILLOW_SEGS;
-        let j = (k - WILLOW_DOME) % WILLOW_SEGS;
-        let hs = ghash(c.seed ^ (strand * 0x9e3779b9u) ^ 0x5157u);
-        let sz = mix(0.1, 1.0, g01(ghash(hs ^ 0x10u)));
-        let sph = g01(ghash(hs ^ 0x11u)) * 6.2831853;
-        dir = vec3(sqrt(1.0 - sz * sz) * cos(sph), sz, sqrt(1.0 - sz * sz) * sin(sph));
-        let len = c.radius * mix(2.0, 3.2, g01(ghash(hs ^ 0x12u)));
-        strand_len = len;
-        hang = (f32(j) + 0.5) / f32(WILLOW_SEGS);
-        let out = normalize(vec3(dir.x, 0.0, dir.z) + vec3(1e-4, 0.0, 0.0));
-        local = dir * c.radius * 0.95 + vec3(0.0, -len * hang, 0.0) + out * c.radius * 0.3 * hang;
-        rr = 1.0;
-    }
     // Wind: the cluster sways with its height above the ground (trees are stiff), cards flutter.
     let height = max(c.center.y - c.base_y, 0.0);
     let w = wind_at(c.center.xz, c.seed, 0.9, height);
-    let sway = w.bend * height * 0.22 * (1.0 + 2.5 * hang * hang);
-    var p = c.center + local + sway;
+    let sway = w.bend * height * 0.22;
+    let p = c.center + local + sway;
+    // See-through cone and near fade (camera pass only; shadows keep every leaf).
+    if (!for_shadow) {
+        let cam = frame.camera_pos.xyz;
+        let axis = gu.lod.xyz - cam;
+        let len2 = max(dot(axis, axis), 1e-4);
+        let along = dot(p - cam, axis) / len2;
+        let t = clamp(along, 0.0, 1.0);
+        let off = length(p - (cam + axis * t));
+        var keep_f = smoothstep(0.75, 1.0, off / mix(SEE_R0, SEE_R1, t));
+        // Only in front of the focus: leaves at and behind it are what the camera looks at.
+        keep_f = max(keep_f, smoothstep(0.5, 0.75, along));
+        keep_f *= smoothstep(NEAR_FADE.x, NEAR_FADE.y, distance(p, cam));
+        // Dissolve card by card, shrinking as they go: no hard cut-out edge.
+        if (g01(ghash(h ^ 0x5eeu)) > keep_f * 1.15) { return o; }
+        see_scale = clamp(keep_f * 1.3, 0.0, 1.0);
+    }
     // Card frame: facing the camera (or the sun), turned in-plane at random (+ flutter).
     var facing = normalize(frame.camera_pos.xyz - p);
     if (for_shadow) { facing = frame.sun_dir.xyz; }
@@ -165,22 +153,12 @@ fn card(vid: u32, iid: u32, for_shadow: bool) -> VsOut {
     var u2 = -right * sa + up * ca;
     var size = c.radius * 0.43 * mix(0.8, 1.2, g01(ghash(h ^ 0x15u))) * grow;
     var aspect = vec2(1.0, 1.0);
-    if (c.species == 3u && strand_len > 0.0) {
-        // Willow strand: upright cards (leaves point down), a little tilt; tall enough that consecutive cards
-        // overlap into a continuous strand.
-        let tilt = (g01(ghash(h ^ 0x17u)) - 0.5) * 0.3 + sway.x * 0.2;
-        r2 = right * cos(tilt) + vec3(0.0, 1.0, 0.0) * sin(tilt);
-        u2 = cross(facing, r2);
-        size = max(c.radius * 0.4, strand_len / f32(WILLOW_SEGS) * 1.5) * mix(0.9, 1.1, g01(ghash(h ^ 0x15u)));
-        if (for_shadow) { size *= grow; }
-        aspect = vec2(0.7, 1.2);
-    }
     let cs = array<vec2<f32>, 6>(vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0),
                                  vec2(-1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0));
     let q = cs[corner];
     // Shadow cards are at least ~1.5 shadow texels (the scene cascade is coarse).
     if (for_shadow) { size = max(size, 3.0 * frame.shadow.x / 4096.0); }
-    let pos = p + (r2 * q.x * aspect.x + u2 * q.y * aspect.y) * size * 0.5;
+    let pos = p + (r2 * q.x * aspect.x + u2 * q.y * aspect.y) * size * 0.5 * see_scale;
     if (for_shadow) {
         o.clip = frame.sun_view_proj * vec4(pos, 1.0);
     } else {
@@ -217,8 +195,6 @@ fn card(vid: u32, iid: u32, for_shadow: bool) -> VsOut {
         }
     }
     col *= mix(0.93, 1.07, g01(ghash(h ^ 0x16u)));
-    // Willow strands lighten toward their tips.
-    if (c.species == 3u) { col *= mix(0.95, 1.3, hang); }
     o.color = col;
     o.ao = mix(0.5, 1.0, rr) * mix(0.72, 1.0, 0.5 + 0.5 * dir.y);
     o.kind = c.species | (blossom << 8u) | ((h & 3u) << 9u) | (fruit << 11u);
@@ -227,7 +203,7 @@ fn card(vid: u32, iid: u32, for_shadow: bool) -> VsOut {
 }
 
 // Leaf sprig mask in the card (uv in [-1, 1]²): a few lanceolate leaves from a shared stalk at the bottom, so the
-// canopy outline is feathery (no noise cards). Pines: a fan of needles; willow: one long strand; blossom: a round
+// canopy outline is feathery (no noise cards). Pines: a fan of needles; maple: a palmate leaf; blossom: a round
 // five-petal flower.
 fn leaf(uv: vec2<f32>, l: vec2<f32>, ang: f32, len: f32, w: f32) -> bool {
     let d = vec2(sin(ang), cos(ang));
@@ -259,17 +235,6 @@ fn mask(uv: vec2<f32>, kind: u32) -> bool {
         for (var i = 0; i < 7; i++) {
             let ang = (f32(i) - 3.0) * 0.3 + variant * 0.05;
             if (leaf(uv, vec2(0.0, -0.95), ang, 1.85, 0.07)) { return true; }
-        }
-        return false;
-    }
-    if (species == 3u) {
-        // Willow: a sprig of narrow leaves hanging from the top of the card, fanning a little downward (dome
-        // cards use it too: the crown reads as one weeping mass).
-        let top = vec2(0.0, 0.95);
-        for (var i = 0; i < 5; i++) {
-            let ang = 3.14159265 + (f32(i) - 2.0) * 0.2 + (variant - 1.5) * 0.06;
-            let len = 1.85 - abs(f32(i) - 2.0) * 0.25;
-            if (leaf(uv, top + vec2((f32(i) - 2.0) * 0.12, 0.0), ang, len, 0.13)) { return true; }
         }
         return false;
     }

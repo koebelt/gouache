@@ -638,3 +638,18 @@ spring, red apples on 9 % of the cards in summer/autumn). Editor mixed brush: oa
 pine 9, spruce 7, blossom 6, apple 6, shrub 18 % (willows by water).
 **Evidence.** docs/shots/g4/willow_v2.png (old willow | new close | line-up), species_seasons.png (scene
 `g4_species`: all ten species, days 115/200/320/15).
+
+## ADR-035 Willow retired; Pile tree; leaves never block the view (accepted, 2026-11-20)
+**Context.** User: "a pile-like tree with a high trunk (no leaves for a few metres); scrap the willow; fix the
+leaves close to the camera, they shouldn't obstruct the view".
+**Decision.** (1) Willow removed (generator, canopy strands, editor, scenes; scene trees became piles). GPU species
+indices are explicit and stable (`Species::index`; 3 stays unused). Water banks in the mixed brush now favour
+birches and poplars. (2) *Pile* (index 10): 10.5 m, crown from half the height (≥ 3.5 m of bare trunk, unit test),
+leaf clusters placed explicitly as a heap — five stacked rings, ring radius 1.3·rx·(1−f)^0.85, puffs 1.3→0.8 × the
+cluster radius bottom to top, a filler puff per wide tier; skeleton still grown by colonisation toward a tapered
+crown. Mixed brush 4 %. (3) *See-through* (canopy.wgsl, camera pass only — shadows keep every leaf): cards inside a
+cone around the camera→focus axis (radius 2 m at the camera to 3 m at the focus, up to 75 % of the way to the focus)
+and cards within 2-5 m of the lens dissolve card by card, shrinking as they go (no hard cut-out edge). The focus
+comes in through the canopy uniforms (`lod.xyz`).
+**Evidence.** docs/shots/g4/pile_and_see_through.png: pile summer | autumn | camera inside an oak crown before |
+after (the view axis opens to the ground and trunk).

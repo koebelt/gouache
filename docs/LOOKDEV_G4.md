@@ -21,3 +21,8 @@ dome + 11 strands per cluster; iterations: strands first read as dashed fringes 
 → dome cards + overlapping segments; at distance a mushroom with a short fringe (LOD dropped strands first) → LOD
 thins the dome only, longer strands. Evidence docs/shots/g4/willow_v2.png, species_seasons.png.
 Remaining: willow strands are a little jagged close up (alpha-tested sprigs); pine tiers read as stacked puffs.
+
+## Pile tree, willow retired, see-through leaves (2026-11-20, ADR-035)
+Bookmarks `g4_pile`, `g4_see_through` (willow bookmarks removed). The first pile was a lollipop (colonisation rounds
+the crown) → clusters placed explicitly as a heap of rings. See-through: the first test camera looked past the
+foliage (no change visible) → camera inside an oak crown. Evidence docs/shots/g4/pile_and_see_through.png.

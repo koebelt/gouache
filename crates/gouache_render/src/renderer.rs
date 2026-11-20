@@ -2025,6 +2025,8 @@ impl Renderer {
                 wind: [wind.dir[0], wind.dir[1], wind.strength, self.wind_time],
                 wind2: [wl.gust, wl.gust_size, wl.gust_speed, wl.flutter],
                 season: [s.spring, s.summer, s.autumn, s.winter],
+                // Camera focus (see-through cone, ADR-035).
+                lod: [cam.target[0], cam.target[1], cam.target[2], 0.0],
                 ..bytemuck::Zeroable::zeroed()
             };
             ctx.queue.write_buffer(&self.canopy_uniforms, 0, bytemuck::bytes_of(&u));
