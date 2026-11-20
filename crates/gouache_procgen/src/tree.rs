@@ -31,13 +31,17 @@ pub enum Species {
     Spruce,
     /// Apple: small gnarled tree, white blossom in spring, red fruit in summer and autumn.
     Apple,
-    /// Pile: a tall bare trunk carrying a heaped crown (wide at the bottom, narrowing to the top).
-    Pile,
+    /// Linden (lime tree, clear-stem form): a tall bare trunk carrying a heaped crown, wide at the bottom and
+    /// narrowing to the top. Loads the old name "pile".
+    #[serde(alias = "pile")]
+    Linden,
+    /// Scots pine: a long bare reddish trunk with needles only in a flattish crown near the top.
+    ScotsPine,
 }
 
 impl Species {
     /// All species (editor order).
-    pub const ALL: [Species; 10] = [
+    pub const ALL: [Species; 11] = [
         Species::Oak,
         Species::Maple,
         Species::Birch,
@@ -46,7 +50,8 @@ impl Species {
         Species::Spruce,
         Species::Blossom,
         Species::Apple,
-        Species::Pile,
+        Species::Linden,
+        Species::ScotsPine,
         Species::Shrub,
     ];
 
@@ -62,13 +67,14 @@ impl Species {
             Species::Poplar => 7,
             Species::Spruce => 8,
             Species::Apple => 9,
-            Species::Pile => 10,
+            Species::Linden => 10,
+            Species::ScotsPine => 11,
         }
     }
 
     /// Conifers grow a straight leader with whorls instead of colonising a crown.
     pub fn is_conifer(self) -> bool {
-        matches!(self, Species::Pine | Species::Spruce)
+        matches!(self, Species::Pine | Species::Spruce | Species::ScotsPine)
     }
 
     /// Display name.
@@ -83,7 +89,8 @@ impl Species {
             Species::Poplar => "Poplar",
             Species::Spruce => "Spruce",
             Species::Apple => "Apple",
-            Species::Pile => "Pile (tall trunk)",
+            Species::Linden => "Linden",
+            Species::ScotsPine => "Scots pine",
         }
     }
 }
@@ -195,7 +202,18 @@ fn params(s: Species) -> Params {
             up: 0.0,
             bark: [0.44, 0.30, 0.22],
         },
-        Species::Pile => Params {
+        Species::ScotsPine => Params {
+            height: 14.0,
+            crown_base: 0.6,
+            crown_r: 0.32,
+            trunk_r: 0.25,
+            attractors: 0,
+            cluster_r: 1.05,
+            stretch: 0.5,
+            up: 0.0,
+            bark: [0.62, 0.38, 0.24],
+        },
+        Species::Linden => Params {
             height: 10.5,
             crown_base: 0.5,
             crown_r: 0.38,
@@ -364,13 +382,14 @@ pub fn grow_tree(t: &TreeIntent, ground: &dyn Fn(f32, f32) -> f32) -> TreeModel 
     let mut nodes: Vec<Node> = Vec::new();
     let mut extra_clusters: Vec<(Vec3, f32, f32)> = Vec::new(); // (centre, radius scale, stretch) for pines
     // Conifer whorls: step range (m), branches per whorl, droop, length jitter, pads per branch.
-    let (step, base_count, droop, len_jit, pads) = if t.species == Species::Spruce {
-        ((0.32, 0.42), 7usize, 0.42, 0.12, 3usize)
-    } else {
-        ((0.55, 0.8), 5usize, 0.22, 0.3, 2usize)
+    let (step, base_count, droop, len_jit, pads) = match t.species {
+        Species::Spruce => ((0.32, 0.42), 7usize, 0.42, 0.12, 3usize),
+        // Scots pine: sparse near-horizontal whorls, irregular lengths (an uneven, flattish crown).
+        Species::ScotsPine => ((0.7, 1.0), 4usize, 0.05, 0.4, 2usize),
+        _ => ((0.55, 0.8), 5usize, 0.22, 0.3, 2usize),
     };
     match t.species {
-        Species::Pine | Species::Spruce => {
+        Species::Pine | Species::Spruce | Species::ScotsPine => {
             // Straight leader with gentle wobble; whorls of drooping branches, shorter toward the top.
             let segs = (h / 0.6).ceil() as usize;
             nodes.push(Node { pos: Vec3::new(0.0, -0.3, 0.0), parent: None });
@@ -385,7 +404,11 @@ pub fn grow_tree(t: &TreeIntent, ground: &dyn Fn(f32, f32) -> f32) -> TreeModel 
             while y < h * 0.92 {
                 let trunk_i = ((y / h) * segs as f32).round() as usize + 1;
                 let trunk_i = trunk_i.min(nodes.len() - 1);
-                let frac = (h - y) / (h - crown_base);
+                let mut frac = (h - y) / (h - crown_base);
+                // Scots pine: the crown stays broad up to near the top (flattish, umbrella-like), not a cone.
+                if t.species == Species::ScotsPine {
+                    frac = frac.powf(0.4);
+                }
                 let count = base_count + (rng.f32() * 2.0) as usize;
                 for k in 0..count {
                     let a = phase + k as f32 * std::f32::consts::TAU / count as f32 + rng.jitter(0.25);
@@ -443,7 +466,7 @@ pub fn grow_tree(t: &TreeIntent, ground: &dyn Fn(f32, f32) -> f32) -> TreeModel 
                 vec![nodes.len() - 1]
             };
             let _ = roots;
-            // Attractors: an ellipsoid crown (shrubs: a dome from the ground; piles: a heap, wide at the bottom and
+            // Attractors: an ellipsoid crown (shrubs: a dome from the ground; lindens: a heap, wide at the bottom and
             // narrowing to the top).
             let n = ((p.attractors as f32) * (0.4 + 0.6 * age)) as usize;
             let cy = 0.5 * (crown_base + h);
@@ -455,7 +478,7 @@ pub fn grow_tree(t: &TreeIntent, ground: &dyn Fn(f32, f32) -> f32) -> TreeModel 
                     continue;
                 }
                 let mut a = Vec3::new(v.x * rx, cy + v.y * ry, v.z * rx);
-                if t.species == Species::Pile {
+                if t.species == Species::Linden {
                     let up = 0.5 + 0.5 * v.y;
                     let taper = 1.35 - 1.05 * up;
                     a = Vec3::new(
@@ -587,7 +610,7 @@ pub fn grow_tree(t: &TreeIntent, ground: &dyn Fn(f32, f32) -> f32) -> TreeModel 
     // Leaf clusters.
     let cr = p.cluster_r * scale.powf(0.8).max(0.3);
     let mut centres: Vec<(Vec3, f32, f32)> = Vec::new();
-    if t.species == Species::Pile {
+    if t.species == Species::Linden {
         // A heap of puffs on top of the bare trunk: stacked rings, wide at the bottom and narrowing tier by tier to a
         // single rounded top, bigger puffs low; a jittered spiral so rings don't line up.
         let tiers = 5;
@@ -644,7 +667,7 @@ pub fn grow_tree(t: &TreeIntent, ground: &dyn Fn(f32, f32) -> f32) -> TreeModel 
             let c = nodes[i].pos;
             if centres.iter().all(|(o, _, _)| o.distance(c) > spacing) {
                 // Pile: big clusters at the bottom of the heap, smaller toward the top.
-                let heap = if t.species == Species::Pile {
+                let heap = if t.species == Species::Linden {
                     1.25 - 0.55 * ((c.y - crown_base) / (h - crown_base)).clamp(0.0, 1.0)
                 } else {
                     1.0
@@ -729,11 +752,16 @@ mod tests {
     }
 
     #[test]
-    fn pile_keeps_a_bare_trunk() {
-        let t = TreeIntent { species: Species::Pile, seed: 3, ..TreeIntent::default() };
-        let m = grow_tree(&t, &|_, _| 0.0);
-        let lowest = m.clusters.iter().map(|c| c.center[1] - c.radius * c.stretch).fold(f32::MAX, f32::min);
-        assert!(lowest > 3.5, "no leaves for the first metres: lowest leaf at {lowest} m");
+    fn linden_and_scots_pine_keep_a_bare_trunk() {
+        for species in [Species::Linden, Species::ScotsPine] {
+            let t = TreeIntent { species, seed: 3, ..TreeIntent::default() };
+            let m = grow_tree(&t, &|_, _| 0.0);
+            let lowest =
+                m.clusters.iter().map(|c| c.center[1] - c.radius * c.stretch).fold(f32::MAX, f32::min);
+            assert!(lowest > 3.5, "{species:?}: no leaves for the first metres, lowest at {lowest} m");
+        }
+        let old: TreeIntent = serde_json::from_str(r#"{"species": "pile"}"#).expect("old name loads");
+        assert_eq!(old.species, Species::Linden);
     }
 
     #[test]

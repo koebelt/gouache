@@ -80,8 +80,8 @@ fn spacing_factor(s: Species) -> f32 {
         Species::Shrub => 0.45,
         Species::Poplar => 0.55,
         Species::Birch => 0.7,
-        Species::Pine | Species::Spruce | Species::Blossom | Species::Apple => 0.8,
-        Species::Oak | Species::Maple | Species::Pile => 1.0,
+        Species::Pine | Species::Spruce | Species::ScotsPine | Species::Blossom | Species::Apple => 0.8,
+        Species::Oak | Species::Maple | Species::Linden => 1.0,
     }
 }
 
@@ -672,7 +672,8 @@ impl Sculptor {
             63..70 => Species::Spruce,
             70..76 => Species::Blossom,
             76..82 => Species::Apple,
-            82..86 => Species::Pile,
+            82..86 => Species::Linden,
+            86..90 => Species::ScotsPine,
             _ => Species::Shrub,
         }
     }

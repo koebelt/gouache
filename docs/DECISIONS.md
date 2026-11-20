@@ -653,3 +653,13 @@ and cards within 2-5 m of the lens dissolve card by card, shrinking as they go (
 comes in through the canopy uniforms (`lod.xyz`).
 **Evidence.** docs/shots/g4/pile_and_see_through.png: pile summer | autumn | camera inside an oak crown before |
 after (the view axis opens to the ground and trunk).
+
+## ADR-036 Pile → Linden; Scots pine (accepted, 2026-11-20)
+**Context.** User: "find a real name for the pile tree; also a pine with a high trunk and no needles for a few metres".
+**Decision.** (1) The pile tree is a *Linden* (lime tree, clear-stem form: a heaped, rounded-conical crown on a tall
+trunk, the classic avenue/square tree); `#[serde(alias = "pile")]` keeps old scenes loading; GPU index 10 unchanged.
+(2) *Scots pine* (index 11): 14 m, crown from 60 % of the height (unit test: ≥ 3.5 m of bare trunk), orange-red
+bark, conifer generator with sparse near-horizontal whorls (step 0.7-1.0 m, 4 branches, droop 0.05, ±40 % lengths) and
+branch length ∝ frac^0.4 (broad up to near the top: a flattish, irregular crown instead of a cone); grey-green
+needles, evergreen. Mixed brush: 4 %. 11 species.
+**Evidence.** docs/shots/g4/linden_scots_pine.png (bookmarks `g4_linden`, `g4_scots_pine`).

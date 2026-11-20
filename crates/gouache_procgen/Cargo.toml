@@ -14,3 +14,6 @@ gouache_math.workspace = true
 glam.workspace = true
 serde.workspace = true
 bytemuck.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

@@ -2669,7 +2669,7 @@
    "seed": 105
   },
   {
-   "species": "pile",
+   "species": "linden",
    "at": [
     9.0,
     -4.0
@@ -2699,6 +2699,14 @@
     -1.0
    ],
    "seed": 109
+  },
+  {
+   "species": "scots_pine",
+   "at": [
+    22.0,
+    10.0
+   ],
+   "seed": 120
   }
  ]
 }

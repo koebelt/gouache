@@ -1418,6 +1418,7 @@ dependencies = [
  "glam 0.34.3",
  "gouache_math",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

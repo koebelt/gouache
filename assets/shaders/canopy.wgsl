@@ -47,7 +47,8 @@ fn leaf_color(species: u32, h: u32) -> vec3<f32> {
     switch species {
         case 1u: { c = vec3(0.2, 0.33, 0.06); }    // birch: light yellow-green
         case 2u: { c = vec3(0.05, 0.14, 0.06); }   // pine: dark blue-green
-        case 10u: { c = vec3(0.12, 0.25, 0.055); } // pile
+        case 10u: { c = vec3(0.12, 0.25, 0.055); } // linden
+        case 11u: { c = vec3(0.06, 0.15, 0.06); }  // scots pine: grey-blue-green needles
         case 4u: { c = vec3(0.15, 0.27, 0.06); }   // blossom
         case 5u: { c = vec3(0.1, 0.22, 0.045); }   // shrub
         case 6u: { c = vec3(0.13, 0.26, 0.05); }   // maple
@@ -77,7 +78,7 @@ fn autumn_color(species: u32, h: u32) -> vec3<f32> {
 }
 
 fn evergreen(species: u32) -> bool {
-    return species == 2u || species == 8u;
+    return species == 2u || species == 8u || species == 11u;
 }
 
 fn card(vid: u32, iid: u32, for_shadow: bool) -> VsOut {
@@ -230,7 +231,7 @@ fn mask(uv: vec2<f32>, kind: u32) -> bool {
         let a = atan2(uv.y, uv.x) * 5.0 / 2.0;
         return r < 0.62 + 0.3 * abs(cos(a));
     }
-    if (species == 2u || species == 8u) {
+    if (species == 2u || species == 8u || species == 11u) {
         // Needles: thin spikes fanning up from the bottom centre.
         for (var i = 0; i < 7; i++) {
             let ang = (f32(i) - 3.0) * 0.3 + variant * 0.05;
