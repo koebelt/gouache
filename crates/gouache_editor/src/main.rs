@@ -134,6 +134,8 @@ struct Running {
     shaders: ShaderLibrary,
     world: World,
     schedule: Schedule,
+    /// The pointer went down in tree edit mode (a press selects once; the drag follows).
+    edit_pressed: bool,
     /// A tree growth animation is running (ADR-033).
     trees_growing: bool,
     look: Look,
@@ -315,6 +317,7 @@ impl EditorApp {
                 match std::env::var("GOUACHE_EDITOR_TREE_MODE").as_deref() {
                     Ok("place") => s.tree_mode = TreeMode::Place,
                     Ok("hedge") => s.tree_mode = TreeMode::Hedge,
+                    Ok("edit") => s.tree_mode = TreeMode::Edit,
                     _ => {}
                 }
                 s
@@ -322,6 +325,7 @@ impl EditorApp {
             scene_path: PathBuf::from(&bm.scene),
             dt: 0.0,
             trees_growing: false,
+            edit_pressed: false,
             sculpt_ms: 0.0,
             modifiers: Modifiers::default(),
             panel,
@@ -375,12 +379,18 @@ impl Running {
             self.sculptor.hf.raycast(o, d, 600.0)
         });
         // The ring shows the brush, or (placing single trees) roughly the crown a tree will have.
-        let ring = if self.sculptor.tool == Tool::Tree && self.sculptor.tree_mode == TreeMode::Place {
-            2.5 * self.sculptor.tree_size
+        // Edit mode: the ring is the selected tree's gizmo (drag inside to move, drag the ring to resize).
+        let edit_mode = self.sculptor.tool == Tool::Tree && self.sculptor.tree_mode == TreeMode::Edit;
+        if edit_mode {
+            self.renderer.set_brush(self.sculptor.selected_ring());
         } else {
-            self.sculptor.radius
-        };
-        self.renderer.set_brush(hit.map(|p| [p.x, p.z, ring]));
+            let ring = if self.sculptor.tool == Tool::Tree && self.sculptor.tree_mode == TreeMode::Place {
+                2.5 * self.sculptor.tree_size
+            } else {
+                self.sculptor.radius
+            };
+            self.renderer.set_brush(hit.map(|p| [p.x, p.z, ring]));
+        }
         // The cursor walks through the grass like a character: it parts around the hit point and springs back once
         // the cursor moves on (ADR-021).
         let pushers: Vec<[f32; 4]> = hit.map(|p| [p.x, p.y, p.z, CURSOR_PUSH_RADIUS]).into_iter().collect();
@@ -389,6 +399,20 @@ impl Running {
         let mut changed = false;
         let tree_tool = self.sculptor.tool == Tool::Tree;
         match (dragging, hit) {
+            // Tree edit (ADR-041): select / move / resize with the gizmo.
+            (true, Some(p)) if edit_mode => {
+                let p = Vec2::new(p.x, p.z);
+                if self.sculptor.edit_active() {
+                    self.sculptor.edit_drag(p);
+                } else if !self.edit_pressed {
+                    self.sculptor.edit_press(p);
+                }
+                self.edit_pressed = true;
+            }
+            (false, _) if self.edit_pressed => {
+                self.edit_pressed = false;
+                self.sculptor.edit_release();
+            }
             // Tree tool (ADR-033): plant or scatter; trees grow in with a spring.
             (true, Some(p)) if tree_tool => {
                 let p = Vec2::new(p.x, p.z);
@@ -523,6 +547,9 @@ impl Running {
             (time, &mut self.clock),
             &stats,
         );
+        // Selected tree's settings edited in the panel apply live; the undo step lands when the slider is let go.
+        let busy = self.panel.pointer_busy();
+        self.sculptor.sync_panel(busy);
         // The day moves on (eased after jumps); any change in light keeps the frames coming.
         let day_moved = self.clock.tick(time, self.dt);
         if self.look.wind != wind_before || self.look.time != time_before || day_moved {
@@ -852,6 +879,7 @@ impl ApplicationHandler for EditorApp {
                     KeyCode::Digit9 => r.sculptor.set_tool(Tool::Paint),
                     KeyCode::Digit0 => r.sculptor.set_tool(Tool::Grass),
                     KeyCode::KeyG => r.sculptor.set_tool(Tool::Tree),
+                    KeyCode::Delete | KeyCode::Backspace => r.sculptor.delete_selected(),
                     KeyCode::KeyT => r.clock.running = !r.clock.running,
                     KeyCode::BracketLeft => r.sculptor.radius = (r.sculptor.radius / 1.15).max(1.0),
                     KeyCode::BracketRight => r.sculptor.radius = (r.sculptor.radius * 1.15).min(40.0),

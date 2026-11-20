@@ -49,6 +49,19 @@ pub enum TreeMode {
     Brush,
     /// A hedge: shrubs packed shoulder to shoulder along the stroke (ADR-037).
     Hedge,
+    /// Select a tree: drag inside its ring to move it, drag the ring to resize it, Delete removes it (ADR-041).
+    Edit,
+}
+
+/// A running gizmo drag on the selected tree.
+#[derive(Clone, Copy, Debug)]
+struct TreeDrag {
+    idx: usize,
+    before: TreeIntent,
+    /// Move: offset from the cursor to the trunk. Resize: `None` (scale by distance to the trunk).
+    offset: Option<Vec2>,
+    /// Cursor distance from the trunk when a resize started.
+    r0: f32,
 }
 
 /// One undoable edit (ADR-033: strokes and tree placements share one history).
@@ -56,6 +69,10 @@ pub enum TreeMode {
 enum Edit {
     Stroke,
     Trees(usize),
+    /// A tree changed (index, its intent before).
+    Modify(usize, TreeIntent),
+    /// A tree was removed (index, its intent).
+    Remove(usize, TreeIntent),
 }
 
 /// One redoable edit.
@@ -63,6 +80,8 @@ enum Edit {
 enum Redo {
     Stroke(BrushStroke),
     Trees(Vec<TreeIntent>),
+    Modify(usize, TreeIntent),
+    Remove(usize),
 }
 
 /// Spring growth of a newly placed tree (scale over seconds since placement): overshoots a little and settles.
@@ -264,6 +283,12 @@ pub struct Sculptor {
     scatter_carry: f32,
     /// Where the running hedge stroke planted last.
     hedge_last: Option<Vec2>,
+    /// Edit mode: the selected tree, a running gizmo drag, and the panel's copy of the selected tree's settings
+    /// (edited live; one undo step when the pointer is released).
+    pub selected: Option<usize>,
+    drag: Option<TreeDrag>,
+    pub tree_panel: Option<TreeIntent>,
+    panel_before: Option<TreeIntent>,
     worker: Option<Receiver<Rebuilt>>,
     /// Union of grid rectangles edited since the last `take_rock_rect`.
     rock_dirty: Option<DirtyRect>,
@@ -312,6 +337,10 @@ impl Sculptor {
             tree_stroke: None,
             scatter_carry: 0.0,
             hedge_last: None,
+            selected: None,
+            drag: None,
+            tree_panel: None,
+            panel_before: None,
             worker: None,
             rock_dirty: None,
             grass_dirty: None,
@@ -576,7 +605,21 @@ impl Sculptor {
                 self.redo.push(Redo::Stroke(s));
                 self.replay()
             }
+            Edit::Modify(i, before) => {
+                let now = self.doc.trees[i];
+                self.replace_tree(i, before);
+                self.redo.push(Redo::Modify(i, now));
+                self.request_rebuild();
+                None
+            }
+            Edit::Remove(i, t) => {
+                self.insert_tree(i, t);
+                self.redo.push(Redo::Remove(i));
+                self.request_rebuild();
+                None
+            }
             Edit::Trees(n) => {
+                self.select(None);
                 let k = self.doc.trees.len().saturating_sub(n);
                 let removed = self.doc.trees.split_off(k);
                 self.trees.truncate(k);
@@ -601,6 +644,19 @@ impl Sculptor {
                 self.history.push(Edit::Stroke);
                 self.doc.terrain_edits.push(s);
                 self.replay()
+            }
+            Redo::Modify(i, t) => {
+                let before = self.doc.trees[i];
+                self.replace_tree(i, t);
+                self.history.push(Edit::Modify(i, before));
+                self.request_rebuild();
+                None
+            }
+            Redo::Remove(i) => {
+                let t = self.remove_tree(i);
+                self.history.push(Edit::Remove(i, t));
+                self.request_rebuild();
+                None
             }
             Redo::Trees(v) => {
                 let n = v.len();
@@ -695,6 +751,185 @@ impl Sculptor {
         }
     }
 
+    /// Grid rectangle of a tree's crown shade (for re-deriving grass and terrain colours).
+    fn crown_rect(&self, t: &TreeIntent) -> DirtyRect {
+        let r = gouache_procgen::tree::crown_radius(t) + self.hf.cell;
+        let max = (self.hf.n - 1) as f32;
+        let g = |v: f32, o: f32| ((v - o) / self.hf.cell).clamp(0.0, max) as usize;
+        DirtyRect {
+            x0: g(t.at[0] - r, self.hf.origin[0]),
+            z0: g(t.at[1] - r, self.hf.origin[1]),
+            x1: (g(t.at[0] + r, self.hf.origin[0]) + 1).min(self.hf.n - 1),
+            z1: (g(t.at[1] + r, self.hf.origin[1]) + 1).min(self.hf.n - 1),
+        }
+    }
+
+    /// Restamp all crown shade and mark the areas of `a` and `b` dirty (a tree changed, moved or went away).
+    fn restamp(&mut self, a: &TreeIntent, b: Option<&TreeIntent>) {
+        gouache_buildings::scene_build::stamp_trees(&mut self.hf, &self.doc.trees);
+        let mut d = self.crown_rect(a);
+        if let Some(b) = b {
+            d = d.union(self.crown_rect(b));
+        }
+        self.grass_dirty = Some(self.grass_dirty.map_or(d, |r| r.union(d)));
+        self.shade_dirty = Some(self.shade_dirty.map_or(d, |r| r.union(d)));
+        self.trees_dirty = true;
+    }
+
+    /// Replace tree `i` (regrown at once, no growth animation).
+    fn replace_tree(&mut self, i: usize, t: TreeIntent) {
+        let old = self.doc.trees[i];
+        self.doc.trees[i] = t;
+        self.trees[i] = gouache_procgen::grow_tree(&t, &|x, z| self.hf.sample(x, z));
+        self.restamp(&old, Some(&t));
+        if self.selected == Some(i) {
+            self.tree_panel = Some(t);
+        }
+    }
+
+    fn remove_tree(&mut self, i: usize) -> TreeIntent {
+        let t = self.doc.trees.remove(i);
+        self.trees.remove(i);
+        self.born.remove(i);
+        self.select(None);
+        self.restamp(&t, None);
+        t
+    }
+
+    fn insert_tree(&mut self, i: usize, t: TreeIntent) {
+        self.doc.trees.insert(i, t);
+        self.trees.insert(i, gouache_procgen::grow_tree(&t, &|x, z| self.hf.sample(x, z)));
+        self.born.insert(i, self.clock);
+        self.restamp(&t, None);
+        self.select(Some(i));
+    }
+
+    /// Select a tree (or none): the panel shows its settings.
+    pub fn select(&mut self, i: Option<usize>) {
+        self.commit_panel();
+        self.selected = i.filter(|i| *i < self.doc.trees.len());
+        self.tree_panel = self.selected.map(|i| self.doc.trees[i]);
+    }
+
+    /// The tree under the ground point `p`: the nearest trunk within its crown footprint.
+    fn pick_tree(&self, p: Vec2) -> Option<usize> {
+        self.doc
+            .trees
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (i, Vec2::from(t.at).distance(p), gouache_procgen::tree::crown_radius(t).max(1.0)))
+            .filter(|(_, d, r)| d < r)
+            .min_by(|a, b| (a.1 / a.2).total_cmp(&(b.1 / b.2)))
+            .map(|(i, _, _)| i)
+    }
+
+    /// The selected tree's ring (x, z, crown radius): the gizmo the renderer draws.
+    pub fn selected_ring(&self) -> Option<[f32; 3]> {
+        let t = self.doc.trees.get(self.selected?)?;
+        Some([t.at[0], t.at[1], gouache_procgen::tree::crown_radius(t).max(1.0)])
+    }
+
+    /// Edit mode press at ground point `p`: grab the selected tree's ring (resize) or crown (move), else select the
+    /// tree under the cursor and start moving it, else deselect.
+    pub fn edit_press(&mut self, p: Vec2) {
+        if let Some([x, z, r]) = self.selected_ring() {
+            let d = Vec2::new(x, z).distance(p);
+            let i = self.selected.unwrap_or(0);
+            let before = self.doc.trees[i];
+            if (d - r).abs() < (0.25 * r).max(0.5) {
+                self.drag = Some(TreeDrag { idx: i, before, offset: None, r0: d.max(0.3) });
+                return;
+            }
+            if d < r {
+                self.drag = Some(TreeDrag { idx: i, before, offset: Some(Vec2::new(x, z) - p), r0: d });
+                return;
+            }
+        }
+        let hit = self.pick_tree(p);
+        self.select(hit);
+        if let Some(i) = hit {
+            let t = self.doc.trees[i];
+            self.drag = Some(TreeDrag { idx: i, before: t, offset: Some(Vec2::from(t.at) - p), r0: 0.0 });
+        }
+    }
+
+    /// Continue a gizmo drag to `p` (applied live).
+    pub fn edit_drag(&mut self, p: Vec2) {
+        let Some(g) = self.drag else { return };
+        let mut t = self.doc.trees[g.idx];
+        match g.offset {
+            Some(off) => {
+                let at = p + off;
+                if Vec2::from(t.at).distance(at) < 0.05 {
+                    return;
+                }
+                t.at = at.to_array();
+            }
+            None => {
+                let d = Vec2::from(g.before.at).distance(p).max(0.1);
+                let size = (g.before.size * d / g.r0).clamp(0.2, 3.0);
+                if (size - t.size).abs() < 0.01 {
+                    return;
+                }
+                t.size = size;
+            }
+        }
+        self.replace_tree(g.idx, t);
+    }
+
+    /// End a gizmo drag: one undo step if the tree changed; the GI volume rebuilds.
+    pub fn edit_release(&mut self) {
+        if let Some(g) = self.drag.take()
+            && self.doc.trees[g.idx] != g.before
+        {
+            self.history.push(Edit::Modify(g.idx, g.before));
+            self.redo.clear();
+            self.request_rebuild();
+        }
+    }
+
+    /// Whether a gizmo drag is running.
+    pub fn edit_active(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    /// Delete the selected tree (undoable).
+    pub fn delete_selected(&mut self) {
+        if let Some(i) = self.selected {
+            self.commit_panel();
+            let t = self.remove_tree(i);
+            self.history.push(Edit::Remove(i, t));
+            self.redo.clear();
+            self.request_rebuild();
+        }
+    }
+
+    /// Apply the panel's edits of the selected tree live; `pointer_busy` (a slider held) defers the undo step until
+    /// it is released.
+    pub fn sync_panel(&mut self, pointer_busy: bool) {
+        if let (Some(i), Some(t)) = (self.selected, self.tree_panel)
+            && self.doc.trees.get(i) != Some(&t)
+        {
+            if self.panel_before.is_none() {
+                self.panel_before = Some(self.doc.trees[i]);
+            }
+            self.replace_tree(i, t);
+        }
+        if !pointer_busy {
+            self.commit_panel();
+        }
+    }
+
+    fn commit_panel(&mut self) {
+        if let (Some(before), Some(i)) = (self.panel_before.take(), self.selected)
+            && self.doc.trees.get(i) != Some(&before)
+        {
+            self.history.push(Edit::Modify(i, before));
+            self.redo.clear();
+            self.request_rebuild();
+        }
+    }
+
     fn add_tree(&mut self, t: TreeIntent) {
         // Shade under the new crown (ADR-037): the grass there re-derives.
         if let Some(d) = self.hf.stamp_canopy(t.at[0], t.at[1], gouache_procgen::tree::crown_radius(&t)) {
@@ -752,6 +987,8 @@ impl Sculptor {
                 self.hedge_last = None;
                 self.hedge_to(p);
             }
+            // Routed to `edit_press` by the editor.
+            TreeMode::Edit => {}
         }
     }
 
@@ -944,6 +1181,53 @@ mod tests {
         doc.terrain.cell_m = 0.5;
         let hf = gouache_buildings::scene_build::terrain(&doc);
         Sculptor::new(doc, hf)
+    }
+
+    #[test]
+    fn tree_edit_select_move_resize_delete_and_undo() {
+        let mut s = sculptor();
+        s.set_tool(Tool::Tree);
+        s.tree_mode = TreeMode::Place;
+        s.tree_species = Some(Species::Oak);
+        s.tree_begin(Vec2::new(2.0, 3.0));
+        s.tree_end();
+        assert_eq!(s.doc.trees.len(), 1);
+        let planted = s.doc.trees[0];
+        // Select by clicking under the crown, move by dragging inside the ring.
+        s.tree_mode = TreeMode::Edit;
+        s.edit_press(Vec2::new(2.5, 3.0));
+        assert_eq!(s.selected, Some(0));
+        s.edit_drag(Vec2::new(6.5, 3.0));
+        s.edit_release();
+        assert!((s.doc.trees[0].at[0] - 6.0).abs() < 1e-4, "moved: {:?}", s.doc.trees[0].at);
+        // Resize by dragging the ring outward to twice its radius.
+        let [x, z, r] = s.selected_ring().expect("ring");
+        s.edit_press(Vec2::new(x + r, z));
+        s.edit_drag(Vec2::new(x + 2.0 * r, z));
+        s.edit_release();
+        assert!((s.doc.trees[0].size - 2.0 * planted.size).abs() < 0.05, "size {}", s.doc.trees[0].size);
+        // Panel edit (live, one undo step on release).
+        if let Some(t) = &mut s.tree_panel {
+            t.age = 0.5;
+        }
+        s.sync_panel(true);
+        assert_eq!(s.doc.trees[0].age, 0.5);
+        s.sync_panel(false);
+        s.delete_selected();
+        assert!(s.doc.trees.is_empty() && s.trees.is_empty());
+        // Undo each step back to the planted tree, then redo all.
+        s.undo();
+        assert_eq!(s.doc.trees.len(), 1);
+        s.undo();
+        assert_eq!(s.doc.trees[0].age, planted.age);
+        s.undo();
+        s.undo();
+        assert_eq!(s.doc.trees[0], planted, "back to the planted tree");
+        for _ in 0..4 {
+            s.redo();
+        }
+        assert!(s.doc.trees.is_empty(), "redo reapplies the deletion");
+        assert_eq!(s.trees.len(), s.doc.trees.len());
     }
 
     #[test]

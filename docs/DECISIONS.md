@@ -728,3 +728,16 @@ the near side hides them; inner cards and the silhouette band stay; shadows keep
 scattered through the crown), back-lit translucency 0.8 → 1.0. Grass, flowers, litter, ground and solids unchanged;
 ground shadows under trees unchanged.
 **Evidence.** docs/shots/g4/canopy_soft_shadow.png (before | after). G1 and meadow views ΔE ≈ 0 (no canopy).
+
+## ADR-041 Tree edit mode: select, move/resize gizmo, per-tree settings, delete (accepted, 2026-11-20)
+**Context.** User: "single tree gizmo / deletion"; G4 asks for per-tree seed/age/size/lean/health and an in-world
+size/shape gizmo.
+**Decision.** Tree tool mode *Edit*: a click selects the tree whose crown footprint contains the ground point (nearest
+trunk relative to crown radius); the brush ring becomes the selected tree's gizmo (crown radius at its trunk). Drag
+inside the ring moves the tree; drag on the ring (±25 %) resizes it by the cursor's distance to the trunk (0.2-3×).
+The panel shows the selected tree's species, size, age, lean, health and "New shape" (new seed), applied live.
+Delete/Backspace or the panel button removes it. History: `Edit::Modify(i, before)` (one step per drag or per slider
+drag: committed when egui lets go of the pointer) and `Edit::Remove(i, intent)`, undone/redone in stack order so
+indices stay valid. A changed tree regrows alone; crown shade restamps and only the old and new crown rectangles
+re-derive grass and terrain colours; the GI volume rebuilds on commit. Unit test
+`tree_edit_select_move_resize_delete_and_undo`.

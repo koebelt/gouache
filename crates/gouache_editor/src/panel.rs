@@ -68,6 +68,11 @@ impl Panel {
         self.ctx.is_pointer_over_egui() || self.ctx.egui_wants_pointer_input()
     }
 
+    /// Whether egui is holding the pointer (a slider being dragged).
+    pub fn pointer_busy(&self) -> bool {
+        self.ctx.egui_is_using_pointer()
+    }
+
     /// Build the panel for this frame; returns the requested actions. Paint data is kept for `paint`.
     pub fn run(
         &mut self,
@@ -212,6 +217,7 @@ fn brush_ui(ui: &mut egui::Ui, s: &mut Sculptor, stats: &Stats, actions: &mut Ve
             ui.radio_value(&mut s.tree_mode, TreeMode::Brush, "Brush (grove)");
             ui.radio_value(&mut s.tree_mode, TreeMode::Place, "Place one");
             ui.radio_value(&mut s.tree_mode, TreeMode::Hedge, "Hedge");
+            ui.radio_value(&mut s.tree_mode, TreeMode::Edit, "Edit");
         });
         egui::ComboBox::from_label("Species")
             .selected_text(s.tree_species.map_or("Mixed (by the ground)", |sp| sp.label()))
@@ -224,6 +230,9 @@ fn brush_ui(ui: &mut egui::Ui, s: &mut Sculptor, stats: &Stats, actions: &mut Ve
         ui.add(egui::Slider::new(&mut s.tree_size, 0.4..=2.0).text("Size").suffix("×"));
         if s.tree_mode == TreeMode::Brush {
             ui.add(egui::Slider::new(&mut s.tree_spacing, 2.0..=15.0).text("Spacing").suffix(" m"));
+        }
+        if s.tree_mode == TreeMode::Edit {
+            tree_edit_ui(ui, s);
         }
         ui.small(format!("{} trees · undo removes the last stroke's trees", s.trees.len()));
     }
@@ -299,6 +308,38 @@ fn time_ui(ui: &mut egui::Ui, time: &mut TimeOfDay, clock: &mut DayClock) {
         ui.add(egui::Slider::new(&mut time.north_offset_deg, 0.0..=360.0).text("Sun compass").suffix("°"));
         ui.add(egui::Slider::new(&mut time.moon_intensity, 0.0..=1.0).text("Moonlight"));
     });
+}
+
+/// The selected tree's settings (ADR-041): applied live, one undo step per slider drag.
+fn tree_edit_ui(ui: &mut egui::Ui, s: &mut Sculptor) {
+    let mut delete = false;
+    match &mut s.tree_panel {
+        None => {
+            ui.small(
+                "Click a tree to select it · drag inside its ring to move it · drag the ring to resize it",
+            );
+        }
+        Some(t) => {
+            egui::ComboBox::from_label("Tree species").selected_text(t.species.label()).show_ui(ui, |ui| {
+                for sp in gouache_procgen::Species::ALL {
+                    ui.selectable_value(&mut t.species, sp, sp.label());
+                }
+            });
+            ui.add(egui::Slider::new(&mut t.size, 0.2..=3.0).text("Tree size").suffix("×"));
+            ui.add(egui::Slider::new(&mut t.age, 0.05..=1.0).text("Age"));
+            ui.add(egui::Slider::new(&mut t.lean_deg, 0.0..=25.0).text("Lean").suffix("°"));
+            ui.add(egui::Slider::new(&mut t.health, 0.0..=1.0).text("Health"));
+            ui.horizontal(|ui| {
+                if ui.button("New shape").clicked() {
+                    t.seed = gouache_math::hash_u32(t.seed ^ 0x0005_eed1);
+                }
+                delete = ui.button("Delete (Del)").clicked();
+            });
+        }
+    }
+    if delete {
+        s.delete_selected();
+    }
 }
 
 /// World wind (ADR-018, ADR-021): live, saved with the scene (Cmd/Ctrl+S).

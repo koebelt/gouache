@@ -117,7 +117,9 @@ _Last updated: 2026-11-20 (BotW-style wind, ADR-021; G2 tagged, G3 in progress).
    litter and falling leaves by season, bark fissures, hedge mode, canopy prep pass + shadow/bark LOD (400 trees 79 →
    34 ms). Merged far crown masses + compacted indirect
    canopy draws (ADR-038): 400 trees 34 → 25 ms;
-   leaf mask atlas + far-side card cull (ADR-039): → 20.7 ms. G4 open: trees painted into terrain colour at distance, ref 01
+   leaf mask atlas + far-side card cull (ADR-039): → 20.7 ms. Softer canopy self-shadow (ADR-040). Tree Edit mode: select, move/
+   resize gizmo, per-tree species/size/age/lean/health, delete, undo (ADR-041). Ref 01 canopy match waived by the
+   user (looks approved). G4 open: trees painted into terrain colour at distance, ref 01
    canopy match. Next: stage 3 far LOD masses, falling leaves, leaf litter; canopy cost. Next: BotW reference frames for a match
    pass (user), stronger mid-range waves, cloud shadows, foliage motion vectors, flower read at mid range.
 2. Perf: 6.85 ms at 1080p vs ≤4 ms working budget (docs/BENCH.md); 0.25 m terrain mesh gen 53 ms (full rebuilds only on
