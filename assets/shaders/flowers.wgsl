@@ -15,22 +15,57 @@ struct VsOut {
     @location(1) color: vec3<f32>,
 };
 
-// Linear colours: petal, centre (daisy, buttercup, poppy, lavender).
+// Species (flowers v2, ref 03: broad soft cup-shaped heads in pastel pink, peach, orange, white):
+// 0 daisy · 1 buttercup · 2 poppy · 3 lavender spike · 4 wild rose · 5 pink anemone · 6 bluebell (nodding) ·
+// 7 orange cup poppy. Linear colours.
+const SPECIES: u32 = 8u;
+
 fn petal_color(s: u32) -> vec3<f32> {
     switch s {
-        case 0u: { return vec3(0.92, 0.9, 0.86); }
-        case 1u: { return vec3(0.95, 0.72, 0.08); }
-        case 2u: { return vec3(0.82, 0.12, 0.06); }
-        default: { return vec3(0.42, 0.28, 0.72); }
+        case 0u: { return vec3(0.93, 0.91, 0.88); }
+        case 1u: { return vec3(0.95, 0.74, 0.1); }
+        case 2u: { return vec3(0.86, 0.16, 0.07); }
+        case 3u: { return vec3(0.42, 0.28, 0.72); }
+        case 4u: { return vec3(0.95, 0.52, 0.58); }
+        case 5u: { return vec3(0.97, 0.72, 0.78); }
+        case 6u: { return vec3(0.3, 0.32, 0.8); }
+        default: { return vec3(0.98, 0.5, 0.1); }
     }
 }
 
 fn centre_color(s: u32) -> vec3<f32> {
     switch s {
-        case 0u: { return vec3(0.95, 0.68, 0.1); }
-        case 1u: { return vec3(0.8, 0.5, 0.05); }
-        case 2u: { return vec3(0.08, 0.06, 0.05); }
-        default: { return vec3(0.3, 0.2, 0.55); }
+        case 0u: { return vec3(0.95, 0.66, 0.08); }
+        case 1u: { return vec3(0.82, 0.52, 0.05); }
+        case 2u: { return vec3(0.06, 0.05, 0.04); }
+        case 3u: { return vec3(0.3, 0.2, 0.55); }
+        case 4u: { return vec3(0.95, 0.8, 0.25); }
+        case 5u: { return vec3(0.98, 0.95, 0.9); }
+        case 6u: { return vec3(0.2, 0.2, 0.6); }
+        default: { return vec3(0.95, 0.3, 0.05); }
+    }
+}
+
+// Head shape per species: petal count, radius scale (× flower size), cup (lift of the rim along the head normal,
+// × radius), petal width (× the even share of the circle; > 1 overlaps), nodding (head turns down: bells).
+struct HeadShape {
+    petals: u32,
+    scale: f32,
+    cup: f32,
+    width: f32,
+    nod: f32,
+};
+
+fn head_shape(s: u32) -> HeadShape {
+    switch s {
+        case 0u: { return HeadShape(8u, 1.0, 0.12, 0.85, 0.0); }
+        case 1u: { return HeadShape(5u, 0.75, 0.55, 1.15, 0.0); }
+        case 2u: { return HeadShape(4u, 1.45, 0.45, 1.35, 0.0); }
+        case 3u: { return HeadShape(8u, 0.4, 1.2, 0.6, 0.0); }
+        case 4u: { return HeadShape(5u, 1.3, 0.3, 1.3, 0.0); }
+        case 5u: { return HeadShape(6u, 1.2, 0.35, 1.15, 0.0); }
+        case 6u: { return HeadShape(6u, 0.6, 1.4, 1.1, 1.0); }
+        default: { return HeadShape(4u, 1.25, 0.65, 1.3, 0.0); }
     }
 }
 
@@ -42,8 +77,11 @@ struct FlowerPoint {
 
 const STEM_SEGS: u32 = 5u;
 const STEM_VERTS: u32 = 30u; // 5 segments × 2 triangles
-const LEAF_VERTS: u32 = 6u;
-const HEAD_START: u32 = 36u;  // stem + leaf; head: 5 petals × 6 = 30 → 66 vertices per flower
+const LEAF_VERTS: u32 = 12u; // two broad basal leaves × 2 triangles
+const HEAD_START: u32 = 42u; // stem + leaves
+const PETAL_TRIS: u32 = 4u;  // a rounded fan per petal
+const MAX_PETALS: u32 = 8u;
+// 42 + 8 petals × 4 triangles × 3 = 138 vertices per flower (FLOWER_VERTS in renderer.rs).
 
 struct Stem {
     p0: vec3<f32>,
@@ -117,63 +155,79 @@ fn flower_point(f: Flower, vid: u32, for_shadow: bool) -> FlowerPoint {
         o.c = green * (0.8 + 0.3 * t);
         return o;
     }
-    // One leaf low on the stem, arching outward.
+    // Two broad basal leaves arching out from the foot of the stem (ovate: a diamond with a raised midrib).
     if (vid < HEAD_START) {
         let j = vid - STEM_VERTS;
-        let lt = mix(0.18, 0.4, g01(f.seed ^ 0x61u));
-        let base = bez(st, lt);
-        let a = f.yaw + 2.2 + g01(f.seed ^ 0x62u) * 1.8;
+        let leaf = j / 6u;
+        let base = bez(st, 0.03 + 0.05 * f32(leaf));
+        let a = f.yaw + 2.0 + f32(leaf) * 2.6 + g01(f.seed ^ (0x62u + leaf)) * 1.2;
         let out = vec3(cos(a), 0.0, sin(a));
-        let len = f.height * 0.28;
-        let tip = base + out * len + vec3(0.0, len * 0.15, 0.0);
-        let mid = base + out * len * 0.5 + vec3(0.0, len * 0.3, 0.0);
-        let perp = vec3(-out.z, 0.0, out.x) * len * 0.12;
-        let k = array<u32, 6>(0u, 1u, 2u, 0u, 2u, 3u)[j];
+        let len = clamp(f.height * 0.32, 0.1, 0.3) * mix(0.8, 1.2, g01(f.seed ^ (0x64u + leaf)));
+        let tip = base + out * len + vec3(0.0, len * 0.1, 0.0);
+        let mid = base + out * len * 0.45 + vec3(0.0, len * 0.35, 0.0);
+        let perp = vec3(-out.z, 0.0, out.x) * len * 0.3;
+        let k = array<u32, 6>(0u, 1u, 2u, 0u, 2u, 3u)[j % 6u];
         switch k {
             case 0u: { o.p = base; }
             case 1u: { o.p = mid - perp; }
             case 2u: { o.p = tip; }
             default: { o.p = mid + perp; }
         }
-        o.n = normalize(vec3(0.0, 1.0, 0.0) + out * 0.3);
-        o.c = green * 1.15;
+        o.n = normalize(vec3(0.0, 1.0, 0.0) + out * 0.35);
+        o.c = green * mix(1.05, 1.3, g01(f.seed ^ 0x66u));
         return o;
     }
-    // Head: 5 petals × 2 triangles (centre, left base, tip / centre, tip, right base), facing along the stem's end
-    // tangent (heads nod with the curve and the wind).
-    let k = (vid - HEAD_START) / 6u;
-    let j = (vid - HEAD_START) % 6u;
-    let r = f.size;
+    // Head (flowers v2): up to 8 petals, each a rounded fan of 4 triangles from the centre through five rim points
+    // (a soft round petal), cupped by lifting the rim along the head normal; petals overlap their neighbours.
+    // Colour runs from the species' centre colour to its petal colour, with a per-flower tint.
+    let hs = head_shape(f.species);
+    let hv = vid - HEAD_START;
+    let k = hv / (PETAL_TRIS * 3u);
+    if (k >= hs.petals) {
+        o.p = vec3(0.0); // unused petal slots collapse (degenerate)
+        o.n = vec3(0.0, 1.0, 0.0);
+        o.c = vec3(0.0);
+        return o;
+    }
+    let tri = (hv / 3u) % PETAL_TRIS;
+    let corner = hv % 3u;
+    let r = f.size * hs.scale;
     var centre = st.p3;
     var hn = normalize(bez_tangent(st, 1.0) + vec3(0.0, 0.6, 0.0));
-    var half_w = r * 0.32;
-    var cup = 0.35;
+    hn = normalize(mix(hn, vec3(0.0, -1.0, 0.0) + bez_tangent(st, 1.0) * 0.6, hs.nod));
     var radius = r;
+    var cup = hs.cup;
     if (f.species == 3u) {
         // Lavender: small buds stacked along the top of the curved stem.
         let bt = 1.0 - f32(k) * 0.07;
         centre = bez(st, bt);
         hn = bez_tangent(st, bt);
-        radius = r * 0.4;
-        half_w = r * 0.2;
-        cup = 1.2;
+        radius = r * 0.5;
     }
     let bs = head_basis(hn);
-    let a = f.yaw + f32(k) * 1.2566371;
-    let dir = bs[0] * cos(a) + bs[1] * sin(a);
-    let perp = cross(hn, dir);
-    let tip = centre + dir * radius + hn * radius * cup;
-    let mid = mix(centre, tip, 0.45);
-    let corner = array<u32, 6>(0u, 1u, 2u, 0u, 2u, 3u);
-    switch corner[j] {
-        case 0u: { o.p = centre; }
-        case 1u: { o.p = mid - perp * half_w; }
-        case 2u: { o.p = tip; }
-        default: { o.p = mid + perp * half_w; }
+    let share = 6.2831853 / f32(hs.petals);
+    let half = share * 0.5 * hs.width;
+    let axis = f.yaw + f32(k) * share + (g01(f.seed ^ (0x70u + k)) - 0.5) * 0.25;
+    // Rim point i of 5: angle offset and radius fraction (rounded outline).
+    let rim_a = array<f32, 5>(-1.0, -0.6, 0.0, 0.6, 1.0);
+    let rim_r = array<f32, 5>(0.55, 0.9, 1.0, 0.9, 0.55);
+    let i = tri + corner - 1u; // corner 1 → rim tri, corner 2 → rim tri+1
+    var t = 0.0;
+    // Smooth petals: each vertex takes the normal of the cup surface under it (the head normal at the centre, tilted
+    // inward by the cup's slope 2·cup·t toward the rim), so a petal shades as one curved surface, not a folded card.
+    o.n = hn;
+    if (corner == 0u) {
+        o.p = centre + hn * radius * 0.08;
+    } else {
+        let ang = axis + rim_a[i] * half;
+        let dir = bs[0] * cos(ang) + bs[1] * sin(ang);
+        let rr = rim_r[i] * radius * mix(0.9, 1.1, g01(f.seed ^ (0x80u + k)));
+        t = rim_r[i];
+        o.p = centre + dir * rr + hn * radius * cup * t * t;
+        o.n = normalize(hn - dir * 2.0 * cup * t * 0.6);
     }
-    let t = select(1.0, 0.0, corner[j] == 0u);
-    o.n = normalize(hn + dir * 0.25);
-    o.c = mix(centre_color(f.species), petal_color(f.species), smoothstep(0.0, 0.6, t));
+    let tint = 1.0 + (g01(f.seed ^ 0x91u) - 0.5) * 0.18;
+    o.c = mix(centre_color(f.species), petal_color(f.species) * tint, smoothstep(0.0, 0.45, t));
     return o;
 }
 

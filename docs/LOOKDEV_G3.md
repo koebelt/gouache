@@ -100,3 +100,16 @@ Follow-up (user: "not as dense, instead thicker"): 0.1 m grid, 8 cm blades. docs
 (dense 0.07 m × 5 cm | 0.1 m × 8 cm | meadow close-up): same cover from above, broader leafy blades up close.
 Follow-up 2 (user: "bit less dense"): 0.12 m grid. docs/shots/g3/grass_less_dense.png (0.1 m | 0.12 m | meadow):
 airier up close, still full cover from above.
+
+## Flowers v2 vs ref 03 (2026-11-20, ADR-026)
+Bookmarks `g3_ref03` (low meadow view, ref 03's framing on our glade) and `g3_flowers_close`, `--tod 0.5`.
+Evidence: docs/shots/g3/flowers_v2.png (v1 star heads | v2 | v2 close). Local only (reference pixels):
+docs/shots/tmp/fl/ref03_side_by_side.png.
+Top differences remaining vs ref 03:
+1. Foreground density and scale: ref 03's camera sits at flower height with a packed bank of hand-sized heads; ours
+   reads as scattered heads over tall grass (grass 0.6-0.7 m is the user's choice; a flower-bank brush or a denser
+   "foreground meadow" drift would close it).
+2. Palette balance: ref is pink/white dominant with orange accents; ours leans orange (two orange species).
+3. Petals: ref petals are translucent with painted veins and soft edges; ours are smooth flat-coloured cups.
+4. Midground: ref has a continuous white/pink speckle receding; ours is patchy (9 m drifts, coverage 0.35).
+5. Grass: ref is short, bright yellow-green under the flowers; ours tall and yellower (user-approved height/palette).

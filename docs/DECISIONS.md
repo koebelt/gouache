@@ -471,3 +471,17 @@ loop reduce cost 3.7 ms (scattered reads); the gather version 0.8-1.0 ms (bandwi
 Images mean ΔE 0.24-0.38 on five views (G1 included); `stability` unchanged (static 0.0093, orbit 0.0248).
 **Next.** The reduce is bandwidth-bound: a 2048² near cascade or reducing only the scene cascade's used region would
 halve it; the meadow's remaining cost is the full-res filter inside the near cascade.
+
+## ADR-026 Flowers v2: broad cup-shaped heads, 8 species, mixed drifts, basal leaves (accepted, 2026-11-20)
+**Context.** User: "continue on the foliage". G3 asks for ref 03's big readable foreground flowers and more species;
+v1 heads were five pointed star petals (8 cm), one species per drift, one thin leaf (docs/shots/g3/flowers_v2.png,
+left).
+**Decision.** (1) Heads: up to 8 petals, each a rounded fan of 4 triangles through five rim points, overlapping
+(width > 1), cupped by lifting the rim along the head normal, with per-vertex normals of the cup surface (no folded-card
+facets); colour runs centre → petal with a per-flower tint. (2) Species table (`head_shape`): daisy, buttercup, poppy,
+lavender spike, wild rose, pink anemone, bluebell (nodding: the head turns down into a bell), orange cup poppy — the
+spec's list plus ref 03's pastel pink/peach/orange/white. (3) Mixed drifts: each 9 m lattice cell picks three species
+(45/30/25 %), 10 % strays. (4) Two broad ovate basal leaves. (5) Defaults: head radius 0.1 m (× species scale 0.4-1.45),
+stems 0.62-0.85 m (heads among the grass tips), ~1.6× more flowers inside drifts. 138 vertices per flower (was 66).
+**Cost.** Interleaved 1080p `--steady`: grass_gbuffer +0.03 (meadow) / +0.18 ms (overview); frame p50 unchanged within
+noise (14.04 → 13.79, 13.43 → 13.22 ms).

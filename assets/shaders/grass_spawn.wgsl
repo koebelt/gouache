@@ -233,7 +233,7 @@ fn spawn_flowers(@builtin(global_invocation_id) gid: vec3<u32>) {
     let n = 0.65 * vnoise(xz / 12.0, 0x51u) + 0.35 * vnoise(xz / 4.0, 0x52u);
     let cov = gu.flowers.y;
     let drift = smoothstep(0.66 - 0.36 * cov, 0.74 - 0.3 * cov, n);
-    if (g01(ghash(h0 ^ 0x77u)) >= f.a * drift * lod * 0.5) { return; }
+    if (g01(ghash(h0 ^ 0x77u)) >= f.a * drift * lod * 0.8) { return; }
     // Mown grass has no flowers; in tall grass the stems grow with it (heads stay just above the blades).
     let scale = hscale_at(xz);
     if (scale < 0.35 || rock_cover_at(xz) > 0.02) { return; }
@@ -241,9 +241,13 @@ fn spawn_flowers(@builtin(global_invocation_id) gid: vec3<u32>) {
     let y = height_at(xz);
     let pb = frame.view_proj * vec4(xz.x, y, xz.y, 1.0);
     if (pb.w <= 0.0 || any(abs(pb.xy) > vec2(pb.w * 1.15))) { return; }
-    // Species per drift (noise on a coarse lattice), with a few strays.
-    let pick = select(g01(ghash2(vec2<i32>(floor(xz / 9.0)), 0x5eu)), g01(ghash(h0 ^ 0x9u)), g01(ghash(h0 ^ 0xau)) < 0.12);
-    let species = min(u32(pick * 4.0), 3u);
+    // Mixed drifts (flowers v2, ref 03): each 9 m lattice cell picks three of the 8 species (weighted toward the
+    // first) and its flowers mix them; 10 % strays of any species.
+    let ch = ghash2(vec2<i32>(floor(xz / 9.0)), 0x5eu);
+    let r3 = g01(ghash(h0 ^ 0x9u));
+    let slot = select(select(2u, 1u, r3 < 0.75), 0u, r3 < 0.45);
+    var species = (ch >> (slot * 3u)) % 8u;
+    if (g01(ghash(h0 ^ 0xau)) < 0.1) { species = ghash(h0 ^ 0xbu) % 8u; }
     let idx = atomicAdd(&fargs.instance_count, 1u);
     if (idx >= u32(gu.flowers.w)) { return; }
     var fl: Flower;

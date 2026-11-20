@@ -1682,11 +1682,11 @@ impl Renderer {
                 fsize: [gl.flower_stem[0], gl.flower_stem[1], fside as f32, 0.0],
             };
             ctx.queue.write_buffer(&g.uniforms, 0, bytemuck::bytes_of(&u));
-            // Indirect args: 9 strip vertices per near blade, 5 per far blade, 66 per flower; the spawn pass counts
-            // instances.
+            // Indirect args: 9 strip vertices per near blade, 5 per far blade, 138 per flower (flowers.wgsl); the spawn
+            // pass counts instances.
             ctx.queue.write_buffer(&g.args, 0, bytemuck::cast_slice(&[9u32, 0, 0, 0]));
             ctx.queue.write_buffer(&g.args_far, 0, bytemuck::cast_slice(&[5u32, 0, 0, 0]));
-            ctx.queue.write_buffer(&g.fargs, 0, bytemuck::cast_slice(&[66u32, 0, 0, 0]));
+            ctx.queue.write_buffer(&g.fargs, 0, bytemuck::cast_slice(&[138u32, 0, 0, 0]));
             let tv = |v| wgpu::BindingResource::TextureView(v);
             let bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("grass_spawn"),
