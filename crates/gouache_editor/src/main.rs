@@ -70,6 +70,11 @@ impl OrbitCamera {
 
 /// Radius (m) of the body the cursor pushes through the grass (about a character's legs).
 const CURSOR_PUSH_RADIUS: f32 = 0.45;
+/// Grass disturbance by tools (ADR-030): kick (tip lean per second) when a stroke starts or an undo/redo lands, and
+/// the continuous push per second under a dragged brush (balances the spring at a gentle lean).
+const STROKE_KICK: f32 = 5.0;
+const DRAG_PUSH_PER_S: f32 = 22.0;
+const UNDO_KICK: f32 = 5.0;
 
 /// Input accumulated from window events since the last frame (ECS resource).
 #[derive(Resource, Default, Debug)]
@@ -359,9 +364,14 @@ impl Running {
         match (dragging, hit) {
             (true, Some(p)) => {
                 let p = Vec2::new(p.x, p.z);
+                // Tools disturb the grass (ADR-030): a flick outward when the stroke starts, then a gentle push
+                // under the brush while it moves; the grass springs back after.
+                let radius = self.sculptor.radius;
                 rows = if self.sculptor.is_active() {
+                    self.renderer.disturb_grass(p.x, p.y, radius, DRAG_PUSH_PER_S * self.dt.min(0.05));
                     self.sculptor.drag(p, self.dt)
                 } else {
+                    self.renderer.disturb_grass(p.x, p.y, radius, STROKE_KICK);
                     self.sculptor.begin(p, invert)
                 };
                 changed = true;
@@ -398,6 +408,9 @@ impl Running {
 
     fn undo_redo(&mut self, redo: bool) {
         let verts = if redo { self.sculptor.redo() } else { self.sculptor.undo() };
+        if let Some((c, r)) = self.sculptor.anim_area() {
+            self.renderer.disturb_grass(c[0], c[1], r, UNDO_KICK);
+        }
         if let Some(v) = verts {
             self.renderer.update_vertices(&self.ctx, 0, &v);
             let (heights, mask) = self.sculptor.full_rock_inputs();

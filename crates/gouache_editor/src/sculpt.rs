@@ -231,6 +231,19 @@ impl Sculptor {
         !self.redo.is_empty()
     }
 
+    /// World area (centre x, z and radius, m) that the running undo/redo ease changes, if any (grass is disturbed
+    /// over it, ADR-030).
+    pub fn anim_area(&self) -> Option<([f32; 2], f32)> {
+        let a = self.anim.as_ref()?;
+        let c = self.hf.cell;
+        let x0 = self.hf.origin[0] + a.rect.x0 as f32 * c;
+        let z0 = self.hf.origin[1] + a.rect.z0 as f32 * c;
+        let x1 = self.hf.origin[0] + a.rect.x1 as f32 * c;
+        let z1 = self.hf.origin[1] + a.rect.z1 as f32 * c;
+        let r = 0.5 * ((x1 - x0).powi(2) + (z1 - z0).powi(2)).sqrt();
+        Some(([0.5 * (x0 + x1), 0.5 * (z0 + z1)], r))
+    }
+
     /// Whether a stroke is in progress.
     pub fn is_active(&self) -> bool {
         self.active.is_some()

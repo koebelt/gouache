@@ -539,3 +539,19 @@ to the petal colour.
 13.69 → 13.66; other views unchanged (ΔE ≤ 0.012); `stability` within noise (orbit 0.0408 → 0.0415).
 **Not yet.** Speckles are flat colour (no centre); species with tiny heads (bluebell, lavender) get the same speckle
 size as broad ones.
+
+## ADR-030 Tools disturb the grass: velocity impulses on the push field (accepted, 2026-11-20)
+**Context.** User: "do brushes and props disturbing the grass" (G3: "tools (terrain brush, placing props) disturb
+grass"); butterflies/bees declared out of scope by the user.
+**Decision.** The push spring (ADR-021) takes up to 8 *impulses* per frame besides its held pushers: (x, z, radius,
+kick) adds a velocity outward from the centre (full over 0.6 r, fading by 1.15 r, and toward the very centre), so
+grass flicks away and the existing spring (k 36, ζ ≈ 0.4) swings it back past rest and settles in ~1.5 s; leans are
+clamped at 1.6 (flat). `Renderer::disturb_grass(x, z, radius, kick)` is the one API for tools. Editor: a kick of 5 when
+a brush stroke starts, a continuous 22/s under the dragged brush (balances the spring at a gentle lean while
+sculpting/painting), and 5 over the changed area when an undo/redo lands (`Sculptor::anim_area`). Props and trees
+(G4+) call the same API on placement. The push field grows to 256² × 0.25 m (64 m window) so large brushes fit. Still
+frames ignore impulses (they settle), so CLI evidence uses `GOUACHE_DISTURB="x,z,r,kick"` + `GOUACHE_DISTURB_AT=s`
+(a live 60 fps sequence captured at that moment).
+**Effect.** grass_push 0.005 → 0.007 ms; still images unchanged (ΔE 0.000).
+**Not yet.** No prop placement tool exists to call it yet; the terrain mesh rising under grass is not a disturbance
+(blades follow the heights already).

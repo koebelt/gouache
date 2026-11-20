@@ -200,6 +200,8 @@ pub struct Renderer {
     pushers: Vec<[f32; 4]>,
     /// Time of the last push step (s) for its dt.
     push_time: Option<f32>,
+    /// Grass disturbances queued for the next frame (x, z, radius, kick), at most `MAX_PUSHERS` (ADR-030).
+    impulses: Vec<[f32; 4]>,
     frame_index: u32,
     accum: u32,
     gi_cursor: u32,
@@ -320,6 +322,7 @@ struct PushUniforms {
     shift: [f32; 4],
     count: [f32; 4],
     pushers: [[f32; 4]; MAX_PUSHERS],
+    impulses: [[f32; 4]; MAX_PUSHERS],
 }
 
 /// Shadow min-depth map sizes (texels per side): the 4096² cascades reduce by 4×4 blocks to the first, which halves
@@ -337,8 +340,8 @@ const TUFT_S0: f32 = 0.35;
 const FLOWER_CAP: u32 = 60_000;
 /// Size of one `Blade` / `Flower` record (grass_common.wgsl).
 const PLANT_BYTES: u64 = 48;
-/// Push field: texels per side and texel size (m): a 32 m window around the focus (ADR-021).
-const PUSH_N: u32 = 128;
+/// Push field: texels per side and texel size (m): a 64 m window around the focus (ADR-021, ADR-030).
+const PUSH_N: u32 = 256;
 const PUSH_TEXEL: f32 = 0.25;
 /// Maximum pushers per frame (grass_push.wgsl).
 pub const MAX_PUSHERS: usize = 8;
@@ -514,6 +517,7 @@ impl Renderer {
             wind_time: 0.0,
             pushers: Vec::new(),
             push_time: None,
+            impulses: Vec::new(),
             rock_cover: cover_buffer(d, 0),
             rock_cover_n: 0,
             profiler,
@@ -1374,6 +1378,15 @@ impl Renderer {
         self.pushers = pushers.iter().take(MAX_PUSHERS).copied().collect();
     }
 
+    /// Disturb the grass once (ADR-030): blades within `radius` m of (x, z) get a velocity kick `kick` (tip lean per
+    /// second) outward from the centre, then spring back with a little overshoot. For tools: brush dabs, undo/redo,
+    /// placing props and trees. Queued for the next frame; beyond `MAX_PUSHERS` per frame, later ones are dropped.
+    pub fn disturb_grass(&mut self, x: f32, z: f32, radius: f32, kick: f32) {
+        if self.impulses.len() < MAX_PUSHERS {
+            self.impulses.push([x, z, radius, kick]);
+        }
+    }
+
     /// Brush cursor ring drawn on surfaces: (world x, z, radius), or `None` to hide it.
     pub fn set_brush(&mut self, brush: Option<[f32; 3]>) {
         self.brush = brush;
@@ -1664,13 +1677,20 @@ impl Renderer {
             for (dst, src) in pushers.iter_mut().zip(&self.pushers) {
                 *dst = *src;
             }
+            let mut impulses = [[0.0; 4]; MAX_PUSHERS];
+            for (dst, src) in impulses.iter_mut().zip(&self.impulses) {
+                *dst = *src;
+            }
+            let n_impulses = self.impulses.len();
+            self.impulses.clear();
             let push_area =
                 [origin[0] as f32 * PUSH_TEXEL, origin[1] as f32 * PUSH_TEXEL, PUSH_TEXEL, PUSH_N as f32];
             let pu = PushUniforms {
                 area: push_area,
                 shift: [shift[0] as f32, shift[1] as f32, dt, if still { 1.0 } else { 0.0 }],
-                count: [self.pushers.len() as f32, 0.0, 0.0, 0.0],
+                count: [self.pushers.len() as f32, n_impulses as f32, 0.0, 0.0],
                 pushers,
+                impulses,
             };
             ctx.queue.write_buffer(&g.push_uniforms, 0, bytemuck::bytes_of(&pu));
             let (prev, cur) = (g.push_cur.get(), 1 - g.push_cur.get());

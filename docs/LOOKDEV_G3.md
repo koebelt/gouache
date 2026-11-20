@@ -135,3 +135,8 @@ density. Next: far flowers as speckle, so drifts don't end at 48 m.
 docs/shots/g3/far_flowers.png: g3_far_grass_high before | after (drifts continue as speckle over the far ridges) | low
 view (speckle lines the horizon). First try (rate 9, size 0.35) read thinner than the near drifts it continues →
 rate 16, size 0.42.
+
+## Tools disturb the grass (2026-11-20, ADR-030)
+docs/shots/g3/grass_disturb.png (bookmark `g3_disturb`, a kick of 5 over 2.5 m at (1, 9)): none | 0.05 | 0.25 | 0.5 |
+0.9 | 1.6 s — the grass fans outward (flowers tip away), swings back past rest, settles. Reads more strongly moving (in
+the editor) than in stills; kicks raised 3.5 → 5 after the first look.

@@ -6,8 +6,11 @@
 struct PushUniforms {
     area: vec4<f32>,          // origin x, origin z, texel (m), texels per side
     shift: vec4<f32>,         // previous-state offset in texels (x, z), dt (s), settle (1 = jump to the goal)
-    count: vec4<f32>,         // x number of pushers
+    count: vec4<f32>,         // x number of pushers, y number of impulses
     pushers: array<vec4<f32>, 8>, // x, y, z, radius (m)
+    // Disturbances (ADR-030): x, z, radius (m), kick (velocity of the tip lean, 1/s) outward from the centre this
+    // frame. Tools (brush strokes, undo/redo, placing props) flick the grass away; the spring brings it back.
+    impulses: array<vec4<f32>, 8>,
 };
 
 @group(0) @binding(0) var<uniform> pu: PushUniforms;
@@ -60,6 +63,21 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             disp += vel * h;
         }
     }
+    // Tool disturbances: a velocity kick outward from each centre, strongest over the inner disc, fading at the rim
+    // (and toward the very centre, where "outward" has no direction). Still frames ignore them (they settle).
+    if (pu.shift.w < 0.5) {
+        for (var k = 0u; k < u32(pu.count.y); k++) {
+            let im = pu.impulses[k];
+            let d = xz - im.xy;
+            let dist = length(d);
+            let r = max(im.z, 0.1);
+            let f = (1.0 - smoothstep(0.6 * r, 1.15 * r, dist)) * smoothstep(0.0, 0.25 * r, dist);
+            vel += d / max(dist, 1e-4) * im.w * f;
+        }
+    }
+    // Never lay a blade past flat.
+    let dl = length(disp);
+    if (dl > 1.6) { disp *= 1.6 / dl; }
     if (dot(disp, disp) < 1e-6 && dot(vel, vel) < 1e-6) {
         disp = vec2(0.0);
         vel = vec2(0.0);

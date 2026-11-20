@@ -336,8 +336,35 @@ pub(crate) fn render_shot(
         anyhow::ensure!(v.len() == 3, "GOUACHE_BRUSH needs x,z,r");
         r.set_brush(Some([v[0], v[1], v[2]]));
     }
-    for i in 0..frames.max(1) {
-        r.render(&ctx, camera, &look, true, i as f32 / 60.0);
+    // GOUACHE_DISTURB="x,z,radius,kick" + GOUACHE_DISTURB_AT=seconds: a tool disturbance (ADR-030) at t = 0 and a
+    // live (non-still) 60 fps sequence up to that moment, captured mid-motion (still frames would settle the grass).
+    let disturb = match std::env::var("GOUACHE_DISTURB") {
+        Ok(v) => {
+            let p: Vec<f32> = v
+                .split(',')
+                .map(|x| x.trim().parse())
+                .collect::<Result<_, _>>()
+                .context("GOUACHE_DISTURB")?;
+            anyhow::ensure!(p.len() == 4, "GOUACHE_DISTURB needs x,z,radius,kick");
+            let at: f32 =
+                std::env::var("GOUACHE_DISTURB_AT").ok().and_then(|v| v.parse().ok()).unwrap_or(0.25);
+            Some((p, at))
+        }
+        Err(_) => None,
+    };
+    if let Some((p, at)) = disturb {
+        let t0 = std::env::var("GOUACHE_WIND_TIME").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0f32);
+        let n = (at * 60.0).round() as u32;
+        r.render(&ctx, camera, &look, false, t0);
+        r.disturb_grass(p[0], p[1], p[2], p[3]);
+        // Live frames only (a still frame settles the push field); the static camera still accumulates under TAA.
+        for i in 1..=n.max(1) {
+            r.render(&ctx, camera, &look, false, t0 + i as f32 / 60.0);
+        }
+    } else {
+        for i in 0..frames.max(1) {
+            r.render(&ctx, camera, &look, true, i as f32 / 60.0);
+        }
     }
     ctx.wait_idle();
     let t_render = t0.elapsed();
