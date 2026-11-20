@@ -20,20 +20,7 @@ struct VsOut {
 // 7 orange cup poppy. Ground plants (ADR-027, chosen by rules, not drifts): 8 clover · 9 fern. Linear colours.
 const SPECIES: u32 = 10u;
 
-fn petal_color(s: u32) -> vec3<f32> {
-    switch s {
-        case 0u: { return vec3(0.93, 0.91, 0.88); }
-        case 1u: { return vec3(0.95, 0.74, 0.1); }
-        case 2u: { return vec3(0.86, 0.16, 0.07); }
-        case 3u: { return vec3(0.42, 0.28, 0.72); }
-        case 4u: { return vec3(0.95, 0.52, 0.58); }
-        case 5u: { return vec3(0.97, 0.72, 0.78); }
-        case 6u: { return vec3(0.3, 0.32, 0.8); }
-        case 8u: { return vec3(0.1, 0.26, 0.04); }
-        case 9u: { return vec3(0.17, 0.38, 0.07); }
-        default: { return vec3(0.98, 0.5, 0.1); }
-    }
-}
+// petal_color: grass_common.wgsl (shared with the far speckles, ADR-029).
 
 fn centre_color(s: u32) -> vec3<f32> {
     switch s {

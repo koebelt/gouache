@@ -55,6 +55,24 @@ fn attr_at(xz: vec2<f32>) -> vec4<f32> {
     return mix(mix(a, b, c.z), mix(d, e, c.z), c.w);
 }
 
+// Meadow flower drifts (ADR-026/027): 2-octave noise over ~12 m (values mostly 0.3-0.7); `coverage` moves the
+// threshold through that range; dry and wet ground carry fewer. Shared by the flowers and the far speckles (ADR-029).
+fn flower_drift(xz: vec2<f32>, at: vec4<f32>) -> f32 {
+    let n = 0.65 * vnoise(xz / 12.0, 0x51u) + 0.35 * vnoise(xz / 4.0, 0x52u);
+    let cov = gu.flowers.y;
+    return smoothstep(0.66 - 0.36 * cov, 0.74 - 0.3 * cov, n) * (1.0 - 0.7 * max(at.b, at.g));
+}
+
+// Mixed drifts (flowers v2, ref 03): each 9 m lattice cell picks three of the 8 species (45/30/25 %); 10 % strays.
+fn meadow_species(xz: vec2<f32>, h0: u32) -> u32 {
+    let ch = ghash2(vec2<i32>(floor(xz / 9.0)), 0x5eu);
+    let r3 = g01(ghash(h0 ^ 0x9u));
+    let slot = select(select(2u, 1u, r3 < 0.75), 0u, r3 < 0.45);
+    var species = (ch >> (slot * 3u)) % 8u;
+    if (g01(ghash(h0 ^ 0xau)) < 0.1) { species = ghash(h0 ^ 0xbu) % 8u; }
+    return species;
+}
+
 // Clover patches (ADR-027): low-frequency noise on ordinary ground (not wet, not dry, not trampled); inside a patch
 // the grass is short and clover rosettes carpet the ground. Shared by the blade and the flower spawns.
 fn clover_patch(xz: vec2<f32>, at: vec4<f32>) -> f32 {
@@ -276,17 +294,8 @@ fn spawn_flowers(@builtin(global_invocation_id) gid: vec3<u32>) {
         // stems would poke through), in drifts: 2-octave noise over ~12 m (values mostly 0.3-0.7); `coverage` moves
         // the threshold through that range. Mown grass has no flowers; dry and wet ground fewer.
         if (f.a < 0.85 || scale < 0.35) { return; }
-        let n = 0.65 * vnoise(xz / 12.0, 0x51u) + 0.35 * vnoise(xz / 4.0, 0x52u);
-        let cov = gu.flowers.y;
-        let drift = smoothstep(0.66 - 0.36 * cov, 0.74 - 0.3 * cov, n) * (1.0 - 0.7 * max(at.b, at.g));
-        if (g01(ghash(h0 ^ 0x78u)) >= f.a * drift * lod * 0.8) { return; }
-        // Mixed drifts (flowers v2, ref 03): each 9 m lattice cell picks three of the 8 species (weighted toward the
-        // first) and its flowers mix them; 10 % strays of any species.
-        let ch = ghash2(vec2<i32>(floor(xz / 9.0)), 0x5eu);
-        let r3 = g01(ghash(h0 ^ 0x9u));
-        let slot = select(select(2u, 1u, r3 < 0.75), 0u, r3 < 0.45);
-        species = (ch >> (slot * 3u)) % 8u;
-        if (g01(ghash(h0 ^ 0xau)) < 0.1) { species = ghash(h0 ^ 0xbu) % 8u; }
+        if (g01(ghash(h0 ^ 0x78u)) >= f.a * flower_drift(xz, at) * lod * 0.8) { return; }
+        species = meadow_species(xz, h0);
     }
     // Frustum cull.
     let y = height_at(xz);
@@ -434,4 +443,32 @@ fn spawn_tuft(xz: vec2<f32>, h0: u32, l: u32, width: f32) {
     b.yaw = yaw + 1.5707963;
     b.seed = ghash(h0 ^ 0x1u);
     emit_tuft(b);
+    // Far flowers (ADR-029): where a meadow drift continues past the flower range, a speckle in the drift's petal
+    // colour sits among the card tips — a short, wide 2-segment blade (a few px far away). Same drift, species mix and
+    // rules as the flowers (full meadow, not mown, thinner on dry/wet ground); grows in with the ring weight, i.e.
+    // exactly where the flowers thin out. Coverage ≈ the flowers' (fewer, larger speckles in coarse rings).
+    if (f.a < 0.85 || scale < 0.35) { return; }
+    let p = min(1.0, SPECKLE_RATE * f.a * flower_drift(xz, at) * width * width);
+    let hs = ghash(h0 ^ 0x5bu);
+    if (g01(hs) >= p) { return; }
+    let species = meadow_species(xz, hs);
+    let size = SPECKLE_SIZE * max(width, 0.25);
+    var sp: Blade;
+    let off = (vec2(g01(ghash(hs ^ 0x1u)), g01(ghash(hs ^ 0x2u))) - 0.5) * width;
+    let sxz = xz + off;
+    sp.pos = vec3(sxz.x, y + height * 0.9, sxz.y);
+    sp.height = size * grow;
+    sp.width = size * 1.3;
+    sp.yaw = g01(ghash(hs ^ 0x3u)) * 6.2831853;
+    // The blade shading brightens tips (tip_light) and darkens roots: pre-divide so the speckle averages the petal.
+    sp.tint = pack_tint(petal_color(species) / max(gu.look.x * 0.75, 0.5), false);
+    sp.seed = hs;
+    sp.bend = wind.bend.xz * 0.6;
+    sp.gust = 0.0;
+    sp.pushed = 0.0;
+    emit_tuft(sp);
 }
+
+// Far flower speckles: size (× card width) and rate (keep probability per card-width² at full drift) (ADR-029).
+const SPECKLE_SIZE: f32 = 0.42;
+const SPECKLE_RATE: f32 = 16.0;

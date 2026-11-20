@@ -523,3 +523,19 @@ g3_far_grass_high 14.80 → 15.43 ms. Views without ground past the blades uncha
 `stability` on g3_far_grass_high within noise of before.
 **Not yet.** Flowers stop at the blade end (far drifts should become colour speckle/patches); reeds and ferns have no
 far form; beyond the diorama edge fade (~70 m from the scene centre) tufts are spent on fogged ground.
+
+## ADR-029 Far flowers as speckle on the tuft rings (accepted, 2026-11-20)
+**Context.** User: "do the far flowers as speckle". Flower drifts ended with the flower range (48 m × zoom) while
+far grass (ADR-028) continued, so meadows went plain green beyond it.
+**Decision.** Each tuft candidate may also emit a *speckle*: a short, wide 2-segment blade (0.42 × card width, ≥ ~10
+cm) in a species' petal colour, sitting at 90 % of the tuft height, appended to the tuft list (no new pipeline or
+buffer). Same placement as the flowers: shared `flower_drift` (drift noise, coverage, dry/wet thinning) and
+`meadow_species` (per-9 m cell mix + strays) functions, full meadow only, not mown; keep probability
+16 × density × drift × width² (coverage ≈ the flowers', fewer and larger in coarse rings); it grows in with the ring
+weight, i.e. exactly where the flowers thin out, so drifts continue without a seam. `petal_color` moved to
+grass_common.wgsl (shared with flowers.wgsl). Tint is pre-divided by the blade tip lightening so a speckle averages
+to the petal colour.
+**Effect.** Interleaved 1080p `--steady` vs the previous commit: g3_far_grass_high p50 15.28 → 15.54 ms, overview
+13.69 → 13.66; other views unchanged (ΔE ≤ 0.012); `stability` within noise (orbit 0.0408 → 0.0415).
+**Not yet.** Speckles are flat colour (no centre); species with tiny heads (bluebell, lavender) get the same speckle
+size as broad ones.

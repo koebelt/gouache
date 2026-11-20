@@ -130,3 +130,8 @@ docs/shots/g3/far_grass.png: high view before | after | tufts tinted magenta; lo
 The bald, smooth far hill becomes grass; the blade→tuft handoff is not visible. Found: v1 cards up to 1.3 m wide read
 as triangles on the hill silhouette → width capped at 0.5 m, more pairs per cell; cards overhung the path → footprint
 density. Next: far flowers as speckle, so drifts don't end at 48 m.
+
+## Far flowers as speckle (2026-11-20, ADR-029)
+docs/shots/g3/far_flowers.png: g3_far_grass_high before | after (drifts continue as speckle over the far ridges) | low
+view (speckle lines the horizon). First try (rate 9, size 0.35) read thinner than the near drifts it continues →
+rate 16, size 0.42.

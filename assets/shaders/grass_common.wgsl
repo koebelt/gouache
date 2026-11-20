@@ -69,6 +69,22 @@ fn g01(v: u32) -> f32 {
     return f32(v >> 8u) * (1.0 / 16777216.0);
 }
 
+// ---- Flower species (flowers.wgsl, ADR-026/027): petal colours (linear), shared with the far speckles (ADR-029).
+fn petal_color(s: u32) -> vec3<f32> {
+    switch s {
+        case 0u: { return vec3(0.93, 0.91, 0.88); }
+        case 1u: { return vec3(0.95, 0.74, 0.1); }
+        case 2u: { return vec3(0.86, 0.16, 0.07); }
+        case 3u: { return vec3(0.42, 0.28, 0.72); }
+        case 4u: { return vec3(0.95, 0.52, 0.58); }
+        case 5u: { return vec3(0.97, 0.72, 0.78); }
+        case 6u: { return vec3(0.3, 0.32, 0.8); }
+        case 8u: { return vec3(0.1, 0.26, 0.04); }
+        case 9u: { return vec3(0.17, 0.38, 0.07); }
+        default: { return vec3(0.98, 0.5, 0.1); }
+    }
+}
+
 // ---- Foliage wind (ADR-018): one field for every plant, so grass, flowers (and later bushes and trees) move together.
 
 // Smooth 2D value noise in [0, 1].
