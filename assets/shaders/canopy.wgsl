@@ -346,7 +346,9 @@ fn fs(i: VsOut) -> GOut {
     if (textureSampleLevel(t_leaf, s_leaf, leaf_coord(i.uv, i.kind), 0.0).r < 0.5) { discard; }
     var o: GOut;
     o.albedo = vec4(clamp(i.color, vec3(0.0), vec3(1.0)), i.ao);
-    o.normal = vec4(normalize(i.normal), 0.75);
+    // Translucency 0.75 tags canopy leaves (soft, lifted self-shadow in lighting.wgsl, ADR-040); fallen leaves (kind
+    // bit 12) are ordinary foliage on the ground.
+    o.normal = vec4(normalize(i.normal), select(0.75, 0.55, ((i.kind >> 12u) & 1u) == 1u));
     return o;
 }
 

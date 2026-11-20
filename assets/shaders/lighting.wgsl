@@ -98,7 +98,11 @@ fn pcss(tex: texture_depth_2d, tmin: texture_2d<f32>, vp: mat4x4<f32>, size: f32
     let dist_m = (z - avg) * range_m;
     // Penumbra grows with blocker distance (sun angular radius scaled by artistic softness).
     // Contact hardening: near the contact point dist_m -> 0 and the penumbra shrinks to a few texels.
-    let pen_m = clamp(dist_m * tan(frame.sun_dir.w) * frame.shadow.z, texel * 2.0, max_pen_m);
+    // Tree canopies (ADR-040): light scatters through a crown, so its self-shadow has a wide minimum penumbra (soft
+    // gradients, not leaf-shaped blotches).
+    var min_pen = texel * 2.0;
+    if (canopy_soft) { min_pen = max(min_pen, CANOPY_MIN_PEN); }
+    let pen_m = clamp(dist_m * tan(frame.sun_dir.w) * frame.shadow.z, min_pen, max_pen_m);
     let filt_uv = pen_m / size;
     var lit = 0.0;
     for (var i = 0u; i < PCSS_FILTER_TAPS; i++) {
@@ -110,6 +114,15 @@ fn pcss(tex: texture_depth_2d, tmin: texture_2d<f32>, vp: mat4x4<f32>, size: f32
 
 // Sun visibility: the near cascade (fine detail around the focus) blended into the scene cascade at its border.
 // Inside the near cascade (weight 1) the scene cascade is not evaluated at all (ADR-025).
+// Canopy pixels (translucency tag 0.75, canopy.wgsl): soft and lifted self-shadow (ADR-040).
+const CANOPY_MIN_PEN: f32 = 0.9;
+const CANOPY_SHADOW_FLOOR: f32 = 0.45;
+var<private> canopy_soft: bool = false;
+
+fn is_canopy(translucency: f32) -> bool {
+    return abs(translucency - 0.75) < 0.02;
+}
+
 fn sun_shadow(world: vec3<f32>, n: vec3<f32>, noise: f32, foliage: bool) -> f32 {
     var near = vec2(1.0, 0.0);
     if (frame.shadow_near.w >= 0.5) {
@@ -198,9 +211,12 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let noise = fract(ign(vec2<f32>(gid.xy)) + frame.jitter.z * 0.618034);
 
     let ndl = dot(n, sun);
-    let shadow = sun_shadow(world, n, noise, translucency > 0.5);
+    canopy_soft = is_canopy(translucency);
+    var shadow = sun_shadow(world, n, noise, translucency > 0.5);
+    // Leaves in their own crown's shade still get scattered sunlight: a floor instead of full darkness.
+    if (canopy_soft) { shadow = mix(CANOPY_SHADOW_FLOOR, 1.0, shadow); }
     let direct = sun_rad / PI * max(ndl, 0.0) * shadow;
-    let back = sun_rad / PI * max(-ndl, 0.0) * shadow * translucency * 0.8;
+    let back = sun_rad / PI * max(-ndl, 0.0) * shadow * translucency * select(0.8, 1.0, canopy_soft);
 
     // GTAO runs at half resolution (as in TG); bilateral upsample.
     let ao_s = upsample_half(t_ao, px, view_z, n, grazing);

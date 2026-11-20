@@ -720,3 +720,11 @@ five leaf shapes. (2) Camera pass: shell cards on the far side of a crown (dot(d
 the near side hides them; inner cards and the silhouette band stay; shadows keep every card.
 **Effect.** g4_forest 24.5 → 20.7 ms, g4_trees_low 18.0 → 16.2, g4_trees 15.9 → 15.2; canopy G-buffer slot
 2.6 → 1.6 ms (low view), 5.8 → 3.2 ms (forest). Images mean ΔE 0.29-0.44 (species, low view, forest).
+
+## ADR-040 Softer, lighter canopy self-shadow (accepted, 2026-11-20)
+**Context.** User: "can the leaves' own shadow be softer and lighter?"
+**Decision.** Canopy pixels (G-buffer translucency 0.75, unique to canopy cards; fallen leaves now tag 0.55) get a
+0.9 m minimum PCSS penumbra (soft gradients instead of leaf-shaped blotches) and a shadow floor of 0.45 (sunlight
+scattered through the crown), back-lit translucency 0.8 → 1.0. Grass, flowers, litter, ground and solids unchanged;
+ground shadows under trees unchanged.
+**Evidence.** docs/shots/g4/canopy_soft_shadow.png (before | after). G1 and meadow views ΔE ≈ 0 (no canopy).
