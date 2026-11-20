@@ -17,8 +17,8 @@ struct VsOut {
 
 // Species (flowers v2, ref 03: broad soft cup-shaped heads in pastel pink, peach, orange, white):
 // 0 daisy · 1 buttercup · 2 poppy · 3 lavender spike · 4 wild rose · 5 pink anemone · 6 bluebell (nodding) ·
-// 7 orange cup poppy. Linear colours.
-const SPECIES: u32 = 8u;
+// 7 orange cup poppy. Ground plants (ADR-027, chosen by rules, not drifts): 8 clover · 9 fern. Linear colours.
+const SPECIES: u32 = 10u;
 
 fn petal_color(s: u32) -> vec3<f32> {
     switch s {
@@ -29,6 +29,8 @@ fn petal_color(s: u32) -> vec3<f32> {
         case 4u: { return vec3(0.95, 0.52, 0.58); }
         case 5u: { return vec3(0.97, 0.72, 0.78); }
         case 6u: { return vec3(0.3, 0.32, 0.8); }
+        case 8u: { return vec3(0.1, 0.26, 0.04); }
+        case 9u: { return vec3(0.17, 0.38, 0.07); }
         default: { return vec3(0.98, 0.5, 0.1); }
     }
 }
@@ -42,30 +44,36 @@ fn centre_color(s: u32) -> vec3<f32> {
         case 4u: { return vec3(0.95, 0.8, 0.25); }
         case 5u: { return vec3(0.98, 0.95, 0.9); }
         case 6u: { return vec3(0.2, 0.2, 0.6); }
+        case 8u: { return vec3(0.2, 0.36, 0.1); }
+        case 9u: { return vec3(0.07, 0.17, 0.03); }
         default: { return vec3(0.95, 0.3, 0.05); }
     }
 }
 
 // Head shape per species: petal count, radius scale (× flower size), cup (lift of the rim along the head normal,
-// × radius), petal width (× the even share of the circle; > 1 overlaps), nodding (head turns down: bells).
+// × radius), petal width (× the even share of the circle; > 1 overlaps), nodding (head turns down: bells), arch
+// (a petal rises through its shoulders and falls to its tip: fern fronds).
 struct HeadShape {
     petals: u32,
     scale: f32,
     cup: f32,
     width: f32,
     nod: f32,
+    arch: f32,
 };
 
 fn head_shape(s: u32) -> HeadShape {
     switch s {
-        case 0u: { return HeadShape(8u, 1.0, 0.12, 0.85, 0.0); }
-        case 1u: { return HeadShape(5u, 0.75, 0.55, 1.15, 0.0); }
-        case 2u: { return HeadShape(4u, 1.45, 0.45, 1.35, 0.0); }
-        case 3u: { return HeadShape(8u, 0.4, 1.2, 0.6, 0.0); }
-        case 4u: { return HeadShape(5u, 1.3, 0.3, 1.3, 0.0); }
-        case 5u: { return HeadShape(6u, 1.2, 0.35, 1.15, 0.0); }
-        case 6u: { return HeadShape(6u, 0.6, 1.4, 1.1, 1.0); }
-        default: { return HeadShape(4u, 1.25, 0.65, 1.3, 0.0); }
+        case 0u: { return HeadShape(8u, 1.0, 0.12, 0.85, 0.0, 0.0); }
+        case 1u: { return HeadShape(5u, 0.75, 0.55, 1.15, 0.0, 0.0); }
+        case 2u: { return HeadShape(4u, 1.45, 0.45, 1.35, 0.0, 0.0); }
+        case 3u: { return HeadShape(8u, 0.4, 1.2, 0.6, 0.0, 0.0); }
+        case 4u: { return HeadShape(5u, 1.3, 0.3, 1.3, 0.0, 0.0); }
+        case 5u: { return HeadShape(6u, 1.2, 0.35, 1.15, 0.0, 0.0); }
+        case 6u: { return HeadShape(6u, 0.6, 1.4, 1.1, 1.0, 0.0); }
+        case 8u: { return HeadShape(3u, 0.9, 0.1, 1.1, 0.0, 0.0); }
+        case 9u: { return HeadShape(7u, 6.5, -0.3, 0.4, 0.0, 0.9); }
+        default: { return HeadShape(4u, 1.25, 0.65, 1.3, 0.0, 0.0); }
     }
 }
 
@@ -129,7 +137,60 @@ fn head_basis(n: vec3<f32>) -> mat2x3<f32> {
     return mat2x3<f32>(b1, cross(n, b1));
 }
 
+// Fern (species 9, ADR-027): 6 fronds from the ground, each an arching spine (rises, curves over, droops at the tip)
+// carrying 3 leaflet triangles per side and a tip triangle: a comb outline, the fern's signature. Uses all 138
+// vertices of the flower draw (6 × 7 triangles = 126; the rest collapse).
+fn fern_point(f: Flower, vid: u32) -> FlowerPoint {
+    var o: FlowerPoint;
+    let frond = vid / 21u;
+    if (frond >= 6u) {
+        o.p = vec3(0.0);
+        o.n = vec3(0.0, 1.0, 0.0);
+        o.c = vec3(0.0);
+        return o;
+    }
+    let tri = (vid % 21u) / 3u;
+    let corner = vid % 3u;
+    let a = f.yaw + f32(frond) * 1.0471976 + (g01(f.seed ^ (0x90u + frond)) - 0.5) * 0.5;
+    let out = vec3(cos(a), 0.0, sin(a));
+    let perp = vec3(-out.z, 0.0, out.x);
+    let len = f.size * mix(5.5, 7.5, g01(f.seed ^ (0x98u + frond)));
+    let rise = mix(0.55, 0.9, g01(f.seed ^ (0xa0u + frond)));
+    let wind = vec3(f.bend.x, 0.0, f.bend.y);
+    // Spine point at u ∈ [0, 1]: out and up, the top arching over and the tip drooping.
+    var u = 0.0;
+    var side = 0.0;
+    switch tri {
+        case 6u: {
+            // Tip: a narrow triangle beyond the last leaflet pair.
+            u = select(select(0.78, 0.78, corner == 0u), 1.0, corner == 1u);
+            side = select(select(0.5, -0.5, corner == 0u), 0.0, corner == 1u);
+        }
+        default: {
+            let seg = tri / 2u;
+            let s = select(1.0, -1.0, (tri & 1u) == 1u);
+            let u0 = f32(seg) / 3.0 * 0.78;
+            let u1 = f32(seg + 1u) / 3.0 * 0.78;
+            switch corner {
+                case 0u: { u = u0; }
+                case 1u: { u = u1; }
+                default: { u = mix(u0, u1, 0.75); side = s * 1.6; }
+            }
+        }
+    }
+    let spine = f.pos + out * len * u + vec3(0.0, len * rise * sin(3.14159 * u * 0.85) - len * 0.15 * u * u, 0.0)
+        + wind * len * u * u;
+    // Leaflets shorten toward the tip.
+    let w = len * 0.13 * (1.0 - 0.6 * u);
+    o.p = spine + perp * side * w;
+    o.n = normalize(vec3(0.0, 1.0, 0.0) + out * (u - 0.45) * 1.2);
+    let base_c = centre_color(9u);
+    o.c = mix(base_c, petal_color(9u), smoothstep(0.0, 0.6, u)) * mix(0.9, 1.1, g01(f.seed ^ 0x9fu));
+    return o;
+}
+
 fn flower_point(f: Flower, vid: u32, for_shadow: bool) -> FlowerPoint {
+    if (f.species == 9u) { return fern_point(f, vid); }
     var o: FlowerPoint;
     let st = stem_of(f);
     // Ribbons face the camera, or the sun when drawn into the shadow map (and are at least 1.5 shadow texels wide).
@@ -157,6 +218,13 @@ fn flower_point(f: Flower, vid: u32, for_shadow: bool) -> FlowerPoint {
     }
     // Two broad basal leaves arching out from the foot of the stem (ovate: a diamond with a raised midrib).
     if (vid < HEAD_START) {
+        if (f.species >= 8u) {
+            // Clover and ferns have no basal leaves (their heads are the leaves).
+            o.p = vec3(0.0);
+            o.n = vec3(0.0, 1.0, 0.0);
+            o.c = vec3(0.0);
+            return o;
+        }
         let j = vid - STEM_VERTS;
         let leaf = j / 6u;
         let base = bez(st, 0.03 + 0.05 * f32(leaf));
@@ -223,7 +291,7 @@ fn flower_point(f: Flower, vid: u32, for_shadow: bool) -> FlowerPoint {
         let dir = bs[0] * cos(ang) + bs[1] * sin(ang);
         let rr = rim_r[i] * radius * mix(0.9, 1.1, g01(f.seed ^ (0x80u + k)));
         t = rim_r[i];
-        o.p = centre + dir * rr + hn * radius * cup * t * t;
+        o.p = centre + dir * rr + hn * radius * (cup * t * t + hs.arch * 4.0 * t * (1.0 - t));
         o.n = normalize(hn - dir * 2.0 * cup * t * 0.6);
     }
     let tint = 1.0 + (g01(f.seed ^ 0x91u) - 0.5) * 0.18;

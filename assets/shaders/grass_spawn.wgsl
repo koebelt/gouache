@@ -25,8 +25,9 @@ struct Args {
 @group(0) @binding(12) var<storage, read_write> args_far: Args;
 // Push field (ADR-021): xy = horizontal displacement of a plant's top per unit height, zw = its velocity.
 @group(0) @binding(8) var t_push: texture_2d<f32>;
-// Grass brush: blade height scale per terrain sample (r = scale / GRASS_HEIGHT_MAX).
-@group(0) @binding(9) var t_hscale: texture_2d<f32>;
+// Grass attributes per terrain sample (ADR-022, ADR-027): r = blade height scale / GRASS_HEIGHT_MAX (grass brush),
+// g = moisture, b = dryness, a = path proximity (CPU rules, gouache_procgen::grass).
+@group(0) @binding(9) var t_attr: texture_2d<f32>;
 
 const GRASS_HEIGHT_MAX: f32 = 2.5; // gouache_procgen::GRASS_HEIGHT_MAX
 // Blades shorter than this on screen (px) use the 2-segment far list.
@@ -44,14 +45,32 @@ fn rock_cover_at(xz: vec2<f32>) -> f32 {
     return f32(rock_cover[i.y * n + i.x]) * 0.001;
 }
 
-fn hscale_at(xz: vec2<f32>) -> f32 {
+fn attr_at(xz: vec2<f32>) -> vec4<f32> {
     let c = texel(xz);
     let i = vec2<i32>(c.xy);
-    let a = textureLoad(t_hscale, i, 0).r;
-    let b = textureLoad(t_hscale, i + vec2(1, 0), 0).r;
-    let d = textureLoad(t_hscale, i + vec2(0, 1), 0).r;
-    let e = textureLoad(t_hscale, i + vec2(1, 1), 0).r;
-    return mix(mix(a, b, c.z), mix(d, e, c.z), c.w) * GRASS_HEIGHT_MAX;
+    let a = textureLoad(t_attr, i, 0);
+    let b = textureLoad(t_attr, i + vec2(1, 0), 0);
+    let d = textureLoad(t_attr, i + vec2(0, 1), 0);
+    let e = textureLoad(t_attr, i + vec2(1, 1), 0);
+    return mix(mix(a, b, c.z), mix(d, e, c.z), c.w);
+}
+
+// Clover patches (ADR-027): low-frequency noise on ordinary ground (not wet, not dry, not trampled); inside a patch
+// the grass is short and clover rosettes carpet the ground. Shared by the blade and the flower spawns.
+fn clover_patch(xz: vec2<f32>, at: vec4<f32>) -> f32 {
+    let n = 0.7 * vnoise(xz / 6.0, 0x53u) + 0.3 * vnoise(xz / 2.0, 0x54u);
+    let ordinary = (1.0 - at.g) * (1.0 - at.b) * (1.0 - at.a);
+    return smoothstep(0.62, 0.7, n) * ordinary;
+}
+
+// Near rock (ferns grow at the foot of rocks): rock cover within ~1.5 m but not here.
+fn rock_foot(xz: vec2<f32>) -> f32 {
+    var m = 0.0;
+    for (var k = 0; k < 6; k++) {
+        let a = f32(k) * 1.0471976;
+        m = max(m, rock_cover_at(xz + vec2(cos(a), sin(a)) * 1.4));
+    }
+    return smoothstep(0.1, 0.4, m) * (1.0 - smoothstep(0.0, 0.05, rock_cover_at(xz)));
 }
 
 // Push displacement at `xz` (bilinear; zero outside the field).
@@ -95,8 +114,9 @@ fn field_at(xz: vec2<f32>) -> vec4<f32> {
     return mix(mix(a, b, c.z), mix(d, e, c.z), c.w);
 }
 
-fn pack_tint(c: vec3<f32>) -> u32 {
-    return pack4x8unorm(vec4(clamp(c, vec3(0.0), vec3(1.0)), 1.0));
+// Packed linear tint; alpha carries the blade variant (1 = reed: stiff, upright; grass.wgsl).
+fn pack_tint(c: vec3<f32>, reed: bool) -> u32 {
+    return pack4x8unorm(vec4(clamp(c, vec3(0.0), vec3(1.0)), select(0.0, 1.0, reed)));
 }
 
 @compute @workgroup_size(8, 8)
@@ -119,7 +139,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let f = field_at(xz);
     if (g01(ghash(h0 ^ 0x2c1bu)) >= f.a * keep_lod) { return; }
     let y = height_at(xz);
-    let scale = hscale_at(xz);
+    let at = attr_at(xz);
+    let scale = at.r * GRASS_HEIGHT_MAX;
     if (scale < 0.02) { return; } // mown to nothing
     if (rock_cover_at(xz) > 0.25) { return; } // under rock standing proud of the ground
     // Clump: nearest of the jittered points of a 1.6 m grid (3x3 search).
@@ -138,8 +159,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             if (dd < best) { best = dd; ch = hh; cpos = p; }
         }
     }
+    // Variants (ADR-027), decided per clump so they come in patches: reeds where the ground is wet (banks, hollows).
+    // Hollows reach moisture 0.5 at most, so reeds (> 0.55) mark water banks only.
+    let reed = g01(ghash(ch ^ 0x5u)) < smoothstep(0.55, 0.85, at.g) * 0.9;
     // Frustum cull (base and tip, with a margin).
-    let hmax = gu.shape.y * 1.6 * max(scale, 1.0);
+    let hmax = gu.shape.y * 1.6 * max(scale, 1.0) * select(1.0, 2.4, reed);
     let pb = frame.view_proj * vec4(xz.x, y, xz.y, 1.0);
     let pt = frame.view_proj * vec4(xz.x, y + hmax, xz.y, 1.0);
     let m = 1.15;
@@ -154,14 +178,22 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     var height = mix(gu.shape.x, gu.shape.y, r) * clump_h * mix(0.97, 1.03, centre);
     height *= mix(0.6, 1.0, smoothstep(0.15, 0.6, f.a)); // sparse grass is short
     height *= scale; // grass brush
+    // Trampled beside paths, short in clover patches, a little shorter on dry ridges; reeds tower (~1.4 m).
+    height *= mix(1.0, 0.45, at.a) * mix(1.0, 0.25, clover_patch(xz, at)) * mix(1.0, 0.85, at.b);
+    if (reed) { height *= mix(2.0, 2.4, g01(ghash(h0 ^ 0x7au))); }
     height *= grow; // zoom LOD: blades dropped by the next level sink away
     let away = xz - cpos;
     let yaw_clump = atan2(away.y, away.x);
     let yaw = mix(g01(ghash(h0 ^ 0x99u)) * 6.2831853, yaw_clump, 0.55);
-    let width = gu.shape.z * mix(0.8, 1.2, g01(ghash(h0 ^ 0x5u))) * min(1.0 / sqrt(max(keep_lod, 0.1)), 2.5);
+    let width = gu.shape.z * mix(0.8, 1.2, g01(ghash(h0 ^ 0x5u))) * min(1.0 / sqrt(max(keep_lod, 0.1)), 2.5)
+        * select(1.0, 0.55, reed);
     let tone = 1.0 + (g01(ghash(ch ^ 0x11u)) - 0.5) * 2.0 * gu.look.z;
     let hue = (g01(ghash(ch ^ 0x22u)) - 0.5) * gu.look.z;
-    let tint = f.rgb * tone * vec3(1.0 - hue * 0.5, 1.0 + hue * 0.3, 1.0 - hue);
+    var tint = f.rgb * tone * vec3(1.0 - hue * 0.5, 1.0 + hue * 0.3, 1.0 - hue);
+    // Dry ground: straw (keeps the field's brightness, shifts the hue); reeds: deeper blue-green.
+    let lum = dot(tint, vec3(0.3, 0.55, 0.15));
+    tint = mix(tint, lum * vec3(1.45, 1.2, 0.6), smoothstep(0.2, 0.8, at.b) * 0.7);
+    if (reed) { tint = tint * vec3(0.62, 0.8, 0.72); }
     // On-screen height of the blade (px) picks its list.
     let ptip = frame.view_proj * vec4(xz.x, y + height, xz.y, 1.0);
     var far = false;
@@ -180,10 +212,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     b.height = height;
     b.yaw = yaw;
     b.width = width;
-    b.tint = pack_tint(tint);
+    b.tint = pack_tint(tint, reed);
     b.seed = h0;
     // Motion this frame: the world wind + the push field (pushed grass lies over, the wind still stirs it a little).
-    let wind = wind_at(xz, h0, 0.0, height);
+    let wind = wind_at(xz, h0, select(0.0, 0.55, reed), height);
     let push = push_at(xz);
     let pushed = clamp(length(push) / 1.2, 0.0, 1.0);
     b.bend = wind.bend.xz * (1.0 - 0.6 * pushed) + push;
@@ -225,35 +257,50 @@ fn spawn_flowers(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (d > gu.area.z) { return; }
     let lod = 1.0 - smoothstep(gu.lod.x, gu.lod.y, d);
     let f = field_at(xz);
-    // Only in full meadow: partial density marks rock fringes (whose surface overhangs the mask edge), banks and
-    // path edges, where tall stems would poke through.
-    if (f.a < 0.85) { return; }
-    // Drifts: 2-octave noise over ~12 m (values mostly 0.3-0.7); `coverage` moves the threshold through that range.
-    // Inside a drift ~half of the candidates flower (a few per m²), denser toward its centre.
-    let n = 0.65 * vnoise(xz / 12.0, 0x51u) + 0.35 * vnoise(xz / 4.0, 0x52u);
-    let cov = gu.flowers.y;
-    let drift = smoothstep(0.66 - 0.36 * cov, 0.74 - 0.3 * cov, n);
-    if (g01(ghash(h0 ^ 0x77u)) >= f.a * drift * lod * 0.8) { return; }
-    // Mown grass has no flowers; in tall grass the stems grow with it (heads stay just above the blades).
-    let scale = hscale_at(xz);
-    if (scale < 0.35 || rock_cover_at(xz) > 0.02) { return; }
+    if (f.a < 0.3) { return; }
+    let at = attr_at(xz);
+    let scale = at.r * GRASS_HEIGHT_MAX;
+    if (rock_cover_at(xz) > 0.02) { return; }
+    // Plant kind (ADR-027): ferns at the foot of rocks (moist helps), clover in its patches, else meadow flowers.
+    let pick = g01(ghash(h0 ^ 0x77u));
+    // Ferns like shade and some moisture at the foot of rocks, not waterlogged banks (reeds' ground).
+    let fern = rock_foot(xz) * (0.55 + 0.45 * at.g) * (1.0 - smoothstep(0.5, 0.8, at.g));
+    let clover = clover_patch(xz, at);
+    var species = 0u;
+    if (pick < fern * 0.6 * lod) {
+        species = 9u;
+    } else if (pick < clover * 0.85 * lod && scale >= 0.2) {
+        species = 8u;
+    } else {
+        // Meadow flowers only in full meadow (partial density marks rock fringes, banks and path edges, where tall
+        // stems would poke through), in drifts: 2-octave noise over ~12 m (values mostly 0.3-0.7); `coverage` moves
+        // the threshold through that range. Mown grass has no flowers; dry and wet ground fewer.
+        if (f.a < 0.85 || scale < 0.35) { return; }
+        let n = 0.65 * vnoise(xz / 12.0, 0x51u) + 0.35 * vnoise(xz / 4.0, 0x52u);
+        let cov = gu.flowers.y;
+        let drift = smoothstep(0.66 - 0.36 * cov, 0.74 - 0.3 * cov, n) * (1.0 - 0.7 * max(at.b, at.g));
+        if (g01(ghash(h0 ^ 0x78u)) >= f.a * drift * lod * 0.8) { return; }
+        // Mixed drifts (flowers v2, ref 03): each 9 m lattice cell picks three of the 8 species (weighted toward the
+        // first) and its flowers mix them; 10 % strays of any species.
+        let ch = ghash2(vec2<i32>(floor(xz / 9.0)), 0x5eu);
+        let r3 = g01(ghash(h0 ^ 0x9u));
+        let slot = select(select(2u, 1u, r3 < 0.75), 0u, r3 < 0.45);
+        species = (ch >> (slot * 3u)) % 8u;
+        if (g01(ghash(h0 ^ 0xau)) < 0.1) { species = ghash(h0 ^ 0xbu) % 8u; }
+    }
     // Frustum cull.
     let y = height_at(xz);
     let pb = frame.view_proj * vec4(xz.x, y, xz.y, 1.0);
     if (pb.w <= 0.0 || any(abs(pb.xy) > vec2(pb.w * 1.15))) { return; }
-    // Mixed drifts (flowers v2, ref 03): each 9 m lattice cell picks three of the 8 species (weighted toward the
-    // first) and its flowers mix them; 10 % strays of any species.
-    let ch = ghash2(vec2<i32>(floor(xz / 9.0)), 0x5eu);
-    let r3 = g01(ghash(h0 ^ 0x9u));
-    let slot = select(select(2u, 1u, r3 < 0.75), 0u, r3 < 0.45);
-    var species = (ch >> (slot * 3u)) % 8u;
-    if (g01(ghash(h0 ^ 0xau)) < 0.1) { species = ghash(h0 ^ 0xbu) % 8u; }
     let idx = atomicAdd(&fargs.instance_count, 1u);
     if (idx >= u32(gu.flowers.w)) { return; }
     var fl: Flower;
     fl.pos = vec3(xz.x, y, xz.y);
     fl.height = mix(gu.fsize.x, gu.fsize.y, g01(ghash(h0 ^ 0x1u))) * select(1.0, 1.5, species == 3u) * grow
         * max(scale, 0.6);
+    // Clover stands a hand high; a fern is a rosette at the ground (its fronds carry the height).
+    if (species == 8u) { fl.height = mix(0.07, 0.13, g01(ghash(h0 ^ 0x1u))) * grow; }
+    if (species == 9u) { fl.height = 0.04 * grow; }
     fl.yaw = g01(ghash(h0 ^ 0x2u)) * 6.2831853;
     fl.size = gu.flowers.z * mix(0.75, 1.25, g01(ghash(h0 ^ 0x3u)));
     fl.species = species;

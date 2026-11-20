@@ -22,6 +22,10 @@ pub struct GrassSpec {
     pub shore_thin: f32,
     /// Glade extent (m) the renderer covers.
     pub extent: f32,
+    /// Distance from water over which the ground is moist (m).
+    pub moist_reach: f32,
+    /// Distance beyond a path edge where grass is trampled short (m).
+    pub path_reach: f32,
 }
 
 impl Default for GrassSpec {
@@ -29,7 +33,14 @@ impl Default for GrassSpec {
         // Rock geometry may extend anywhere the mask is above zero (whole rocks, ADR-015 am. 4) but often sinks under
         // the ground there: the grass field removes grass only on certain rock; blades under the built rock surface are
         // culled on the GPU from the rock cover (ADR-023).
-        Self { enabled: true, rock_fade: [0.6, 0.9], shore_thin: 0.7, extent: 90.0 }
+        Self {
+            enabled: true,
+            rock_fade: [0.6, 0.9],
+            shore_thin: 0.7,
+            extent: 90.0,
+            moist_reach: 7.0,
+            path_reach: 1.5,
+        }
     }
 }
 
@@ -42,6 +53,12 @@ pub struct GrassSample {
     pub tint: [f32; 3],
     /// Blade height scale (× the look's blade length; grass brush, 1 by default).
     pub height: f32,
+    /// Moisture 0..1 (water banks within `moist_reach`, hollows): reeds grow where it is high (ADR-027).
+    pub moisture: f32,
+    /// Dryness 0..1 (convex ridges, steepish slopes): straw-tinted, shorter grass.
+    pub dryness: f32,
+    /// Path proximity 0..1 (1 at a path's edge): short trampled grass.
+    pub path_near: f32,
 }
 
 /// Rock dilation (samples): the renderer smooths the rock mask over about ±0.6 m before deciding where rock geometry
@@ -91,6 +108,7 @@ impl Heightfield {
         if !g.enabled {
             return GrassSample { height: 1.0, ..GrassSample::default() };
         }
+        let (moisture, dryness, path_near) = self.grass_climate(g, x, z, wx, wz);
         let rock = self.rock_at(&spec.rocks, wx, wz);
         let paint: f32 = self.paint.get(z * self.n + x).map_or(0.0, |p| p.iter().sum());
         let pad = pads.iter().map(|(fp, m)| fp.coverage(wx, wz, *m)).fold(0.0, f32::max);
@@ -107,7 +125,7 @@ impl Heightfield {
         let density = keep.iter().map(|k| k.clamp(0.0, 1.0)).product();
         let c = self.vertex(spec, x, z).color;
         let tint = [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0];
-        GrassSample { density, tint, height }
+        GrassSample { density, tint, height, moisture, dryness, path_near }
     }
 
     /// Grass field for an inclusive grid rectangle, row-major, packed for upload: sRGB tint in rgb, density in a.
@@ -150,22 +168,42 @@ impl Heightfield {
         out
     }
 
-    /// Blade height scales for an inclusive grid rectangle, row-major, packed for upload (R8: scale /
-    /// `GRASS_HEIGHT_MAX`).
-    pub fn grass_height_rect(&self, [x0, z0, x1, z1]: [usize; 4]) -> Vec<u8> {
+    /// Moisture, dryness and path proximity at grid sample (x, z) (ADR-027). Rules only, no parameters per stroke:
+    /// water banks and hollows are moist, convex ridges and steepish slopes are dry, grass beside paths is trampled.
+    fn grass_climate(&self, g: &GrassSpec, x: usize, z: usize, wx: f32, wz: f32) -> (f32, f32, f32) {
+        let h = self.h[z * self.n + x];
+        let (_, bank) = self.features.water_at(wx, wz, h, g.moist_reach);
+        // Curvature at the scale of hollows and ridges (~2 m), as the terrain colouring uses.
+        let r = (2.0 / self.cell).round().max(1.0) as isize;
+        let curv = self.curvature_at(x as isize, z as isize, r);
+        let moisture = bank.max(0.5 * smoothstep(0.03, 0.2, curv));
+        let slope = self.slope_deg_at(wx, wz);
+        let dryness = (0.7 * smoothstep(0.03, 0.2, -curv) + 0.5 * smoothstep(15.0, 32.0, slope)).min(1.0)
+            * (1.0 - moisture);
+        let path_near = self.features.path_near(wx, wz, g.path_reach);
+        (moisture.clamp(0.0, 1.0), dryness.clamp(0.0, 1.0), path_near)
+    }
+
+    /// Per-sample grass attributes for an inclusive grid rectangle, row-major, packed for upload (RGBA8):
+    /// r = blade height scale / `GRASS_HEIGHT_MAX` (grass brush), g = moisture, b = dryness, a = path proximity.
+    pub fn grass_attr_rect(&self, spec: &TerrainSpec, [x0, z0, x1, z1]: [usize; 4]) -> Vec<[u8; 4]> {
+        let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
         let mut out = Vec::with_capacity((x1 - x0 + 1) * (z1 - z0 + 1));
         for z in z0..=z1 {
             for x in x0..=x1 {
                 let h = self.grass.get(z * self.n + x).map_or(1.0, |g| g[0]);
-                out.push(((h / GRASS_HEIGHT_MAX).clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+                let wx = self.origin[0] + x as f32 * self.cell;
+                let wz = self.origin[1] + z as f32 * self.cell;
+                let (m, d, p) = self.grass_climate(&spec.grass_field, x, z, wx, wz);
+                out.push([q(h / GRASS_HEIGHT_MAX), q(m), q(d), q(p)]);
             }
         }
         out
     }
 
-    /// Blade height scales of the whole field.
-    pub fn grass_heights(&self) -> Vec<u8> {
-        self.grass_height_rect([0, 0, self.n - 1, self.n - 1])
+    /// Grass attributes of the whole field.
+    pub fn grass_attrs(&self, spec: &TerrainSpec) -> Vec<[u8; 4]> {
+        self.grass_attr_rect(spec, [0, 0, self.n - 1, self.n - 1])
     }
 
     /// The whole grass field.
@@ -239,7 +277,7 @@ mod tests {
         let s = at(&hf, 5.0, 5.0);
         assert!((s.height - 2.0).abs() < 0.01 && (s.density - 0.3).abs() < 0.01, "{s:?}");
         assert_eq!(hf.h, before, "the grass brush never moves the ground");
-        let packed = hf.grass_heights();
+        let packed: Vec<u8> = hf.grass_attrs(&spec).iter().map(|a| a[0]).collect();
         let i = {
             let g = |w: f32, o: f32| ((w - o) / hf.cell).round() as usize;
             g(5.0, hf.origin[1]) * hf.n + g(5.0, hf.origin[0])
@@ -254,5 +292,28 @@ mod tests {
         hf.apply_stroke(&stroke(1.0, 1.0, [5.0, 5.0]));
         let s = at(&hf, 5.0, 5.0);
         assert!((s.height - 1.0).abs() < 0.01 && s.density > 0.99, "{s:?}");
+    }
+
+    #[test]
+    fn water_banks_are_moist_paths_trample_ridges_are_dry() {
+        let (mut hf, spec) = field();
+        let at = |hf: &Heightfield, x: f32, z: f32| {
+            let g = |w: f32, o: f32| ((w - o) / hf.cell).round() as usize;
+            hf.grass_sample(&spec, &[], g(x, hf.origin[0]), g(z, hf.origin[1]))
+        };
+        let open = at(&hf, 12.0, -12.0);
+        assert!(open.moisture < 0.05 && open.path_near < 0.01, "{open:?}");
+        hf.features.water.push(crate::rocks::WaterIntent { center: [-10.0, -10.0], radius: 3.0, level: 0.5 });
+        assert!(at(&hf, -10.0, -5.5).moisture > 0.4, "a water bank is moist");
+        assert!(at(&hf, -10.0, 2.0).moisture < 0.05, "moisture ends past the reach");
+        hf.features.paths.push(PathIntent { points: vec![[0.0, 10.0], [10.0, 10.0]], width: 2.0 });
+        assert!(at(&hf, 5.0, 11.5).path_near > 0.5, "beside a path the grass is trampled");
+        // A sharp ridge is dry.
+        for z in 0..hf.n {
+            let x = hf.n / 2 + 20;
+            hf.h[z * hf.n + x] += 1.0;
+        }
+        let ridge_x = hf.origin[0] + (hf.n / 2 + 20) as f32 * hf.cell;
+        assert!(at(&hf, ridge_x, 0.0).dryness > 0.3, "{:?}", at(&hf, ridge_x, 0.0));
     }
 }

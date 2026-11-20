@@ -141,8 +141,8 @@ pub type VertexRows = Vec<(u32, Vec<Vertex>)>;
 /// Rock inputs to upload after an edit: ([x0, z0, w, h], heights, mask samples).
 pub type RockRect = ([u32; 4], Vec<f32>, Vec<[f32; 4]>);
 
-/// Grass inputs to upload after an edit: ([x0, z0, w, h], heights, grass field texels, blade height scales).
-pub type GrassRect = ([u32; 4], Vec<f32>, Vec<[u8; 4]>, Vec<u8>);
+/// Grass inputs to upload after an edit: ([x0, z0, w, h], heights, grass field texels, grass attributes).
+pub type GrassRect = ([u32; 4], Vec<f32>, Vec<[u8; 4]>, Vec<[u8; 4]>);
 
 /// Result of the background rebuild after a stroke: the GI volume for the new terrain.
 pub struct Rebuilt {
@@ -395,8 +395,8 @@ impl Sculptor {
         for z in z0..=z1 {
             heights.extend_from_slice(&self.hf.h[z * n + x0..=z * n + x1]);
         }
-        let hscale = self.hf.grass_height_rect([x0, z0, x1, z1]);
-        Some(([x0 as u32, z0 as u32, (x1 - x0 + 1) as u32, (z1 - z0 + 1) as u32], heights, field, hscale))
+        let attrs = self.hf.grass_attr_rect(&self.doc.terrain, [x0, z0, x1, z1]);
+        Some(([x0 as u32, z0 as u32, (x1 - x0 + 1) as u32, (z1 - z0 + 1) as u32], heights, field, attrs))
     }
 
     /// End the stroke: record it as intent and start a GI volume rebuild.

@@ -250,7 +250,13 @@ impl EditorApp {
         }
         if doc.terrain.grass_field.enabled {
             let field = hf.grass_grid(&doc.terrain, &doc.pads());
-            renderer.set_grass(&ctx, (hf.origin, hf.cell, hf.n as u32), &hf.h, &field, &hf.grass_heights());
+            renderer.set_grass(
+                &ctx,
+                (hf.origin, hf.cell, hf.n as u32),
+                &hf.h,
+                &field,
+                &hf.grass_attrs(&doc.terrain),
+            );
         }
         let mut shaders = ShaderLibrary::new(ShaderLibrary::default_root());
         let blit = build_blit(&ctx.device, &mut shaders, format)?;
@@ -371,8 +377,8 @@ impl Running {
             self.renderer.update_vertices(&self.ctx, *first, verts);
         }
         // Rocks follow the sculpt live: upload the edited part of the heights + rock mask (re-drapes next frame).
-        if let Some((rect, heights, field, hscale)) = self.sculptor.take_grass_rect() {
-            self.renderer.update_grass_rect(&self.ctx, rect, &heights, &field, &hscale);
+        if let Some((rect, heights, field, attrs)) = self.sculptor.take_grass_rect() {
+            self.renderer.update_grass_rect(&self.ctx, rect, &heights, &field, &attrs);
         }
         if let Some((rect, heights, mask)) = self.sculptor.take_rock_rect() {
             self.renderer.update_rock_rect(&self.ctx, rect, &heights, &mask);

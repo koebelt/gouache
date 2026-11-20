@@ -104,9 +104,10 @@ _Last updated: 2026-11-20 (BotW-style wind, ADR-021; G2 tagged, G3 in progress).
    `bench --steady`; foliage shadows near cascade only + blade vertex LOD (ADR-024: −0.6/−1.7 ms). Lighting: PCSS blocker
    search on a 512² min-depth map, scene cascade skipped inside the near one (ADR-025: lighting 5.4 → 2.3-4.1 ms,
    +0.9-1.0 ms reduce). Next perf: shadow reduce bandwidth, near-cascade filter, SSGI ~2 ms, GTAO.
-   Flowers v2 (ADR-026): cup-shaped 8-petal heads, 8 species, mixed drifts, basal leaves. G3 still open: grass
-   variants + moisture/water scatter (reeds, clover, dry, ferns), far LOD (cards/patches 50-400 m), butterflies/bees,
-   tools disturbing grass, seasonal palettes, the ref 03 / ref 01 match pass. Next: BotW reference frames for a match
+   Flowers v2 (ADR-026): cup-shaped 8-petal heads, 8 species, mixed drifts, basal leaves. Grass variants by rule
+   (ADR-027): reeds on banks, dry straw on ridges, trampled path edges, clover patches, ferns at rock feet. G3 still
+   open: far LOD (cards/patches 50-400 m), butterflies/bees, tools disturbing grass, seasonal palettes, the ref 03 /
+   ref 01 match pass. Next: BotW reference frames for a match
    pass (user), stronger mid-range waves, cloud shadows, foliage motion vectors, flower read at mid range.
 2. Perf: 6.85 ms at 1080p vs ≤4 ms working budget (docs/BENCH.md); 0.25 m terrain mesh gen 53 ms (full rebuilds only on
    undo/redo).

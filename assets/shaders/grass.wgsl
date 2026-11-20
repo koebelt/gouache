@@ -44,7 +44,9 @@ fn blade_point(b: Blade, vid: u32, for_shadow: bool, segs: u32) -> BladePoint {
         side_dir = normalize(vec3(-s.z, 0.0, s.x) + vec3(1e-4, 0.0, 0.0));
     }
     // Lean outward from the clump + this frame's wind and push (evaluated per plant in the spawn pass, ADR-021).
-    let rest = facing * gu.shape.w * (0.6 + 0.4 * g01(b.seed ^ 0x3u)) * (1.0 - 0.7 * b.pushed);
+    // Reeds (tint alpha = 1, ADR-027) stand nearly upright; meadow blades lean out from their clump.
+    let reed = unpack4x8unorm(b.tint).a > 0.5;
+    let rest = facing * gu.shape.w * (0.6 + 0.4 * g01(b.seed ^ 0x3u)) * (1.0 - 0.7 * b.pushed) * select(1.0, 0.15, reed);
     let bend = rest + vec3(b.bend.x, 0.0, b.bend.y);
     let lean = bend * t * t * b.height;
     // Keep the blade's length roughly constant: a laid-over blade gets lower, not longer.

@@ -347,9 +347,9 @@ struct GrassGpu {
     field: wgpu::Texture,
     height_view: wgpu::TextureView,
     field_view: wgpu::TextureView,
-    /// Blade height scale per sample (grass brush; R8: scale / GRASS_HEIGHT_MAX).
-    hscale: wgpu::Texture,
-    hscale_view: wgpu::TextureView,
+    /// Grass attributes per sample (RGBA8: height scale / GRASS_HEIGHT_MAX, moisture, dryness, path proximity).
+    attr: wgpu::Texture,
+    attr_view: wgpu::TextureView,
     blades: wgpu::Buffer,
     args: wgpu::Buffer,
     /// Far blades (vertex LOD) and their indirect args.
@@ -1173,7 +1173,7 @@ impl Renderer {
     }
 
     /// Install the grass: terrain heights, the grass field (sRGB tint + density per sample, from
-    /// `Heightfield::grass_grid`) and the blade height scales (`Heightfield::grass_heights`) on the terrain's `n`×`n`
+    /// `Heightfield::grass_grid`) and the grass attributes (`Heightfield::grass_attrs`) on the terrain's `n`×`n`
     /// grid (origin, cell).
     pub fn set_grass(
         &mut self,
@@ -1181,7 +1181,7 @@ impl Renderer {
         grid: ([f32; 2], f32, u32),
         heights: &[f32],
         field: &[[u8; 4]],
-        hscale: &[u8],
+        attrs: &[[u8; 4]],
     ) {
         self.ensure_rock_cover(ctx, grid.2);
         let d = &ctx.device;
@@ -1190,7 +1190,7 @@ impl Renderer {
         let height = tex2d(d, "grass_height", n, n, wgpu::TextureFormat::R32Float, usage);
         // sRGB format: the shader reads linear tint.
         let field_t = tex2d(d, "grass_field", n, n, wgpu::TextureFormat::Rgba8UnormSrgb, usage);
-        let hscale_t = tex2d(d, "grass_hscale", n, n, wgpu::TextureFormat::R8Unorm, usage);
+        let attr_t = tex2d(d, "grass_attr", n, n, wgpu::TextureFormat::Rgba8Unorm, usage);
         let blades = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("grass_blades"),
             size: u64::from(GRASS_CAP) * PLANT_BYTES,
@@ -1259,8 +1259,8 @@ impl Renderer {
             grid: [origin[0], origin[1], cell],
             height_view: view(&height),
             field_view: view(&field_t),
-            hscale_view: view(&hscale_t),
-            hscale: hscale_t,
+            attr_view: view(&attr_t),
+            attr: attr_t,
             height,
             field: field_t,
             blades,
@@ -1271,7 +1271,7 @@ impl Renderer {
             fargs,
             uniforms,
         });
-        self.update_grass_rect(ctx, [0, 0, n, n], heights, field, hscale);
+        self.update_grass_rect(ctx, [0, 0, n, n], heights, field, attrs);
     }
 
     /// Overwrite a grid sub-rectangle [x0, z0, width, height] of the grass inputs (row-major within it).
@@ -1281,7 +1281,7 @@ impl Renderer {
         rect: [u32; 4],
         heights: &[f32],
         field: &[[u8; 4]],
-        hscale: &[u8],
+        attrs: &[[u8; 4]],
     ) {
         let Some(g) = &self.grass else { return };
         let [x0, z0, w, h] = rect;
@@ -1292,7 +1292,7 @@ impl Renderer {
             || z0 + h > g.n
             || heights.len() < cells
             || field.len() < cells
-            || hscale.len() < cells
+            || attrs.len() < cells
         {
             return;
         }
@@ -1315,7 +1315,7 @@ impl Renderer {
         };
         write(&g.height, bytemuck::cast_slice(&heights[..cells]), 4);
         write(&g.field, bytemuck::cast_slice(&field[..cells]), 4);
-        write(&g.hscale, &hscale[..cells], 1);
+        write(&g.attr, bytemuck::cast_slice(&attrs[..cells]), 4);
     }
 
     /// Set the foliage wind clock (s). It advances by itself only on non-still frames; documentation shots set it to
@@ -1701,7 +1701,7 @@ impl Renderer {
                     wgpu::BindGroupEntry { binding: 11, resource: g.blades_far.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 12, resource: g.args_far.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 8, resource: tv(&g.push[cur]) },
-                    wgpu::BindGroupEntry { binding: 9, resource: tv(&g.hscale_view) },
+                    wgpu::BindGroupEntry { binding: 9, resource: tv(&g.attr_view) },
                     wgpu::BindGroupEntry { binding: 10, resource: self.rock_cover.as_entire_binding() },
                 ],
             });
@@ -1730,7 +1730,7 @@ impl Renderer {
                     wgpu::BindGroupEntry { binding: 6, resource: g.flowers.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 7, resource: g.fargs.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 8, resource: tv(&g.push[cur]) },
-                    wgpu::BindGroupEntry { binding: 9, resource: tv(&g.hscale_view) },
+                    wgpu::BindGroupEntry { binding: 9, resource: tv(&g.attr_view) },
                     wgpu::BindGroupEntry { binding: 10, resource: self.rock_cover.as_entire_binding() },
                 ],
             });

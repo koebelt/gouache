@@ -113,3 +113,13 @@ Top differences remaining vs ref 03:
 3. Petals: ref petals are translucent with painted veins and soft edges; ours are smooth flat-coloured cups.
 4. Midground: ref has a continuous white/pink speckle receding; ours is patchy (9 m drifts, coverage 0.35).
 5. Grass: ref is short, bright yellow-green under the flowers; ours tall and yellower (user-approved height/palette).
+
+## Grass variants by rule (2026-11-20, ADR-027)
+Evidence: docs/shots/g3/grass_variants.png — pond (reeds on the bank, clover-free moist ring), rock foot (ferns),
+clover patch (bookmark `g3_clover`: rosettes in short grass; straw-coloured dry ridge on the right), meadow (ferns by the
+slab, trampled path edges), overview (dry ridge on the hill top, patches read at 60 m). Found on the way (debug views
+in docs/shots/tmp/fl/dbg_*): reeds first spread into every hollow (hollows reached 0.5 moisture) → reeds need > 0.55;
+the first fern was a 7-petal "flower" lying flat (read as a green star) → real fronds; clover at 4.5 cm read as specks
+and shaded pale teal under sky light → 9 cm, darker green.
+Top differences / next: reeds want seed heads; dry patches could carry seed-head grass; clover flowers (white balls);
+ferns in G4 woodland shade; far LOD 50-400 m (cards/patches) still missing.

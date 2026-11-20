@@ -127,6 +127,21 @@ impl TerrainFeatures {
         m
     }
 
+    /// Proximity to a path edge: 1 at the edge (and on the path), falling to 0 `reach` metres beyond it.
+    pub fn path_near(&self, x: f32, z: f32, reach: f32) -> f32 {
+        let mut m: f32 = 0.0;
+        for p in &self.paths {
+            let half = p.width * 0.5;
+            let d = match p.points.as_slice() {
+                [] => continue,
+                [a] => dist_to_segment([x, z], *a, *a),
+                pts => pts.windows(2).map(|w| dist_to_segment([x, z], w[0], w[1])).fold(f32::MAX, f32::min),
+            };
+            m = m.max(1.0 - smooth(half, half + reach, d));
+        }
+        m
+    }
+
     /// (inside water, shore band) at (x, z) for ground height `h`.
     pub fn water_at(&self, x: f32, z: f32, h: f32, shore_width: f32) -> (f32, f32) {
         let (mut inside, mut shore): (f32, f32) = (0.0, 0.0);

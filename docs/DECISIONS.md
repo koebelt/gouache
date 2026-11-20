@@ -485,3 +485,21 @@ spec's list plus ref 03's pastel pink/peach/orange/white. (3) Mixed drifts: each
 stems 0.62-0.85 m (heads among the grass tips), ~1.6× more flowers inside drifts. 138 vertices per flower (was 66).
 **Cost.** Interleaved 1080p `--steady`: grass_gbuffer +0.03 (meadow) / +0.18 ms (overview); frame p50 unchanged within
 noise (14.04 → 13.79, 13.43 → 13.22 ms).
+
+## ADR-027 Grass variants by rule: reeds, dry grass, trampled edges, clover, ferns (accepted, 2026-11-20)
+**Context.** User: "go ahead" (G3: "rule-based scatter (slope, height, moisture, proximity to water/paths), grass
+variants (short, long, dry, clover, reeds, ferns)"). Automatic over parameters (user preference): no per-stroke knobs.
+**Decision.** (1) CPU rules (`gouache_procgen::grass`, `GrassSample` + `TerrainQuery::grass`): *moisture* = water bank
+within `moist_reach` (7 m) or hollows (≤ 0.5); *dryness* = convex ridges + slopes 15-32°, minus moisture; *path
+proximity* = 1 at a path edge falling over `path_reach` (1.5 m). Packed with the grass-brush height scale into one
+RGBA8 texture (replaces the R8 one, ADR-022). (2) Blades, decided per 1.6 m clump so variants come in patches: *reeds*
+where moisture > 0.55 (only banks: hollows top out at 0.5) — ~2.2× taller, half as wide, blue-green, near-upright,
+stiffer in the wind (flag in the tint's alpha); *dry* grass shifts to straw at the same brightness and is 15 %
+shorter; grass beside paths is trampled to 45 %; inside *clover* patches (6 m noise on ordinary ground) 25 %.
+(3) Ground plants on the flower list, chosen by rule before meadow flowers: *ferns* at the foot of visible rock (rock
+cover within 1.4 m, not under it; not on waterlogged banks) — six arching fronds with three leaflet pairs each;
+*clover* rosettes (three round leaflets, 9 cm) carpeting clover patches. Meadow flowers thin on dry and wet ground.
+**Cost.** Interleaved 1080p `--steady`: meadow p50 14.52 → 14.47 ms; overview 13.56 → 13.97 ms (spawn +0.11, G-buffer
++0.11, shadow +0.05: clover and ferns add instances).
+**Not yet.** Reeds have no seed heads (cattails); ferns only at rock feet (also want woodland shade, G4); clover has no
+flowers; variants are blade-shape/colour variants of one blade, not distinct meshes.
