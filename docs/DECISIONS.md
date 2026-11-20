@@ -452,3 +452,22 @@ the scene map); grass G-buffer −0.07/−0.17 ms (LOD). Images: mean ΔE 0.7 (m
 far grass loses its faint self-shadow) — below the ~2.3 just-noticeable difference.
 **Note.** Benches from different sessions differ by up to ~25 % in unrelated passes (GPU clock/thermal state):
 compare old and new builds back to back.
+
+## ADR-025 Lighting: PCSS blocker search on a min-depth map; scene cascade skipped inside the near one (accepted, 2026-11-20)
+**Context.** User: "optimize the lighting pass" (~5 ms at 1080p, the largest pass). Variant benches (shader copies via
+GOUACHE_SHADERS, interleaved): sun shadows were ~90 % of it (5.24 → 0.45 ms without); of that, the blocker search
+~3.5 ms (8 taps over a disc up to 4 m wide: hundreds of texels apart in a 4096² map, a cache miss per tap), the
+filter ~1.5 ms, the scene cascade ~1.3 ms.
+**Decision.** (1) After the shadow passes, each 4096² cascade reduces to a 1024² min-depth map (4×4 blocks, four
+`textureGather`s per thread through a point sampler) then halves to 512² (`shadow_reduce.wgsl`, `shadow_halve.wgsl`);
+the PCSS blocker search reads the 512² map (fits in cache). Min is conservative for blocker presence; the average
+blocker depth shifts slightly nearer. (2) The filter keeps the full-resolution comparison taps (exact edges). (3) The
+near cascade is evaluated first; where its weight is 1 the scene cascade is not evaluated.
+**Rejected.** Filtering wide penumbras against the min map: lighting −1.5 ms more, but mean ΔE 3.4-5.7 (min-depth
+blocks containing a blade or a rock edge read as fully blocked: too much shadow, G1 look changes). A per-thread 8×8
+loop reduce cost 3.7 ms (scattered reads); the gather version 0.8-1.0 ms (bandwidth: it reads both 64 MB maps).
+**Effect.** Interleaved 1080p `bench --steady`: lighting 5.44 → 4.13 (g3_meadow), 5.06 → 2.34 (g2_pass_overview),
+5.53 → 2.38 ms (g1_ref01); + shadow_reduce 0.9-1.0 ms; frame p50 14.67 → 14.35, 15.54 → 13.51, 12.78 → 10.95 ms.
+Images mean ΔE 0.24-0.38 on five views (G1 included); `stability` unchanged (static 0.0093, orbit 0.0248).
+**Next.** The reduce is bandwidth-bound: a 2048² near cascade or reducing only the scene cascade's used region would
+halve it; the meadow's remaining cost is the full-res filter inside the near cascade.

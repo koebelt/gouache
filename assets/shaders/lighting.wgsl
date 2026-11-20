@@ -17,6 +17,9 @@
 @group(0) @binding(11) var out_radiance: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(12) var t_geo: texture_2d<f32>;
 @group(0) @binding(13) var t_shadow_near: texture_depth_2d;
+// Min-depth maps of the two cascades (512², the end of the reduce chain) (shadow_reduce.wgsl): the blocker search reads these (ADR-025).
+@group(0) @binding(14) var t_shadow_min: texture_2d<f32>;
+@group(0) @binding(15) var t_shadow_near_min: texture_2d<f32>;
 
 // Joint-bilateral upsample of a half-res target (SSGI, GTAO): the 4 nearest half-res texels, bilinear x
 // relative view-depth x normal weights, using the shared half-res geometry (xyz normal, w view depth).
@@ -58,8 +61,8 @@ fn vogel(i: u32, n: u32, rot: f32) -> vec2<f32> {
 
 // Contact-hardening soft shadow in one cascade. Shadow space is orthographic, so depth is linear in metres.
 // Returns (lit, weight): weight fades to 0 near the cascade border (and is 0 outside it).
-fn pcss(tex: texture_depth_2d, vp: mat4x4<f32>, size: f32, range_m: f32, world: vec3<f32>, n: vec3<f32>,
-        noise: f32, foliage: bool) -> vec2<f32> {
+fn pcss(tex: texture_depth_2d, tmin: texture_2d<f32>, vp: mat4x4<f32>, size: f32, range_m: f32, world: vec3<f32>,
+        n: vec3<f32>, noise: f32, foliage: bool) -> vec2<f32> {
     let dims = vec2<f32>(textureDimensions(tex));
     let texel = size / dims.x;
     let ndl = dot(n, frame.sun_dir.xyz);
@@ -78,12 +81,14 @@ fn pcss(tex: texture_depth_2d, vp: mat4x4<f32>, size: f32, range_m: f32, world: 
     // cascades: the near one only adds detail, it must not sharpen the art-directed soft shadows).
     let max_pen_m = 4.0;
     let search_uv = max_pen_m / size;
+    // The search reads the min-depth map (8×8 blocks): its wide, scattered taps stay in cache (ADR-025).
+    let mdims = vec2<f32>(textureDimensions(tmin));
     var blockers = 0.0;
     var bsum = 0.0;
     for (var i = 0u; i < PCSS_BLOCKER_TAPS; i++) {
         let o = vogel(i, PCSS_BLOCKER_TAPS, rot) * search_uv;
-        let c = clamp(vec2<i32>((uv + o) * dims), vec2(0), vec2<i32>(dims) - 1);
-        let d = textureLoad(tex, c, 0);
+        let c = clamp(vec2<i32>((uv + o) * mdims), vec2(0), vec2<i32>(mdims) - 1);
+        let d = textureLoad(tmin, c, 0).r;
         // Depth tolerances in metres (the range is ~4× the cascade radius: a fixed fraction was 20 cm in the scene
         // cascade, too coarse for grass and flowers to count as blockers).
         if (d < z - 0.04 / range_m) { blockers += 1.0; bsum += d; }
@@ -104,11 +109,16 @@ fn pcss(tex: texture_depth_2d, vp: mat4x4<f32>, size: f32, range_m: f32, world: 
 }
 
 // Sun visibility: the near cascade (fine detail around the focus) blended into the scene cascade at its border.
+// Inside the near cascade (weight 1) the scene cascade is not evaluated at all (ADR-025).
 fn sun_shadow(world: vec3<f32>, n: vec3<f32>, noise: f32, foliage: bool) -> f32 {
-    let far = pcss(t_shadow, frame.sun_view_proj, frame.shadow.x, frame.shadow.y, world, n, noise, foliage);
-    if (frame.shadow_near.w < 0.5) { return far.x; }
-    let near = pcss(t_shadow_near, frame.sun_view_proj_near, frame.shadow_near.x, frame.shadow_near.y, world, n,
-                    noise, foliage);
+    var near = vec2(1.0, 0.0);
+    if (frame.shadow_near.w >= 0.5) {
+        near = pcss(t_shadow_near, t_shadow_near_min, frame.sun_view_proj_near, frame.shadow_near.x,
+                    frame.shadow_near.y, world, n, noise, foliage);
+        if (near.y >= 1.0) { return near.x; }
+    }
+    let far = pcss(t_shadow, t_shadow_min, frame.sun_view_proj, frame.shadow.x, frame.shadow.y, world, n, noise,
+                   foliage);
     return mix(far.x, near.x, near.y);
 }
 

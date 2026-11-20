@@ -144,6 +144,9 @@ struct Pipelines {
     /// Wind lines over the tonemapped image (ADR-021).
     wind_lines: wgpu::RenderPipeline,
     gi_update: wgpu::ComputePipeline,
+    /// Shadow map → min-depth map (ADR-025).
+    shadow_reduce: wgpu::ComputePipeline,
+    shadow_halve: wgpu::ComputePipeline,
     ssao: wgpu::ComputePipeline,
     lighting: wgpu::ComputePipeline,
     accumulate: wgpu::ComputePipeline,
@@ -170,6 +173,10 @@ pub struct Renderer {
     shadow_view: wgpu::TextureView,
     /// Near cascade: a second shadow map fitted around the camera focus (ADR-019).
     shadow_near_view: wgpu::TextureView,
+    /// Min-depth maps of the two cascades (4×4 blocks) for the PCSS blocker search (ADR-025).
+    shadow_min_view: [Vec<wgpu::TextureView>; 2],
+    /// Point sampler for gathering depth (a depth texture cannot take the filtering sampler).
+    s_point: wgpu::Sampler,
     /// Frame uniforms with the near cascade as `sun_view_proj` (the shadow shaders render it unchanged).
     uniforms_near: wgpu::Buffer,
     s_linear: wgpu::Sampler,
@@ -312,6 +319,10 @@ struct PushUniforms {
     count: [f32; 4],
     pushers: [[f32; 4]; MAX_PUSHERS],
 }
+
+/// Shadow min-depth map sizes (texels per side): the 4096² cascades reduce by 4×4 blocks to the first, which halves
+/// down the chain; the lighting's blocker search reads the last (ADR-025).
+const SHADOW_MIN_CHAIN: [u32; 2] = [1024, 512];
 
 /// Blade capacity (`PLANT_BYTES` each).
 const GRASS_CAP: u32 = 400_000;
@@ -506,6 +517,27 @@ impl Renderer {
             exposure_buf,
             shadow_view: view(&shadow),
             shadow_near_view: view(&shadow_near),
+            s_point: d.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("point"),
+                address_mode_u: wgpu::AddressMode::ClampToEdge,
+                address_mode_v: wgpu::AddressMode::ClampToEdge,
+                ..Default::default()
+            }),
+            shadow_min_view: [0, 1].map(|_| {
+                SHADOW_MIN_CHAIN
+                    .iter()
+                    .map(|&n| {
+                        view(&tex2d(
+                            d,
+                            "shadow_min",
+                            n,
+                            n,
+                            wgpu::TextureFormat::R32Float,
+                            wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+                        ))
+                    })
+                    .collect()
+            }),
             uniforms_near,
             s_linear,
             s_shadow,
@@ -892,6 +924,8 @@ impl Renderer {
             rocks_drape: compute(lib, "rocks_drape.wgsl")?,
             rocks_normals: compute(lib, "rocks_normals.wgsl")?,
             gi_update: compute(lib, "gi_update.wgsl")?,
+            shadow_reduce: compute(lib, "shadow_reduce.wgsl")?,
+            shadow_halve: compute(lib, "shadow_halve.wgsl")?,
             ssao: compute(lib, "ssao.wgsl")?,
             lighting: compute(lib, "lighting.wgsl")?,
             accumulate: compute(lib, "accumulate.wgsl")?,
@@ -1801,6 +1835,43 @@ impl Renderer {
                 p.draw_indirect(&g.fargs, 0);
             }
         }
+        // Min-depth maps of both cascades for the lighting's blocker search (ADR-025).
+        {
+            let mut p = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("shadow_reduce"),
+                timestamp_writes: self.profiler.as_ref().map(|p| p.compute(slot::SHADOW_REDUCE)),
+            });
+            for (src, chain) in [
+                (&self.shadow_view, &self.shadow_min_view[0]),
+                (&self.shadow_near_view, &self.shadow_min_view[1]),
+            ] {
+                let bg = self.bind(
+                    d,
+                    &self.pipes.shadow_reduce.get_bind_group_layout(0),
+                    &[
+                        wgpu::BindingResource::TextureView(src),
+                        wgpu::BindingResource::Sampler(&self.s_point),
+                        wgpu::BindingResource::TextureView(&chain[0]),
+                    ],
+                );
+                p.set_pipeline(&self.pipes.shadow_reduce);
+                p.set_bind_group(0, &bg, &[]);
+                p.dispatch_workgroups(SHADOW_MIN_CHAIN[0].div_ceil(8), SHADOW_MIN_CHAIN[0].div_ceil(8), 1);
+                p.set_pipeline(&self.pipes.shadow_halve);
+                for (k, &n) in SHADOW_MIN_CHAIN.iter().enumerate().skip(1) {
+                    let bg = self.bind(
+                        d,
+                        &self.pipes.shadow_halve.get_bind_group_layout(0),
+                        &[
+                            wgpu::BindingResource::TextureView(&chain[k - 1]),
+                            wgpu::BindingResource::TextureView(&chain[k]),
+                        ],
+                    );
+                    p.set_bind_group(0, &bg, &[]);
+                    p.dispatch_workgroups(n.div_ceil(8), n.div_ceil(8), 1);
+                }
+            }
+        }
         // G-buffer.
         {
             let bg = self.bind(d, &self.pipes.gbuffer.get_bind_group_layout(0), std::slice::from_ref(&ub));
@@ -2067,6 +2138,8 @@ impl Renderer {
                     wgpu::BindingResource::TextureView(&t.radiance),
                     wgpu::BindingResource::TextureView(&t.gi_geo),
                     wgpu::BindingResource::TextureView(&self.shadow_near_view),
+                    wgpu::BindingResource::TextureView(self.shadow_min_view[0].last().expect("chain")),
+                    wgpu::BindingResource::TextureView(self.shadow_min_view[1].last().expect("chain")),
                 ],
             );
             let mut p = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {

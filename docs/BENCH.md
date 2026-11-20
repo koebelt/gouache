@@ -118,3 +118,12 @@ Near-cascade-only foliage shadows + blade vertex LOD (ADR-024), old and new buil
 | grass_shadow_near | 0.78 → 0.93 | 1.07 → 0.92 |
 | grass_gbuffer | 0.77 → 0.70 | 1.11 → 0.94 |
 | lighting | 5.41 → 5.25 | 5.32 → 4.85 |
+
+## Lighting: min-depth blocker search (ADR-025), interleaved old/new, 1080p `--steady`
+| view | lighting old → new | shadow_reduce | frame p50 old → new |
+|---|---|---|---|
+| g3_meadow | 5.44 → 4.13 | 1.04 | 14.67 → 14.35 |
+| g2_pass_overview | 5.06 → 2.34 | 0.90 | 15.54 → 13.51 |
+| g1_ref01 | 5.53 → 2.38 | 1.06 | 12.78 → 10.95 |
+Attribution variants (lighting ms, meadow / overview): base 5.24 / 4.84; no shadows 0.45 / 0.51; no blocker search
+1.86 / 1.14; 1 filter tap 3.41 / 3.61; no scene cascade 4.08 / 3.43.
