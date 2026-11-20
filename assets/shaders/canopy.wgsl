@@ -116,6 +116,21 @@ fn evergreen(species: u32) -> bool {
     return species == 2u || species == 8u || species == 11u;
 }
 
+// Corner `c` of a card in uv [-1, 1]²: a quad (two triangles) for the camera, a hexagon fan (four triangles) inscribed
+// in the old shadow disc (r² = 0.8) for shadows — the shape comes from geometry, not an alpha test (ADR-042).
+fn card_corner(c: u32, for_shadow: bool) -> vec2<f32> {
+    if (!for_shadow) {
+        let cs = array<vec2<f32>, 6>(vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0),
+                                     vec2(-1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0));
+        return cs[c];
+    }
+    let t = c / 3u;
+    let j = c % 3u;
+    let v = select(t + j, 0u, j == 0u);
+    let a = f32(v) * 1.0471976;
+    return vec2(cos(a), sin(a)) * 0.894;
+}
+
 // Leaf colour of a card: species green → season (autumn per `cseed`, spring fresher, winter brown), blossom and fruit
 // (w: bit 0 blossom, bit 1 fruit), per-card brightness. Shared by cluster cards and merged masses.
 fn card_color(species: u32, cseed: u32, h: u32) -> vec4<f32> {
@@ -155,8 +170,10 @@ fn card(vid: u32, iid: u32, for_shadow: bool) -> VsOut {
     c.center = anim.xyz + (c.center - anim.xyz) * anim.w;
     c.radius *= anim.w;
     if (anim.w <= 0.001) { return o; }
-    let k = vid / 6u;
-    let corner = vid % 6u;
+    // Shadow cards are hexagons (12 vertices, no fragment shader: the depth-only fast path, ADR-042).
+    let per = select(6u, 12u, for_shadow);
+    let k = vid / per;
+    let corner = vid % per;
     let h = ghash(c.seed ^ (k * 0x9e3779b9u));
     // Handing over to the merged mass (dithered per card).
     if (g01(ghash(h ^ 0x6a55u)) < mass_fade(tree)) { return o; }
@@ -218,9 +235,7 @@ fn card(vid: u32, iid: u32, for_shadow: bool) -> VsOut {
     var u2 = -right * sa + up * ca;
     var size = c.radius * 0.43 * mix(0.8, 1.2, g01(ghash(h ^ 0x15u))) * grow;
     var aspect = vec2(1.0, 1.0);
-    let cs = array<vec2<f32>, 6>(vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0),
-                                 vec2(-1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0));
-    let q = cs[corner];
+    let q = card_corner(corner, for_shadow);
     // Shadow cards are at least ~1.5 shadow texels (the scene cascade is coarse).
     if (for_shadow) { size = max(size, 3.0 * frame.shadow.x / 4096.0); }
     let pos = p + (r2 * q.x * aspect.x + u2 * q.y * aspect.y) * size * 0.5 * see_scale;
@@ -276,8 +291,10 @@ fn mass_card(vid: u32, tree: u32, for_shadow: bool) -> VsOut {
     let m = masses[tree];
     let anim = tree_anim[tree];
     if (m.rx <= 0.0 || anim.w <= 0.001) { return o; }
-    let k = vid / 6u;
-    let corner = vid % 6u;
+    // Shadow cards are hexagons (12 vertices, no fragment shader: the depth-only fast path, ADR-042).
+    let per = select(6u, 12u, for_shadow);
+    let k = vid / per;
+    let corner = vid % per;
     let h = ghash(m.seed ^ (k * 0x9e3779b9u) ^ 0x3a55u);
     if (g01(ghash(h ^ 0x6a55u)) >= mass_fade(tree)) { return o; }
     let species = m.species;
@@ -305,9 +322,7 @@ fn mass_card(vid: u32, tree: u32, for_shadow: bool) -> VsOut {
     let u2 = -right * sin(a) + up * cos(a);
     var size = sqrt(m.rx * m.ry) * 0.8 * mix(0.85, 1.15, g01(ghash(h ^ 0x15u))) * anim.w;
     if (conifer) { size *= mix(1.0, 0.45, 0.5 + 0.5 * dir.y); }
-    let cs = array<vec2<f32>, 6>(vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0),
-                                 vec2(-1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0));
-    let q = cs[corner];
+    let q = card_corner(corner, for_shadow);
     let pos = p + (r2 * q.x + u2 * q.y) * size * 0.5;
     if (for_shadow) {
         o.clip = frame.sun_view_proj * vec4(pos, 1.0);
@@ -352,12 +367,6 @@ fn fs(i: VsOut) -> GOut {
     return o;
 }
 
-@fragment
-fn fs_shadow(i: VsOut) {
-    // A soft-edged blob is enough for shadows (cheap; leaf detail is invisible in the penumbra).
-    let q = i.uv * select(vec2(1.0), vec2(1.0, 0.6), (i.kind & 255u) == 3u);
-    if (dot(q, q) > 0.8) { discard; }
-}
 
 // ---- Leaf litter and falling leaves (ADR-037) ----
 

@@ -1255,12 +1255,8 @@ impl Renderer {
                 bias: wgpu::DepthBiasState { constant: 2, slope_scale: 2.0, clamp: 0.0 },
             }),
             multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &cm,
-                entry_point: Some("fs_shadow"),
-                compilation_options: Default::default(),
-                targets: &[],
-            }),
+            // Depth only: hexagon cards, no alpha test (ADR-042).
+            fragment: None,
             multiview_mask: None,
             cache: None,
         });
@@ -1282,12 +1278,8 @@ impl Renderer {
                 bias: wgpu::DepthBiasState { constant: 2, slope_scale: 2.0, clamp: 0.0 },
             }),
             multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &cm,
-                entry_point: Some("fs_shadow"),
-                compilation_options: Default::default(),
-                targets: &[],
-            }),
+            // Depth only: hexagon cards, no alpha test (ADR-042).
+            fragment: None,
             multiview_mask: None,
             cache: None,
         });
@@ -2301,11 +2293,11 @@ impl Renderer {
             };
             ctx.queue.write_buffer(&self.canopy_uniforms, 0, bytemuck::bytes_of(&u));
             if let Some(tr) = &self.trees {
-                // Indirect args: 90 cards (near), 18 (mid), 30 (shadow) × 6 vertices; the prep pass counts instances.
+                // Indirect args: 90 cards (near), 18 (mid) × 6 vertices, 30 shadow hexagons × 12; the prep pass counts instances.
                 ctx.queue.write_buffer(
                     &tr.largs,
                     0,
-                    bytemuck::cast_slice(&[CANOPY_VERTS, 0, 0, 0, 18 * 6, 0, 0, 0, 30 * 6, 0, 0, 0u32]),
+                    bytemuck::cast_slice(&[CANOPY_VERTS, 0, 0, 0, 18 * 6, 0, 0, 0, 30 * 12, 0, 0, 0u32]),
                 );
                 let bg = self.bind(
                     d,
@@ -2489,7 +2481,7 @@ impl Renderer {
                 });
                 p.set_pipeline(&self.pipes.canopy_mass_shadow);
                 p.set_bind_group(0, &mbg, &[]);
-                p.draw(0..MASS_VERTS, 0..tr.n_trees);
+                p.draw(0..MASS_VERTS * 2, 0..tr.n_trees);
             }
         }
         // Min-depth maps of both cascades for the lighting's blocker search (ADR-025).

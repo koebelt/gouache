@@ -741,3 +741,15 @@ drag: committed when egui lets go of the pointer) and `Edit::Remove(i, intent)`,
 indices stay valid. A changed tree regrows alone; crown shade restamps and only the old and new crown rectangles
 re-derive grass and terrain colours; the GI volume rebuilds on commit. Unit test
 `tree_edit_select_move_resize_delete_and_undo`.
+
+## ADR-042 Canopy shadows without alpha test (hexagon cards); half PCSS taps on canopy pixels (accepted, 2026-11-20)
+**Context.** User: "optimize it a bit more" (clean benches, editor closed). Variants: removing the alpha test from
+canopy shadow cards saved 3.6 ms (g4_forest) / 1.9 ms (g4_trees_low) — `discard` disables the depth-only fast path;
+skipping shadow lookups on canopy pixels entirely would save 1.1-1.6 ms.
+**Decision.** (1) Shadow cards (clusters and merged masses) are hexagon fans (12 vertices, inscribed in the old r² =
+0.8 shadow disc) drawn by depth-only pipelines (no fragment shader): the shape comes from geometry. (2) Canopy pixels
+(ADR-040) use 4 + 4 PCSS taps instead of 8 + 8: their self-shadow is soft and floored, and TAA averages the rotated
+taps.
+**Effect.** 1080p `--steady`: g4_forest 20.7 → 16.9 ms, g4_trees_low 16.3 → 13.6, g4_trees 15.5 → 14.7. Images
+mean ΔE 0.35-0.40 (hexagons) + 0.20-0.24 (taps); `stability` g4_trees_low orbit 0.0160 (no added flicker).
+G4 performance overall: 400-tree forest 79.5 → 16.9 ms.

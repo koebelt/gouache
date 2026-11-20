@@ -118,7 +118,8 @@ _Last updated: 2026-11-20 (BotW-style wind, ADR-021; G2 tagged, G3 in progress).
    34 ms). Merged far crown masses + compacted indirect
    canopy draws (ADR-038): 400 trees 34 → 25 ms;
    leaf mask atlas + far-side card cull (ADR-039): → 20.7 ms. Softer canopy self-shadow (ADR-040). Tree Edit mode: select, move/
-   resize gizmo, per-tree species/size/age/lean/health, delete, undo (ADR-041). Ref 01 canopy match waived by the
+   resize gizmo, per-tree species/size/age/lean/health, delete, undo (ADR-041). Depth-only hexagon canopy shadows + half
+   PCSS taps on canopy (ADR-042): 400 trees → 16.9 ms. Ref 01 canopy match waived by the
    user (looks approved). G4 open: trees painted into terrain colour at distance, ref 01
    canopy match. Next: stage 3 far LOD masses, falling leaves, leaf litter; canopy cost. Next: BotW reference frames for a match
    pass (user), stronger mid-range waves, cloud shadows, foliage motion vectors, flower read at mid range.

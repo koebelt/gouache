@@ -85,8 +85,11 @@ fn pcss(tex: texture_depth_2d, tmin: texture_2d<f32>, vp: mat4x4<f32>, size: f32
     let mdims = vec2<f32>(textureDimensions(tmin));
     var blockers = 0.0;
     var bsum = 0.0;
-    for (var i = 0u; i < PCSS_BLOCKER_TAPS; i++) {
-        let o = vogel(i, PCSS_BLOCKER_TAPS, rot) * search_uv;
+    // Canopy pixels (soft, lifted self-shadow, ADR-040) take half the taps: low-frequency, TAA averages (ADR-042).
+    let nb = select(PCSS_BLOCKER_TAPS, PCSS_BLOCKER_TAPS / 2u, canopy_soft);
+    let nf = select(PCSS_FILTER_TAPS, PCSS_FILTER_TAPS / 2u, canopy_soft);
+    for (var i = 0u; i < nb; i++) {
+        let o = vogel(i, nb, rot) * search_uv;
         let c = clamp(vec2<i32>((uv + o) * mdims), vec2(0), vec2<i32>(mdims) - 1);
         let d = textureLoad(tmin, c, 0).r;
         // Depth tolerances in metres (the range is ~4× the cascade radius: a fixed fraction was 20 cm in the scene
@@ -105,11 +108,11 @@ fn pcss(tex: texture_depth_2d, tmin: texture_2d<f32>, vp: mat4x4<f32>, size: f32
     let pen_m = clamp(dist_m * tan(frame.sun_dir.w) * frame.shadow.z, min_pen, max_pen_m);
     let filt_uv = pen_m / size;
     var lit = 0.0;
-    for (var i = 0u; i < PCSS_FILTER_TAPS; i++) {
-        let o = vogel(i, PCSS_FILTER_TAPS, rot + 1.3) * filt_uv;
+    for (var i = 0u; i < nf; i++) {
+        let o = vogel(i, nf, rot + 1.3) * filt_uv;
         lit += textureSampleCompareLevel(tex, s_shadow, uv + o, z - 0.02 / range_m);
     }
-    return vec2(lit / f32(PCSS_FILTER_TAPS), weight);
+    return vec2(lit / f32(nf), weight);
 }
 
 // Sun visibility: the near cascade (fine detail around the focus) blended into the scene cascade at its border.
