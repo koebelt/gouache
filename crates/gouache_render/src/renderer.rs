@@ -217,6 +217,8 @@ pub struct Renderer {
     push_time: Option<f32>,
     /// Trees (ADR-032): bark buffers + per-tree draw ranges, leaf clusters, per-tree base/scale.
     trees: Option<TreeGpu>,
+    /// Baked leaf mask atlas (leaf_atlas.wgsl, ADR-039).
+    leaf_atlas: wgpu::TextureView,
     /// Uniform buffer with the foliage wind and season for the canopy.
     canopy_uniforms: wgpu::Buffer,
     /// Grass disturbances queued for the next frame (x, z, radius, kick), at most `MAX_PUSHERS` (ADR-030).
@@ -351,6 +353,9 @@ const SHADOW_MIN_CHAIN: [u32; 2] = [1024, 512];
 
 /// Blade capacity (`PLANT_BYTES` each).
 const GRASS_CAP: u32 = 400_000;
+/// Leaf mask atlas size (leaf_mask.wgsl: 9 × 8 tiles of 64 px).
+const LEAF_ATLAS: [u32; 2] = [9 * 64, 8 * 64];
+
 /// Vertices per merged crown mass (canopy.wgsl MASS_CARDS × 6, ADR-038).
 const MASS_VERTS: u32 = 26 * 6;
 /// Vertices per leaf cluster (canopy.wgsl CARDS × 6).
@@ -584,6 +589,42 @@ impl Renderer {
             })
         });
         let profiler = if settings.profile { GpuProfiler::new(d, &ctx.queue) } else { None };
+        // Leaf mask atlas: baked once (ADR-039).
+        let leaf_atlas = view(&tex2d(
+            d,
+            "leaf_atlas",
+            LEAF_ATLAS[0],
+            LEAF_ATLAS[1],
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+        ));
+        {
+            let m = shaders.module(d, "leaf_atlas.wgsl")?;
+            let pipe = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("leaf_atlas"),
+                layout: None,
+                module: &m,
+                entry_point: Some("main"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+            let bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("leaf_atlas"),
+                layout: &pipe.get_bind_group_layout(0),
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&leaf_atlas),
+                }],
+            });
+            let mut enc = d.create_command_encoder(&Default::default());
+            {
+                let mut p = enc.begin_compute_pass(&Default::default());
+                p.set_pipeline(&pipe);
+                p.set_bind_group(0, &bg, &[]);
+                p.dispatch_workgroups(LEAF_ATLAS[0].div_ceil(8), LEAF_ATLAS[1].div_ceil(8), 1);
+            }
+            ctx.queue.submit([enc.finish()]);
+        }
         Ok(Self {
             brush: None,
             rocks: None,
@@ -593,6 +634,7 @@ impl Renderer {
             push_time: None,
             impulses: Vec::new(),
             trees: None,
+            leaf_atlas,
             canopy_uniforms: d.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("canopy_uniforms"),
                 size: std::mem::size_of::<GrassUniforms>() as u64,
@@ -2647,6 +2689,14 @@ impl Renderer {
                         wgpu::BindGroupEntry { binding: 5, resource: tr.cstate.as_entire_binding() },
                         wgpu::BindGroupEntry { binding: 6, resource: tr.lists.as_entire_binding() },
                         wgpu::BindGroupEntry { binding: 7, resource: tr.masses.as_entire_binding() },
+                        wgpu::BindGroupEntry {
+                            binding: 8,
+                            resource: wgpu::BindingResource::TextureView(&self.leaf_atlas),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 9,
+                            resource: wgpu::BindingResource::Sampler(&self.s_linear),
+                        },
                     ],
                 });
                 p.set_pipeline(&self.pipes.canopy);
@@ -2666,6 +2716,14 @@ impl Renderer {
                         wgpu::BindGroupEntry { binding: 5, resource: tr.cstate.as_entire_binding() },
                         wgpu::BindGroupEntry { binding: 6, resource: tr.lists.as_entire_binding() },
                         wgpu::BindGroupEntry { binding: 7, resource: tr.masses.as_entire_binding() },
+                        wgpu::BindGroupEntry {
+                            binding: 8,
+                            resource: wgpu::BindingResource::TextureView(&self.leaf_atlas),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 9,
+                            resource: wgpu::BindingResource::Sampler(&self.s_linear),
+                        },
                     ],
                 });
                 p.set_pipeline(&self.pipes.canopy_mid);
@@ -2683,22 +2741,41 @@ impl Renderer {
                         },
                         wgpu::BindGroupEntry { binding: 3, resource: tr.anim.as_entire_binding() },
                         wgpu::BindGroupEntry { binding: 7, resource: tr.masses.as_entire_binding() },
+                        wgpu::BindGroupEntry {
+                            binding: 8,
+                            resource: wgpu::BindingResource::TextureView(&self.leaf_atlas),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 9,
+                            resource: wgpu::BindingResource::Sampler(&self.s_linear),
+                        },
                     ],
                 });
                 p.set_pipeline(&self.pipes.canopy_mass);
                 p.set_bind_group(0, &mbg, &[]);
                 p.draw(0..MASS_VERTS, 0..tr.n_trees);
                 // Falling leaves (same bindings as the canopy) and the litter on the ground (ADR-037).
-                let bg = self.bind(
-                    d,
-                    &self.pipes.canopy_fall.get_bind_group_layout(0),
-                    &[
-                        ub.clone(),
-                        self.canopy_uniforms.as_entire_binding(),
-                        tr.clusters.as_entire_binding(),
-                        tr.anim.as_entire_binding(),
+                let bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("canopy_fall"),
+                    layout: &self.pipes.canopy_fall.get_bind_group_layout(0),
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: ub.clone() },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: self.canopy_uniforms.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry { binding: 2, resource: tr.clusters.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 3, resource: tr.anim.as_entire_binding() },
+                        wgpu::BindGroupEntry {
+                            binding: 8,
+                            resource: wgpu::BindingResource::TextureView(&self.leaf_atlas),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 9,
+                            resource: wgpu::BindingResource::Sampler(&self.s_linear),
+                        },
                     ],
-                );
+                });
                 p.set_pipeline(&self.pipes.canopy_fall);
                 p.set_bind_group(0, &bg, &[]);
                 p.draw(0..12, 0..tr.n_clusters);
@@ -2714,6 +2791,14 @@ impl Renderer {
                             },
                             wgpu::BindGroupEntry { binding: 3, resource: tr.anim.as_entire_binding() },
                             wgpu::BindGroupEntry { binding: 4, resource: tr.litter.as_entire_binding() },
+                            wgpu::BindGroupEntry {
+                                binding: 8,
+                                resource: wgpu::BindingResource::TextureView(&self.leaf_atlas),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 9,
+                                resource: wgpu::BindingResource::Sampler(&self.s_linear),
+                            },
                         ],
                     });
                     p.set_pipeline(&self.pipes.canopy_litter);

@@ -53,7 +53,8 @@ crates/gouache_cli       shot / contact / match (metrics.rs, matcher.rs) / golde
 assets/shaders/          WGSL: common, atmosphere (sky gradient), sky_sh, shadow, gbuffer, half_geo,
                          gi_common, sdf_common, gi_update (probes), ssao (GTAO), ssgi_trace/temporal/filter,
                          lighting, accumulate (TAA), exposure_reduce, bloom_down/up, tonemap (AgX), blit
-                         grass_common/grass_spawn/grass/flowers, grass_push (push spring), wind_lines (post)
+                         grass_common/grass_spawn/grass/flowers, grass_push (push spring), wind_lines (post),
+                         canopy (+canopy_prep, leaf_mask, leaf_atlas): tree leaf cards, masses, litter
 scenes/  bookmarks/      committed JSON scene docs and camera bookmarks
 docs/reference/          reference images (git-ignored, local only) + <name>.match.json (committed)
 docs/shots/              match iterations (iter_* ignored), side-by-sides referenced from LOOKDEV

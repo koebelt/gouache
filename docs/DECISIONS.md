@@ -707,3 +707,16 @@ band), to 26 soft scalloped lumps on the ellipsoid (conifers: on a cone, smaller
 g4_trees 16.6 → 15.9, g4_trees_low 18.2 → 18.0 ms. `stability` on g4_forest: orbit 0.0252 → 0.0211 (no hand-over
 popping). The 70 px hand-over saved less (28.7 ms); 110 px with 14 lumps looked blocky → 26 smaller lumps.
 **Not yet.** Trees painted into the terrain colour beyond the scene; mass shapes for the linden heap are ellipsoids.
+
+## ADR-039 Leaf masks baked into an atlas; far-side canopy cards culled (accepted, 2026-11-20)
+**Context.** User: "reduce the cost of the nearby leaf cards". Variants (shader copies, 1080p `--steady`): replacing
+the procedural leaf mask with a disc saved 2.0 ms (g4_trees_low) / 4.0 ms (g4_forest); halving the cards 1.8 / 2.9 ms
+(but coarser canopies); culling far-side cards 0.5 / 0.7 ms.
+**Decision.** (1) The leaf shapes (sprigs, needles, palmate maple, blossoms, fruit, fallen leaves, mass lumps) moved
+to `leaf_mask.wgsl` as pure functions of (uv, kind); `leaf_atlas.wgsl` bakes them once at startup into a 576 × 512
+atlas (9 × 8 tiles of 64 px, 69 used, 4 × 4 supersampled coverage, one-texel borders); every canopy fragment
+(cards, masses, litter, falling leaves) does one bilinear fetch and alpha-tests at 0.5 instead of evaluating up to
+five leaf shapes. (2) Camera pass: shell cards on the far side of a crown (dot(dir, to camera) < −0.3) are skipped —
+the near side hides them; inner cards and the silhouette band stay; shadows keep every card.
+**Effect.** g4_forest 24.5 → 20.7 ms, g4_trees_low 18.0 → 16.2, g4_trees 15.9 → 15.2; canopy G-buffer slot
+2.6 → 1.6 ms (low view), 5.8 → 3.2 ms (forest). Images mean ΔE 0.29-0.44 (species, low view, forest).

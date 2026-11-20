@@ -7,6 +7,7 @@
 // species drop their leaves in winter, blossom trees flower pink in spring. LOD: far clusters draw fewer, larger cards.
 #import "common.wgsl"
 #import "grass_common.wgsl"
+#import "leaf_mask.wgsl"
 
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var<uniform> gu: GrassUniforms;
@@ -20,6 +21,10 @@
 // Draw lists from the prep pass (ADR-038): near clusters, mid clusters, shadow clusters, each `arrayLength(clusters)`
 // long; the indirect draws' instance index reads through them, so culled and merged clusters cost nothing.
 @group(0) @binding(6) var<storage, read> lists: array<u32>;
+// Baked leaf masks (leaf_atlas.wgsl, ADR-039).
+@group(0) @binding(8) var t_leaf: texture_2d<f32>;
+@group(0) @binding(9) var s_leaf: sampler;
+
 // One merged crown mass per tree (far trees draw this instead of their clusters, ADR-038).
 @group(0) @binding(7) var<storage, read> masses: array<Mass>;
 
@@ -177,6 +182,9 @@ fn card(vid: u32, iid: u32, for_shadow: bool) -> VsOut {
     let rr = select(mix(0.82, 1.0, g01(ghash(h ^ 0x13u))), mix(0.3, 0.75, g01(ghash(h ^ 0x13u))), inner);
     var local = dir * rr * c.radius;
     local.y *= c.stretch;
+    // Cards on the far side of the crown are hidden by the near side (camera pass only; inner cards and the
+    // silhouette band stay), ADR-039.
+    if (!for_shadow && !inner && dot(dir, normalize(frame.camera_pos.xyz - c.center)) < -0.3) { return o; }
     // Wind: the cluster sways with its height above the ground (trees are stiff), cards flutter.
     let sway = st0.xyz;
     let gust = st1.x;
@@ -236,81 +244,6 @@ fn card(vid: u32, iid: u32, for_shadow: bool) -> VsOut {
     o.kind = c.species | (blossom << 8u) | ((h & 3u) << 9u) | (fruit << 11u);
     if (fruit == 1u) { o.normal = normalize(o.normal + facing * 0.6); }
     return o;
-}
-
-// Leaf sprig mask in the card (uv in [-1, 1]²): a few lanceolate leaves from a shared stalk at the bottom, so the
-// canopy outline is feathery (no noise cards). Pines: a fan of needles; maple: a palmate leaf; blossom: a round
-// five-petal flower.
-fn leaf(uv: vec2<f32>, l: vec2<f32>, ang: f32, len: f32, w: f32) -> bool {
-    let d = vec2(sin(ang), cos(ang));
-    let q = uv - l;
-    let along = dot(q, d);
-    let across = dot(q, vec2(d.y, -d.x));
-    if (along < 0.0 || along > len) { return false; }
-    // Lanceolate: widest a little below the middle (cheap polynomial: no sin/pow per fragment).
-    let t = along / len;
-    let u = t * (1.0 - t);
-    return abs(across) < w * 4.0 * u * (1.2 - 0.4 * t);
-}
-
-fn mask(uv: vec2<f32>, kind: u32) -> bool {
-    let species = kind & 255u;
-    let blossom = (kind >> 8u) & 1u;
-    let variant = f32((kind >> 9u) & 3u);
-    if (((kind >> 13u) & 1u) == 1u) {
-        // Merged mass lump: a round blob with a scalloped, leafy edge.
-        let r = length(uv);
-        let a = atan2(uv.y, uv.x);
-        return r < 0.82 + 0.1 * sin(a * 7.0 + variant * 1.7) + 0.06 * sin(a * 13.0);
-    }
-    if (((kind >> 12u) & 1u) == 1u) {
-        // A single fallen leaf (litter, falling leaves): one broad leaf filling the card; needles: a short bundle.
-        if (species == 2u || species == 8u || species == 11u) {
-            return leaf(uv, vec2(0.0, -0.9), 0.3 * (variant - 1.5), 1.8, 0.12);
-        }
-        if (species == 6u) {
-            for (var i = 0; i < 3; i++) {
-                if (leaf(uv, vec2(0.0, -0.7), (f32(i) - 1.0) * 0.7, 1.6, 0.5)) { return true; }
-            }
-            return false;
-        }
-        return leaf(uv, vec2(0.0, -0.95), 0.0, 1.9, 0.62);
-    }
-    if (((kind >> 11u) & 1u) == 1u) {
-        // Fruit: a small round apple.
-        return dot(uv, uv) < 0.16;
-    }
-    if (blossom == 1u) {
-        let r = length(uv);
-        let a = atan2(uv.y, uv.x) * 5.0 / 2.0;
-        return r < 0.62 + 0.3 * abs(cos(a));
-    }
-    if (species == 2u || species == 8u || species == 11u) {
-        // Needles: thin spikes fanning up from the bottom centre.
-        for (var i = 0; i < 7; i++) {
-            let ang = (f32(i) - 3.0) * 0.3 + variant * 0.05;
-            if (leaf(uv, vec2(0.0, -0.95), ang, 1.85, 0.07)) { return true; }
-        }
-        return false;
-    }
-    if (species == 6u) {
-        // Maple: one palmate leaf, five pointed lobes from the stalk.
-        let base = vec2(0.0, -0.55);
-        if (dot(uv - base, uv - base) < 0.06) { return true; }
-        for (var i = 0; i < 5; i++) {
-            let ang = (f32(i) - 2.0) * 0.68 + (variant - 1.5) * 0.08;
-            let len = 1.55 - abs(f32(i) - 2.0) * 0.28;
-            if (leaf(uv, base, ang, len, 0.36)) { return true; }
-        }
-        return false;
-    }
-    let base = vec2(0.0, -0.95);
-    let tilt = (variant - 1.5) * 0.12;
-    if (leaf(uv, base, tilt, 1.9, 0.42)) { return true; }
-    if (leaf(uv, base + vec2(0.0, 0.25), tilt - 0.75, 1.3, 0.34)) { return true; }
-    if (leaf(uv, base + vec2(0.0, 0.25), tilt + 0.75, 1.3, 0.34)) { return true; }
-    if (leaf(uv, base + vec2(0.0, 0.6), tilt - 1.25, 0.95, 0.28)) { return true; }
-    return leaf(uv, base + vec2(0.0, 0.6), tilt + 1.25, 0.95, 0.28);
 }
 
 // Cluster draws read through the prep pass's lists: region 0 near (all cards), 1 mid (≤ MID_CARDS), 2 shadow.
@@ -409,7 +342,8 @@ struct GOut {
 
 @fragment
 fn fs(i: VsOut) -> GOut {
-    if (!mask(i.uv, i.kind)) { discard; }
+    // One fetch from the baked atlas (the procedural mask cost 2-4 ms per frame with trees on screen).
+    if (textureSampleLevel(t_leaf, s_leaf, leaf_coord(i.uv, i.kind), 0.0).r < 0.5) { discard; }
     var o: GOut;
     o.albedo = vec4(clamp(i.color, vec3(0.0), vec3(1.0)), i.ao);
     o.normal = vec4(normalize(i.normal), 0.75);
