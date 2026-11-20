@@ -17,6 +17,32 @@
 // Per-cluster state for this frame (canopy_prep.wgsl, ADR-037): xyz wind sway, w camera-pass card count (0 = culled);
 // second vec4: x gust, y shadow card count.
 @group(0) @binding(5) var<storage, read> cstate: array<vec4<f32>>;
+// Draw lists from the prep pass (ADR-038): near clusters, mid clusters, shadow clusters, each `arrayLength(clusters)`
+// long; the indirect draws' instance index reads through them, so culled and merged clusters cost nothing.
+@group(0) @binding(6) var<storage, read> lists: array<u32>;
+// One merged crown mass per tree (far trees draw this instead of their clusters, ADR-038).
+@group(0) @binding(7) var<storage, read> masses: array<Mass>;
+
+struct Mass {
+    center: vec3<f32>,
+    rx: f32,
+    ry: f32,
+    base_y: f32,
+    species: u32,
+    seed: u32,
+};
+
+// Crown radius on screen (px) → how much of a tree is drawn as its merged mass (1) vs its clusters (0). The swap is
+// dithered card by card over the band, so trees never pop. Shared formula with canopy_prep.wgsl.
+const MASS_PX: vec2<f32> = vec2(110.0, 75.0);
+
+fn mass_fade(tree: u32) -> f32 {
+    let m = masses[tree];
+    let a = tree_anim[tree];
+    let dist = max(distance(frame.camera_pos.xyz, m.center), 0.1);
+    let px = max(m.rx, m.ry) * a.w / dist * frame.resolution.y * 0.9;
+    return smoothstep(MASS_PX.x, MASS_PX.y, px);
+}
 
 struct Cluster {
     center: vec3<f32>,
@@ -85,11 +111,41 @@ fn evergreen(species: u32) -> bool {
     return species == 2u || species == 8u || species == 11u;
 }
 
+// Leaf colour of a card: species green → season (autumn per `cseed`, spring fresher, winter brown), blossom and fruit
+// (w: bit 0 blossom, bit 1 fruit), per-card brightness. Shared by cluster cards and merged masses.
+fn card_color(species: u32, cseed: u32, h: u32) -> vec4<f32> {
+    let s = gu.season;
+    var col = leaf_color(species, cseed);
+    var flags = 0u;
+    if (!evergreen(species)) {
+        let turn = smoothstep(0.0, 1.0, s.z * 1.4 - g01(ghash(cseed ^ 0x9u)) * 0.4);
+        col = mix(col, autumn_color(species, cseed), clamp(turn, 0.0, 1.0));
+        col = mix(col, col * vec3(1.15, 1.25, 0.9), s.x);
+        col = mix(col, vec3(0.32, 0.2, 0.09), s.w);
+        if (species == 4u && g01(ghash(h ^ 0x30u)) < 0.85 * (s.x + 0.25 * s.y)) {
+            col = mix(vec3(0.95, 0.62, 0.72), vec3(0.98, 0.9, 0.92), g01(ghash(h ^ 0x31u)));
+            flags = 1u;
+        }
+        if (species == 9u) {
+            if (g01(ghash(h ^ 0x30u)) < 0.7 * s.x) {
+                col = mix(vec3(0.98, 0.92, 0.92), vec3(0.95, 0.72, 0.78), g01(ghash(h ^ 0x31u)) * 0.5);
+                flags = 1u;
+            } else if (g01(ghash(h ^ 0x32u)) < 0.09 * (0.6 * s.y + s.z)) {
+                col = mix(vec3(0.62, 0.05, 0.03), vec3(0.75, 0.25, 0.04), g01(ghash(h ^ 0x33u)));
+                flags = 2u;
+            }
+        }
+    }
+    col *= mix(0.93, 1.07, g01(ghash(h ^ 0x16u)));
+    return vec4(col, f32(flags));
+}
+
 fn card(vid: u32, iid: u32, for_shadow: bool) -> VsOut {
     var o: VsOut;
     o.clip = vec4(0.0, 0.0, -1.0, 1.0);
     var c = clusters[iid];
-    let anim = tree_anim[c.species >> 8u];
+    let tree = c.species >> 8u;
+    let anim = tree_anim[tree];
     c.species = c.species & 255u;
     c.center = anim.xyz + (c.center - anim.xyz) * anim.w;
     c.radius *= anim.w;
@@ -97,6 +153,8 @@ fn card(vid: u32, iid: u32, for_shadow: bool) -> VsOut {
     let k = vid / 6u;
     let corner = vid % 6u;
     let h = ghash(c.seed ^ (k * 0x9e3779b9u));
+    // Handing over to the merged mass (dithered per card).
+    if (g01(ghash(h ^ 0x6a55u)) < mass_fade(tree)) { return o; }
     // Winter: deciduous trees are bare (a few dead leaves hang on); autumn thins a little.
     let s = gu.season;
     if (!evergreen(c.species)) {
@@ -169,31 +227,10 @@ fn card(vid: u32, iid: u32, for_shadow: bool) -> VsOut {
     var sn = normalize(vec3(local.x, local.y / max(c.stretch * c.stretch, 0.2), local.z) + vec3(0.0, 1e-4, 0.0));
     o.normal = normalize(sn * 0.85 + facing * 0.15);
     // Colour: species green → seasonal; per-card brightness; inner and lower cards darker (AO inside the crown).
-    var col = leaf_color(c.species, c.seed);
-    var blossom = 0u;
-    var fruit = 0u;
-    if (!evergreen(c.species)) {
-        // Autumn per cluster (some clusters turn earlier); spring fresher; winter's last leaves brown.
-        let turn = smoothstep(0.0, 1.0, s.z * 1.4 - g01(ghash(c.seed ^ 0x9u)) * 0.4);
-        col = mix(col, autumn_color(c.species, c.seed), clamp(turn, 0.0, 1.0));
-        col = mix(col, col * vec3(1.15, 1.25, 0.9), s.x);
-        col = mix(col, vec3(0.32, 0.2, 0.09), s.w);
-        if (c.species == 4u && g01(ghash(h ^ 0x30u)) < 0.85 * (s.x + 0.25 * s.y)) {
-            col = mix(vec3(0.95, 0.62, 0.72), vec3(0.98, 0.9, 0.92), g01(ghash(h ^ 0x31u)));
-            blossom = 1u;
-        }
-        if (c.species == 9u) {
-            // Apple: white-pink blossom in spring, red apples in summer and autumn.
-            if (g01(ghash(h ^ 0x30u)) < 0.7 * s.x) {
-                col = mix(vec3(0.98, 0.92, 0.92), vec3(0.95, 0.72, 0.78), g01(ghash(h ^ 0x31u)) * 0.5);
-                blossom = 1u;
-            } else if (g01(ghash(h ^ 0x32u)) < 0.09 * (0.6 * s.y + s.z)) {
-                col = mix(vec3(0.62, 0.05, 0.03), vec3(0.75, 0.25, 0.04), g01(ghash(h ^ 0x33u)));
-                fruit = 1u;
-            }
-        }
-    }
-    col *= mix(0.93, 1.07, g01(ghash(h ^ 0x16u)));
+    let lc = card_color(c.species, c.seed, h);
+    let col = lc.rgb;
+    let blossom = u32(lc.w) & 1u;
+    let fruit = (u32(lc.w) >> 1u) & 1u;
     o.color = col;
     o.ao = mix(0.5, 1.0, rr) * mix(0.72, 1.0, 0.5 + 0.5 * dir.y);
     o.kind = c.species | (blossom << 8u) | ((h & 3u) << 9u) | (fruit << 11u);
@@ -220,6 +257,12 @@ fn mask(uv: vec2<f32>, kind: u32) -> bool {
     let species = kind & 255u;
     let blossom = (kind >> 8u) & 1u;
     let variant = f32((kind >> 9u) & 3u);
+    if (((kind >> 13u) & 1u) == 1u) {
+        // Merged mass lump: a round blob with a scalloped, leafy edge.
+        let r = length(uv);
+        let a = atan2(uv.y, uv.x);
+        return r < 0.82 + 0.1 * sin(a * 7.0 + variant * 1.7) + 0.06 * sin(a * 13.0);
+    }
     if (((kind >> 12u) & 1u) == 1u) {
         // A single fallen leaf (litter, falling leaves): one broad leaf filling the card; needles: a short bundle.
         if (species == 2u || species == 8u || species == 11u) {
@@ -270,14 +313,93 @@ fn mask(uv: vec2<f32>, kind: u32) -> bool {
     return leaf(uv, base + vec2(0.0, 0.6), tilt + 1.25, 0.95, 0.28);
 }
 
+// Cluster draws read through the prep pass's lists: region 0 near (all cards), 1 mid (≤ MID_CARDS), 2 shadow.
+fn listed(region: u32, iid: u32) -> u32 {
+    return lists[region * arrayLength(&clusters) + iid];
+}
+
 @vertex
 fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsOut {
-    return card(vid, iid, false);
+    return card(vid, listed(0u, iid), false);
+}
+
+@vertex
+fn vs_mid(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsOut {
+    return card(vid, listed(1u, iid), false);
 }
 
 @vertex
 fn vs_shadow(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsOut {
-    return card(vid, iid, true);
+    return card(vid, listed(2u, iid), true);
+}
+
+// ---- Merged crown masses (ADR-038): a far tree is MASS_CARDS big soft lumps spread over its crown's ellipsoid,
+// coloured and shaded like its leaves (same seasons, sphere-ish normals), swaying as one.
+const MASS_CARDS: u32 = 26u;
+
+fn mass_card(vid: u32, tree: u32, for_shadow: bool) -> VsOut {
+    var o: VsOut;
+    o.clip = vec4(0.0, 0.0, -1.0, 1.0);
+    let m = masses[tree];
+    let anim = tree_anim[tree];
+    if (m.rx <= 0.0 || anim.w <= 0.001) { return o; }
+    let k = vid / 6u;
+    let corner = vid % 6u;
+    let h = ghash(m.seed ^ (k * 0x9e3779b9u) ^ 0x3a55u);
+    if (g01(ghash(h ^ 0x6a55u)) >= mass_fade(tree)) { return o; }
+    let species = m.species;
+    let s = gu.season;
+    if (!evergreen(species) && g01(ghash(h ^ 0x77u)) < s.w * 0.985 + s.z * 0.15) { return o; }
+    // Fibonacci points on the crown ellipsoid (a little inside its shell), jittered.
+    let fk = (f32(k) + 0.5) / f32(MASS_CARDS);
+    let zz = 1.0 - 2.0 * fk;
+    let ph = f32(k) * 2.39996323 + g01(ghash(h ^ 0x1u)) * 0.6;
+    let dir = vec3(sqrt(1.0 - zz * zz) * cos(ph), zz, sqrt(1.0 - zz * zz) * sin(ph));
+    let center = anim.xyz + (m.center - anim.xyz) * anim.w;
+    var local = dir * vec3(m.rx, m.ry, m.rx) * 0.7 * anim.w;
+    // Conifers: lumps on a cone (wide at the bottom, a point at the top), not a ball.
+    let conifer = species == 2u || species == 8u || species == 11u;
+    if (conifer) { local = vec3(local.x * (1.15 - dir.y) * 0.9, local.y, local.z * (1.15 - dir.y) * 0.9); }
+    let height = max(center.y - m.base_y, 0.0);
+    let w = wind_at(center.xz, m.seed, 0.9, height);
+    let p = center + local + w.bend * height * 0.22;
+    var facing = normalize(frame.camera_pos.xyz - p);
+    if (for_shadow) { facing = frame.sun_dir.xyz; }
+    let right = normalize(cross(vec3(0.0, 1.0, 0.0), facing) + vec3(1e-4, 0.0, 0.0));
+    let up = cross(facing, right);
+    let a = g01(ghash(h ^ 0x14u)) * 6.2831853;
+    let r2 = right * cos(a) + up * sin(a);
+    let u2 = -right * sin(a) + up * cos(a);
+    var size = sqrt(m.rx * m.ry) * 0.8 * mix(0.85, 1.15, g01(ghash(h ^ 0x15u))) * anim.w;
+    if (conifer) { size *= mix(1.0, 0.45, 0.5 + 0.5 * dir.y); }
+    let cs = array<vec2<f32>, 6>(vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0),
+                                 vec2(-1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0));
+    let q = cs[corner];
+    let pos = p + (r2 * q.x + u2 * q.y) * size * 0.5;
+    if (for_shadow) {
+        o.clip = frame.sun_view_proj * vec4(pos, 1.0);
+    } else {
+        let clip = frame.view_proj * vec4(pos, 1.0);
+        o.clip = vec4(clip.xy + frame.jitter.xy * clip.w, clip.zw);
+    }
+    o.uv = q;
+    o.normal = normalize(normalize(local / vec3(m.rx, m.ry, m.rx) + vec3(0.0, 1e-4, 0.0)) * 0.85 + facing * 0.15);
+    let lc = card_color(species, m.seed ^ k, h);
+    o.color = lc.rgb;
+    o.ao = mix(0.72, 1.0, 0.5 + 0.5 * dir.y);
+    // Bit 13: a soft lumpy blob instead of a leaf sprig.
+    o.kind = species | ((h & 3u) << 9u) | (1u << 13u);
+    return o;
+}
+
+@vertex
+fn vs_mass(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsOut {
+    return mass_card(vid, iid, false);
+}
+
+@vertex
+fn vs_mass_shadow(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsOut {
+    return mass_card(vid, iid, true);
 }
 
 struct GOut {

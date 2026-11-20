@@ -35,3 +35,8 @@ Found on the way: litter rendered but was invisible (hidden by shortened grass, 
 card, low contrast in shade) → much sparser grass under crowns, a single broad leaf per litter card, fresher colour;
 falling-leaf draw needed its own bind group; bark fissures too faint → stronger.
 Remaining vs ref 01: canopies still lumpier than its fine fluffy masses; far forests want merged masses.
+
+## Merged crown masses (2026-11-20, ADR-038)
+docs/shots/g4/forest_masses.png: g4_forest before LOD work (79 ms) | after ADR-037 (34 ms) | merged masses (25 ms) |
+masses tinted magenta. Iterations: masses at a 70 px hand-over were fine but saved little; at 110 px 14 lumps read
+as blocks → 26 smaller lumps; conifer masses were balls → cones.

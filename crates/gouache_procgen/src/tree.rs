@@ -139,6 +139,25 @@ pub struct LeafCluster {
     pub seed: u32,
 }
 
+/// A tree's merged crown mass (GPU record, 32 bytes; canopy.wgsl `Mass`, ADR-038): the ellipsoid around its leaf
+/// clusters, drawn instead of them when the tree is small on screen.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct TreeMass {
+    /// Crown centre (world).
+    pub center: [f32; 3],
+    /// Horizontal radius (m); 0 = no leaves.
+    pub rx: f32,
+    /// Vertical radius (m).
+    pub ry: f32,
+    /// Ground height under the tree.
+    pub base_y: f32,
+    /// Species index.
+    pub species: u32,
+    /// Hash seed.
+    pub seed: u32,
+}
+
 /// A fallen leaf on the ground under a tree (GPU record, 16 bytes; canopy.wgsl `Litter`, ADR-037).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
@@ -166,6 +185,8 @@ pub struct TreeModel {
     pub litter: Vec<LitterLeaf>,
     /// Bark index counts per LOD (trunk + main limbs, + branches, all); the indices are sorted thickest-first.
     pub bark_lod: [u32; 3],
+    /// Merged crown mass (far LOD).
+    pub mass: TreeMass,
 }
 
 /// Species growth parameters.
@@ -756,7 +777,31 @@ pub fn grow_tree(t: &TreeIntent, ground: &dyn Fn(f32, f32) -> f32) -> TreeModel 
         let z = t.at[1] + lean_off.z + a.sin() * r;
         litter.push(LitterLeaf { pos: [x, ground(x, z) + 0.025, z], species: t.species.index() });
     }
-    TreeModel { bark, clusters, trunk_radius: trunk_r, height: h, base: origin.to_array(), litter, bark_lod }
+    // Merged crown mass: the clusters' bounding ellipsoid (centre = box centre, radii include the cluster radii).
+    let mut mass =
+        TreeMass { base_y, species: t.species.index(), seed: t.seed ^ 0x3a55, ..TreeMass::default() };
+    if !clusters.is_empty() {
+        let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+        for c in &clusters {
+            let r = Vec3::new(c.radius, c.radius * c.stretch, c.radius);
+            lo = lo.min(Vec3::from(c.center) - r);
+            hi = hi.max(Vec3::from(c.center) + r);
+        }
+        let ctr = (lo + hi) * 0.5;
+        mass.center = ctr.to_array();
+        mass.rx = 0.5 * (hi.x - lo.x).max(hi.z - lo.z);
+        mass.ry = 0.5 * (hi.y - lo.y);
+    }
+    TreeModel {
+        bark,
+        clusters,
+        trunk_radius: trunk_r,
+        height: h,
+        base: origin.to_array(),
+        litter,
+        bark_lod,
+        mass,
+    }
 }
 
 /// A coarse sphere mesh per cluster (GI volume proxy: canopies occlude and bounce light), leaf-green albedo.

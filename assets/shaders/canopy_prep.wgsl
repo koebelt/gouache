@@ -8,6 +8,23 @@
 @group(0) @binding(2) var<storage, read> clusters: array<Cluster>;
 @group(0) @binding(3) var<storage, read> tree_anim: array<vec4<f32>>;
 @group(0) @binding(4) var<storage, read_write> cstate: array<vec4<f32>>;
+// Draw lists (near, mid, shadow; each arrayLength(clusters) long) and their indirect args (instance counts at words 1,
+// 5, 9), ADR-038.
+@group(0) @binding(5) var<storage, read_write> lists: array<u32>;
+@group(0) @binding(6) var<storage, read_write> args: array<atomic<u32>, 12>;
+@group(0) @binding(7) var<storage, read> masses: array<Mass>;
+
+struct Mass {
+    center: vec3<f32>,
+    rx: f32,
+    ry: f32,
+    base_y: f32,
+    species: u32,
+    seed: u32,
+};
+
+const MASS_PX: vec2<f32> = vec2(110.0, 75.0); // canopy.wgsl MASS_PX
+const MID_CARDS: f32 = 18.0;                // mid list draws this many cards
 
 struct Cluster {
     center: vec3<f32>,
@@ -50,5 +67,19 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let height = max(center.y - c.base_y, 0.0);
     let w = wind_at(center.xz, c.seed, 0.9, height);
     cstate[i * 2u] = vec4(w.bend * height * 0.22, keep);
+    // Lists: a tree drawn entirely as its merged mass skips its clusters in every pass.
+    let tree = c.species >> 8u;
+    let m = masses[tree];
+    let mdist = max(distance(frame.camera_pos.xyz, m.center), 0.1);
+    let mpx = max(m.rx, m.ry) * anim.w / mdist * frame.resolution.y * 0.9;
+    let n = arrayLength(&clusters);
+    if (smoothstep(MASS_PX.x, MASS_PX.y, mpx) < 0.999 && anim.w > 0.001) {
+        lists[2u * n + atomicAdd(&args[9], 1u)] = i;
+        if (keep > MID_CARDS) {
+            lists[atomicAdd(&args[1], 1u)] = i;
+        } else if (keep > 0.0) {
+            lists[n + atomicAdd(&args[5], 1u)] = i;
+        }
+    }
     cstate[i * 2u + 1u] = vec4(w.gust, select(keep_shadow, 0.0, anim.w <= 0.001), 0.0, 0.0);
 }

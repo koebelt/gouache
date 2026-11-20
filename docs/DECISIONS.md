@@ -690,3 +690,20 @@ shadow 21.5 → 6.5, G-buffer 12.8 → 3.4). g4_trees 17.2 → 16.8, g4_trees_lo
 with hundreds of trees: canopy cards ≈ 13 ms, litter/falling leaves < 0.1 ms.
 **Not yet.** Merged canopy masses / impostors beyond ~150 m and trees painted into the terrain colour at distance
 (Section 7 chain end); falling leaves do not cast shadows; litter ignores rock and water under the crown.
+
+## ADR-038 Distant trees as merged crown masses; compacted indirect canopy draws (accepted, 2026-11-20)
+**Context.** User: "do the distant forests as merged masses, we need to decrease the performance costs". At 400 trees
+the canopy cost ~13 ms: every cluster ran 540 vertex invocations per pass even when culled or reduced to 3 blobs
+(~8.6 M per pass), and far trees still drew cluster by cluster.
+**Decision.** (1) *Compaction*: the prep pass appends each cluster to a near list (> 18 cards), a mid list (≤ 18) or
+not at all (culled), and every non-merged cluster to a shadow list; three `draw_indirect` calls draw 540 / 108 / 180
+vertices per listed cluster (`vs`, `vs_mid`, `vs_shadow` read the instance through the list; core WebGPU, no
+first-instance feature). (2) *Merged masses*: per tree a crown ellipsoid (`TreeModel::mass`, bounds of its clusters);
+when its crown radius on screen falls below 110 px the tree hands over, card by card (dithered on the 110 → 75 px
+band), to 26 soft scalloped lumps on the ellipsoid (conifers: on a cone, smaller toward the tip), coloured by the same
+`card_color` (seasons, blossom, fruit), sphere-ish normals, one wind sway; masses cast shadows too
+(`vs_mass_shadow`); fully merged trees skip their clusters in every pass. One draw of 156 vertices per tree.
+**Effect.** 1080p `--steady`: g4_forest (400 trees) 34.2 → 24.9 ms (79.5 at the start of G4 LOD work);
+g4_trees 16.6 → 15.9, g4_trees_low 18.2 → 18.0 ms. `stability` on g4_forest: orbit 0.0252 → 0.0211 (no hand-over
+popping). The 70 px hand-over saved less (28.7 ms); 110 px with 14 lumps looked blocky → 26 smaller lumps.
+**Not yet.** Trees painted into the terrain colour beyond the scene; mass shapes for the linden heap are ellipsoids.
