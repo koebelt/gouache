@@ -38,10 +38,14 @@ impl Preset {
     pub fn hint(self) -> &'static str {
         match self {
             Self::Performance => {
-                "50 % resolution, 6+6 shadow taps, far grass thinned at 6 px. Fastest, softest."
+                "40 % resolution upscaled temporally, 6+6 shadow taps, far grass thinned at 6 px. Fastest."
             }
-            Self::Balanced => "75 % resolution with the cheaper GI/AO while moving and the shadow denoise.",
-            Self::Quality => "Full resolution, full GI/AO while moving, far grass thinned only below 3 px.",
+            Self::Balanced => {
+                "50 % resolution upscaled temporally (TAAU): near-native detail at ~¼ of the pixel cost."
+            }
+            Self::Quality => {
+                "75 % resolution upscaled temporally, full GI/AO while moving, far grass thinned only below 3 px."
+            }
             Self::Original => {
                 "Exactly the engine before today's changes (incl. the TAA wander): for comparison."
             }
@@ -53,11 +57,11 @@ impl Preset {
         let q = Quality::default();
         let (render_scale, quality) = match self {
             Self::Performance => {
-                (0.5, Quality { pcss_blocker_taps: 6, pcss_filter_taps: 6, grass_spacing_px: 6.0, ..q })
+                (0.4, Quality { pcss_blocker_taps: 6, pcss_filter_taps: 6, grass_spacing_px: 6.0, ..q })
             }
-            Self::Balanced => (0.75, q),
+            Self::Balanced => (0.5, q),
             Self::Quality => (
-                1.0,
+                0.75,
                 Quality {
                     gtao_slices_moving: 3,
                     ssgi_checkerboard: false,
@@ -68,15 +72,18 @@ impl Preset {
             ),
             Self::Original => (1.0, Quality::original()),
         };
-        RenderPrefs { render_scale, upscale: Upscale::CatmullRom, vsync: true, quality }
+        let upscale = if self == Self::Original { Upscale::CatmullRom } else { Upscale::Temporal };
+        RenderPrefs { render_scale, upscale, vsync: true, quality }
     }
 }
 
 /// How the internal image is scaled up to the window.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Upscale {
-    /// Sharp (5-tap Catmull-Rom); also sharpens noise.
+    /// Temporal (TAAU, ADR-050): TAA accumulates jittered samples at the window resolution; near-native detail.
     #[default]
+    Temporal,
+    /// Sharp (5-tap Catmull-Rom); also sharpens noise.
     CatmullRom,
     /// Soft (bilinear); hides grain at reduced scales.
     Bilinear,

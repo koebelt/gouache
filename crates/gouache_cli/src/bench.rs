@@ -32,10 +32,8 @@ pub fn run(bookmark: &Path, frames: u32, w: u32, h: u32, steady: bool, out: Opti
     };
     // GOUACHE_BENCH_WALL=1: no timestamp queries (profiling splits foliage into extra passes), wall time only.
     let wall_only = std::env::var_os("GOUACHE_BENCH_WALL").is_some();
-    let mut r = Renderer::new(
-        &ctx,
-        RenderSettings { width: w, height: h, gi_mode, profile: !wall_only, ..Default::default() },
-    )?;
+    let mut r =
+        Renderer::new(&ctx, RenderSettings { gi_mode, profile: !wall_only, ..crate::output_settings(w, h) })?;
     r.set_scene(&ctx, &built.meshes, &vol);
     r.set_trees(&ctx, &built.trees);
     crate::install_rocks(&mut r, &ctx, &doc, &built.heightfield);

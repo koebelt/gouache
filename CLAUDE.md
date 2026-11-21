@@ -27,6 +27,7 @@ cargo deny check                                           # licenses/advisories
 ./target/release/gouache_cli shot --bookmark bookmarks/g1_ref01.json --tod 0.7 --out x.png  # time-of-day keyframes
 ./target/release/gouache_cli bench --bookmark bookmarks/g1_ref01.json      # per-pass GPU ms + wall p50 (docs/BENCH.md)
 GOUACHE_BENCH_WALL=1 GOUACHE_SHADOW_CACHE=0 ./target/release/gouache_cli bench …  # wall time only; shadow cache off (A/B)
+GOUACHE_RENDER_SCALE=0.5 GOUACHE_GI_BUDGET=0.55 ./target/release/gouache_cli bench|shot|stability …  # TAAU from 50 % (ADR-050/051)
 ./target/release/gouache_cli stability --bookmark bookmarks/g1_ref01.json --out dir  # flicker / motion (§12)
 cargo build --release -p gouache_editor && ./target/release/gouache_editor [bookmark.json]  # window
 GOUACHE_EDITOR_EXIT_AFTER=120 ./target/release/gouache_editor              # editor smoke test

@@ -20,6 +20,9 @@ pub struct Quality {
     pub pcss_filter_taps: u32,
     /// Blur the ambient occlusion 5×5 (depth/normal aware) on live frames: removes the crawling grain in shade.
     pub ao_denoise: bool,
+    /// Pixel budget (megapixels) for ambient occlusion and screen-space GI: they run at half the internal resolution,
+    /// or lower when that exceeds the budget (large windows). 0 = always half.
+    pub gi_budget_mp: f32,
     /// GTAO slice directions on live frames (1-4; still frames use 3).
     pub gtao_slices_moving: u32,
     /// GTAO horizon steps per side (2-16).
@@ -49,6 +52,7 @@ impl Default for Quality {
             shadow_cache: true,
             shadow_denoise: true,
             ao_denoise: true,
+            gi_budget_mp: 0.55,
             pcss_mips: true,
             pcss_blocker_taps: 8,
             pcss_filter_taps: 8,
@@ -72,6 +76,7 @@ impl Quality {
         Self {
             shadow_denoise: false,
             ao_denoise: false,
+            gi_budget_mp: 0.0,
             pcss_mips: false,
             gtao_slices_moving: 3,
             ssgi_checkerboard: false,
@@ -85,11 +90,14 @@ impl Quality {
     }
 
     /// Default with the A/B environment switches applied: `GOUACHE_SHADOW_CACHE=0`, `GOUACHE_MOVING_LITE=0`
-    /// (full GTAO/SSGI on live frames).
+    /// (full GTAO/SSGI on live frames), `GOUACHE_GI_BUDGET=mp` (AO/GI pixel budget, 0 = always half resolution).
     pub fn from_env() -> Self {
         let mut q = Self::default();
         if std::env::var("GOUACHE_SHADOW_CACHE").is_ok_and(|v| v == "0") {
             q.shadow_cache = false;
+        }
+        if let Some(b) = std::env::var("GOUACHE_GI_BUDGET").ok().and_then(|v| v.parse().ok()) {
+            q.gi_budget_mp = b;
         }
         if std::env::var("GOUACHE_MOVING_LITE").is_ok_and(|v| v == "0") {
             q.gtao_slices_moving = 3;

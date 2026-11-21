@@ -10,8 +10,11 @@
 @group(0) @binding(6) var t_depth: texture_depth_2d;
 
 // Editor brush cursor, drawn after TAA so it never ghosts: soft ring at the radius + faint lift inside.
-fn brush_overlay(o: vec3<f32>, px: vec2<i32>, uv: vec2<f32>) -> vec3<f32> {
+// `px` is an output pixel; the depth is at the internal resolution (temporal upscaling, ADR-050).
+fn brush_overlay(o: vec3<f32>, opx: vec2<i32>) -> vec3<f32> {
     if (frame.brush.w < 0.5 || (frame.debug.x != 0u && frame.debug.x != 5u)) { return o; }
+    let px = min(vec2<i32>((vec2<f32>(opx) + 0.5) * frame.resolution.xy * frame.out_res.zw), vec2<i32>(frame.resolution.xy) - 1);
+    let uv = (vec2<f32>(px) + 0.5) * frame.resolution.zw;
     let d0 = textureLoad(t_depth, px, 0);
     if (d0 <= 0.0) { return o; }
     let world = world_from_depth(uv, d0, frame.inv_view_proj);
@@ -69,10 +72,10 @@ fn grade(c: vec3<f32>) -> vec3<f32> {
 
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let res = vec2<u32>(frame.resolution.xy);
+    let res = vec2<u32>(frame.out_res.xy);
     if (any(gid.xy >= res)) { return; }
     let px = vec2<i32>(gid.xy);
-    let uv0 = (vec2<f32>(gid.xy) + 0.5) * frame.resolution.zw;
+    let uv0 = (vec2<f32>(gid.xy) + 0.5) * frame.out_res.zw;
     var c = textureLoad(t_hdr, px, 0).rgb;
     // Energy-conserving bloom (soft highlight roll-off and glow): lerp toward the blur pyramid.
     let bloom = textureSampleLevel(t_bloom, s_lin, uv0, 0.0).rgb / BLOOM_LEVELS;
@@ -88,10 +91,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         o = mix(o, blue * (luminance(o) / luminance(blue)), frame.night.z);
     }
     o = grade(o);
-    let uv = (vec2<f32>(gid.xy) + 0.5) * frame.resolution.zw;
-    let v = uv - 0.5;
+    let v = uv0 - 0.5;
     o *= mix(1.0, 1.0 - dot(v, v) * 0.9, 0.5);
-    o = brush_overlay(o, px, uv);
+    o = brush_overlay(o, px);
     var s = linear_to_srgb(clamp(o, vec3(0.0), vec3(1.0)));
     s += (ign(vec2<f32>(gid.xy)) - 0.5) / 255.0;
     textureStore(out_ldr, px, vec4(s, 1.0));

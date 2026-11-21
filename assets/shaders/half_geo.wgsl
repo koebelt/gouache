@@ -12,7 +12,7 @@
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let half = vec2<u32>(textureDimensions(out_geo));
     if (any(gid.xy >= half)) { return; }
-    let px = min(vec2<i32>(gid.xy) * 2, vec2<i32>(frame.resolution.xy) - 1);
+    let px = lowres_px(vec2<i32>(gid.xy), frame.lowres.x, frame.resolution.xy);
     let d = textureLoad(t_depth, px, 0);
     if (d <= 0.0) { textureStore(out_geo, vec2<i32>(gid.xy), vec4(0.0)); return; }
     let n = normalize(textureLoad(t_normal, px, 0).xyz);

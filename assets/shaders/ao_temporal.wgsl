@@ -22,7 +22,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let hp = vec2<i32>(gid.xy);
     if (any(hp >= half)) { return; }
     let res = vec2<i32>(frame.resolution.xy);
-    let px = min(hp * 2, res - 1);
+    let px = lowres_px(hp, frame.lowres.x, frame.resolution.xy);
     let raw = textureLoad(t_raw, hp, 0);
     let depth = textureLoad(t_depth, px, 0);
     if (depth <= 0.0) {

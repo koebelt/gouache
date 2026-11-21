@@ -38,6 +38,9 @@ pub struct RenderSettings {
     pub gi_mode: GiMode,
     /// Quality trade-offs (ADR-046); change at runtime with `Renderer::set_quality`.
     pub quality: Quality,
+    /// Output resolution after TAA when it differs from `width`×`height`: temporal upscaling (ADR-050). `None` = the
+    /// internal resolution.
+    pub output: Option<(u32, u32)>,
     /// Record per-pass GPU timestamps (read with `Renderer::gpu_timings`; reading stalls).
     pub profile: bool,
 }
@@ -75,6 +78,7 @@ impl Default for RenderSettings {
             gi_mode: GiMode::default(),
             profile: false,
             quality: Quality::from_env(),
+            output: None,
         }
     }
 }
@@ -191,6 +195,8 @@ struct Pipelines {
     shadow_filter: wgpu::ComputePipeline,
     lighting: wgpu::ComputePipeline,
     accumulate: wgpu::ComputePipeline,
+    /// Temporal upscaling entry of accumulate.wgsl (ADR-050).
+    accumulate_up: wgpu::ComputePipeline,
     tonemap: wgpu::ComputePipeline,
     ssgi_trace: wgpu::ComputePipeline,
     ssgi_temporal: wgpu::ComputePipeline,
@@ -583,7 +589,9 @@ impl Renderer {
         let d = &ctx.device;
         let mut shaders = ShaderLibrary::new(ShaderLibrary::default_root());
         let pipes = Self::build_pipelines(d, &mut shaders)?;
-        let targets = Self::build_targets(d, settings.width, settings.height);
+        let (ow, oh) = settings.output.unwrap_or((settings.width, settings.height));
+        let targets =
+            Self::build_targets(d, settings.width, settings.height, ow, oh, lowres_dims(&settings).0);
         let uniforms = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("frame"),
             size: std::mem::size_of::<FrameUniforms>() as u64,
@@ -782,23 +790,23 @@ impl Renderer {
         })
     }
 
-    fn build_targets(d: &wgpu::Device, w: u32, h: u32) -> Targets {
+    /// Targets at the internal resolution `w`×`h`, except the TAA history, bloom and LDR output at `ow`×`oh`.
+    fn build_targets(d: &wgpu::Device, w: u32, h: u32, ow: u32, oh: u32, (hw, hh): (u32, u32)) -> Targets {
         use wgpu::TextureUsages as U;
         let rt = U::RENDER_ATTACHMENT | U::TEXTURE_BINDING;
         let st = U::STORAGE_BINDING | U::TEXTURE_BINDING;
         let ldr = tex2d(
             d,
             "ldr",
-            w,
-            h,
+            ow,
+            oh,
             wgpu::TextureFormat::Rgba8Unorm,
             U::STORAGE_BINDING | U::COPY_SRC | U::TEXTURE_BINDING | U::RENDER_ATTACHMENT,
         );
-        let (hw, hh) = (w.div_ceil(2), h.div_ceil(2));
         let half = |label: &str, f: wgpu::TextureFormat| view(&tex2d(d, label, hw, hh, f, st));
         let r32 = wgpu::TextureFormat::R32Float;
         let bloom_sizes: Vec<(u32, u32)> =
-            (1..=BLOOM_LEVELS).map(|i| ((w >> i).max(1), (h >> i).max(1))).collect();
+            (1..=BLOOM_LEVELS).map(|i| ((ow >> i).max(1), (oh >> i).max(1))).collect();
         let bloom_tex = |label: &str, (bw, bh): (u32, u32)| view(&tex2d(d, label, bw, bh, HDR, st));
         Targets {
             bloom_down: bloom_sizes.iter().map(|&s| bloom_tex("bloom_down", s)).collect(),
@@ -827,7 +835,7 @@ impl Renderer {
             sun_raw: view(&tex2d(d, "sun_raw", w, h, r32, st)),
             sun: view(&tex2d(d, "sun", w, h, r32, st)),
             hdr: view(&tex2d(d, "hdr", w, h, HDR, st)),
-            hist: [view(&tex2d(d, "hist0", w, h, HDR, st)), view(&tex2d(d, "hist1", w, h, HDR, st))],
+            hist: [view(&tex2d(d, "hist0", ow, oh, HDR, st)), view(&tex2d(d, "hist1", ow, oh, HDR, st))],
             ldr_view: view(&ldr),
             ldr,
         }
@@ -1225,13 +1233,7 @@ impl Renderer {
                 cull_mode: None,
                 ..Default::default()
             },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::Greater),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
+            depth_stencil: None,
             multisample: Default::default(),
             fragment: Some(wgpu::FragmentState {
                 module: &wlm,
@@ -1469,6 +1471,17 @@ impl Renderer {
             shadow_filter: compute(lib, "shadow_filter.wgsl")?,
             lighting: compute(lib, "lighting.wgsl")?,
             accumulate: compute(lib, "accumulate.wgsl")?,
+            accumulate_up: {
+                let m = lib.module(d, "accumulate.wgsl")?;
+                d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some("accumulate_up"),
+                    layout: None,
+                    module: &m,
+                    entry_point: Some("main_up"),
+                    compilation_options: Default::default(),
+                    cache: None,
+                })
+            },
             tonemap: compute(lib, "tonemap.wgsl")?,
             ssgi_trace: compute(lib, "ssgi_trace.wgsl")?,
             ssgi_temporal: compute(lib, "ssgi_temporal.wgsl")?,
@@ -1497,9 +1510,17 @@ impl Renderer {
         self.settings.quality
     }
 
-    /// Change the quality settings (takes effect next frame; temporal history keeps running).
-    pub fn set_quality(&mut self, q: Quality) {
+    /// Change the quality settings (takes effect next frame; temporal history keeps running). A new AO/GI
+    /// resolution rebuilds the targets.
+    pub fn set_quality(&mut self, ctx: &GpuContext, q: Quality) {
+        let before = lowres_dims(&self.settings).0;
         self.settings.quality = q;
+        if lowres_dims(&self.settings).0 != before {
+            let (w, h) = self.size();
+            let (ow, oh) = self.output_size();
+            self.targets = Self::build_targets(&ctx.device, w, h, ow, oh, lowres_dims(&self.settings).0);
+            self.accum = 0;
+        }
     }
 
     /// Debug view.
@@ -1530,8 +1551,38 @@ impl Renderer {
     pub fn resize(&mut self, ctx: &GpuContext, w: u32, h: u32) {
         self.settings.width = w.max(1);
         self.settings.height = h.max(1);
-        self.targets = Self::build_targets(&ctx.device, self.settings.width, self.settings.height);
+        self.settings.output = None;
+        self.targets = Self::build_targets(
+            &ctx.device,
+            self.settings.width,
+            self.settings.height,
+            self.settings.width,
+            self.settings.height,
+            lowres_dims(&self.settings).0,
+        );
         self.accum = 0;
+    }
+
+    /// Render at `w`×`h` and upscale temporally to `ow`×`oh` (ADR-050); equal sizes are plain TAA.
+    pub fn resize_upscaled(&mut self, ctx: &GpuContext, w: u32, h: u32, ow: u32, oh: u32) {
+        self.settings.width = w.max(1);
+        self.settings.height = h.max(1);
+        let out = (ow.max(self.settings.width), oh.max(self.settings.height));
+        self.settings.output = (out != (self.settings.width, self.settings.height)).then_some(out);
+        self.targets = Self::build_targets(
+            &ctx.device,
+            self.settings.width,
+            self.settings.height,
+            out.0,
+            out.1,
+            lowres_dims(&self.settings).0,
+        );
+        self.accum = 0;
+    }
+
+    /// Output size after TAA (the LDR image): the window size when upscaling temporally, else `size()`.
+    pub fn output_size(&self) -> (u32, u32) {
+        self.settings.output.unwrap_or((self.settings.width, self.settings.height))
     }
 
     /// Final LDR texture (rgba8unorm, display encoded) for presenting or reading back.
@@ -2236,6 +2287,14 @@ impl Renderer {
                 q.pcss_filter_taps.clamp(1, 32) as f32,
                 if still { 3.0 } else { q.gtao_slices_moving.clamp(1, 4) as f32 },
             ],
+            lowres: {
+                let f = lowres_dims(&self.settings).1;
+                [f, 1.0 / f, 0.0, 0.0]
+            },
+            out_res: {
+                let (ow, oh) = self.output_size();
+                [ow as f32, oh as f32, 1.0 / ow as f32, 1.0 / oh as f32]
+            },
             quality2: [
                 q.gtao_steps.clamp(2, 16) as f32,
                 q.taa_blend.clamp(0.02, 0.5),
@@ -3126,6 +3185,12 @@ impl Renderer {
             }
         }
         let groups = (w.div_ceil(8), h.div_ceil(8));
+        let low = lowres_dims(&self.settings).0;
+        // Post-TAA passes run at the output resolution (temporal upscaling, ADR-050).
+        let out_groups = {
+            let (ow, oh) = self.output_size();
+            (ow.div_ceil(8), oh.div_ceil(8))
+        };
         // GI probe update.
         if look.gi_strength > 0.0 {
             let bg = self.bind(
@@ -3203,20 +3268,20 @@ impl Renderer {
             });
             p.set_pipeline(&self.pipes.half_geo);
             p.set_bind_group(0, &geo, &[]);
-            p.dispatch_workgroups(w.div_ceil(2).div_ceil(8), h.div_ceil(2).div_ceil(8), 1);
+            p.dispatch_workgroups(low.0.div_ceil(8), low.1.div_ceil(8), 1);
             p.set_pipeline(&self.pipes.ssao);
             p.set_bind_group(0, &bg, &[]);
-            p.dispatch_workgroups(w.div_ceil(2).div_ceil(8), h.div_ceil(2).div_ceil(8), 1);
+            p.dispatch_workgroups(low.0.div_ceil(8), low.1.div_ceil(8), 1);
             p.set_pipeline(&self.pipes.ao_temporal);
             p.set_bind_group(0, &atbg, &[]);
-            p.dispatch_workgroups(w.div_ceil(2).div_ceil(8), h.div_ceil(2).div_ceil(8), 1);
+            p.dispatch_workgroups(low.0.div_ceil(8), low.1.div_ceil(8), 1);
             p.set_pipeline(&self.pipes.ao_filter);
             p.set_bind_group(0, &afbg, &[]);
-            p.dispatch_workgroups(w.div_ceil(2).div_ceil(8), h.div_ceil(2).div_ceil(8), 1);
+            p.dispatch_workgroups(low.0.div_ceil(8), low.1.div_ceil(8), 1);
         }
         // Screen-space GI (half res): trace -> temporal -> 3x à-trous. Result in gi_filt[1].
         let ssgi_on = self.settings.gi_mode == GiMode::Screen && look.gi_strength > 0.0;
-        let half_groups = (w.div_ceil(2).div_ceil(8), h.div_ceil(2).div_ceil(8));
+        let half_groups = (low.0.div_ceil(8), low.1.div_ceil(8));
         let (gsrc, gdst) = ((self.frame_index as usize + 1) % 2, self.frame_index as usize % 2);
         if ssgi_on {
             let tv = wgpu::BindingResource::TextureView;
@@ -3276,7 +3341,7 @@ impl Renderer {
             p.set_pipeline(&self.pipes.ssgi_trace);
             p.set_bind_group(0, &trace, &[]);
             // Moving: a checkerboard half of the pixels, packed two per row pair (ssgi_trace.wgsl, ADR-044).
-            let trace_x = if !lite { half_groups.0 } else { w.div_ceil(2).div_ceil(2).div_ceil(8) };
+            let trace_x = if !lite { half_groups.0 } else { low.0.div_ceil(2).div_ceil(8) };
             p.dispatch_workgroups(trace_x, half_groups.1, 1);
             p.set_pipeline(&self.pipes.ssgi_temporal);
             p.set_bind_group(0, &temporal, &[]);
@@ -3358,13 +3423,32 @@ impl Renderer {
                     wgpu::BindingResource::TextureView(&t.velocity),
                 ],
             );
+            let bg_up = self.bind(
+                d,
+                &self.pipes.accumulate_up.get_bind_group_layout(0),
+                &[
+                    ub.clone(),
+                    wgpu::BindingResource::TextureView(&t.hdr),
+                    wgpu::BindingResource::TextureView(&t.hist[src]),
+                    wgpu::BindingResource::TextureView(&t.depth),
+                    wgpu::BindingResource::Sampler(&self.s_linear),
+                    wgpu::BindingResource::TextureView(&t.hist[dst]),
+                    wgpu::BindingResource::TextureView(&t.velocity),
+                ],
+            );
             let mut p = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("accumulate"),
                 timestamp_writes: self.profiler.as_ref().map(|p| p.compute(slot::TAA)),
             });
-            p.set_pipeline(&self.pipes.accumulate);
-            p.set_bind_group(0, &bg, &[]);
-            p.dispatch_workgroups(groups.0, groups.1, 1);
+            if self.settings.output.is_some() {
+                p.set_pipeline(&self.pipes.accumulate_up);
+                p.set_bind_group(0, &bg_up, &[]);
+                p.dispatch_workgroups(out_groups.0, out_groups.1, 1);
+            } else {
+                p.set_pipeline(&self.pipes.accumulate);
+                p.set_bind_group(0, &bg, &[]);
+                p.dispatch_workgroups(groups.0, groups.1, 1);
+            }
         }
         // Shadow-aware exposure: mean sunlit fraction of the frame.
         {
@@ -3441,7 +3525,7 @@ impl Renderer {
             });
             p.set_pipeline(&self.pipes.tonemap);
             p.set_bind_group(0, &bg, &[]);
-            p.dispatch_workgroups(groups.0, groups.1, 1);
+            p.dispatch_workgroups(out_groups.0, out_groups.1, 1);
         }
         // Wind lines over the tonemapped image, depth-tested against the scene (ADR-021).
         if let Some(g) = &self.grass
@@ -3455,6 +3539,7 @@ impl Renderer {
                     self.uniforms.as_entire_binding(),
                     g.uniforms.as_entire_binding(),
                     wgpu::BindingResource::TextureView(&g.height_view),
+                    wgpu::BindingResource::TextureView(&t.depth),
                 ],
             );
             let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -3466,11 +3551,8 @@ impl Renderer {
                     resolve_target: None,
                     ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
                 })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &t.depth,
-                    depth_ops: None,
-                    stencil_ops: None,
-                }),
+                // Depth-tested in the shader: the internal depth can be smaller than this output (ADR-050).
+                depth_stencil_attachment: None,
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -3523,7 +3605,7 @@ impl Renderer {
 
     /// Copy the LDR output to CPU memory as tightly packed RGBA8.
     pub fn read_output(&self, ctx: &GpuContext) -> Vec<u8> {
-        let (w, h) = self.size();
+        let (w, h) = self.output_size();
         let row = (w * 4).div_ceil(256) * 256;
         let buf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("readback"),
@@ -3556,6 +3638,19 @@ impl Renderer {
         }
         out
     }
+}
+
+/// AO/GI resolution (ADR-051) and its factor below the internal resolution: half, or lower so its pixel count stays
+/// within `Quality::gi_budget_mp` (factor rounded to 1/8 so small window changes do not rebuild for nothing).
+fn lowres_dims(s: &RenderSettings) -> ((u32, u32), f32) {
+    let (w, h) = (s.width.max(1), s.height.max(1));
+    let budget = s.quality.gi_budget_mp;
+    let mut f = 2.0f32;
+    if budget > 0.0 {
+        f = f.max(((w as f32 * h as f32) / (budget * 1e6)).sqrt());
+        f = (f * 8.0).ceil() / 8.0;
+    }
+    (((w as f32 / f).ceil() as u32, (h as f32 / f).ceil() as u32), f)
 }
 
 /// Depth-only render pass into a shadow map.

@@ -381,6 +381,10 @@ fn settings_body(
         }
         ui.horizontal(|ui| {
             ui.label("Upscale");
+            ui.radio_value(&mut p.upscale, Upscale::Temporal, "Temporal").on_hover_text(
+                "TAAU: anti-aliasing accumulates the jittered samples at the window resolution, so 50 % rendering \
+                 keeps near-native detail (slightly softer in fast motion). Post passes run at window size (~1 ms).",
+            );
             ui.radio_value(&mut p.upscale, Upscale::CatmullRom, "Sharp")
                 .on_hover_text("Catmull-Rom: crisp edges, but also sharpens grain.");
             ui.radio_value(&mut p.upscale, Upscale::Bilinear, "Soft")
@@ -410,6 +414,11 @@ fn settings_body(
     });
 
     egui::CollapsingHeader::new("Ambient occlusion & indirect light").default_open(true).show(ui, |ui| {
+        ui.add(egui::Slider::new(&mut q.gi_budget_mp, 0.0..=2.0).text("AO/GI pixel budget").suffix(" MP"))
+            .on_hover_text(
+                "AO and GI run at half the render resolution, or lower so they stay within this many megapixels \
+                 (large windows, high scales). Lower = faster, softer contact shade and bounce light. 0 = always half.",
+            );
         ui.checkbox(&mut q.ao_denoise, "Denoise AO while moving").on_hover_text(
             "5×5 depth/normal-aware blur of the ambient occlusion on live frames. Off: crawling grain in shaded \
              grass and ground while the wind moves the blades.",

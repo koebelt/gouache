@@ -37,7 +37,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let half = vec2<u32>(textureDimensions(out_ao));
     if (any(gid.xy >= half)) { return; }
     let hp = vec2<i32>(gid.xy);
-    let px = min(hp * 2, vec2<i32>(frame.resolution.xy) - 1);
+    let px = lowres_px(hp, frame.lowres.x, frame.resolution.xy);
     let depth = textureLoad(t_depth, px, 0);
     if (depth <= 0.0) { textureStore(out_ao, hp, vec4(1.0, 0.0, 1.0, 0.0)); return; }
     let uv = (vec2<f32>(px) + 0.5) * frame.resolution.zw;

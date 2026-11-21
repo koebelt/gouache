@@ -137,7 +137,7 @@ pub fn run(bookmark: &Path, out_dir: &Path, frames: u32, deg_per_frame: f32, w: 
         Ok(v) => GiMode::parse(&v).with_context(|| format!("GOUACHE_GI must be probes|screen, got {v}"))?,
         Err(_) => GiMode::default(),
     };
-    let mut r = Renderer::new(&ctx, RenderSettings { width: w, height: h, gi_mode, ..Default::default() })?;
+    let mut r = Renderer::new(&ctx, RenderSettings { gi_mode, ..crate::output_settings(w, h) })?;
     r.set_scene(&ctx, &built.meshes, &vol);
     r.set_trees(&ctx, &built.trees);
     crate::install_rocks(&mut r, &ctx, &doc, &built.heightfield);

@@ -35,6 +35,8 @@ struct Frame {
     fog_tint: vec4<f32>,        // rgb linear tint on haze and the near-horizon backdrop
     quality: vec4<f32>,         // x shadow denoise (0/1), y PCSS blocker taps, z PCSS filter taps, w GTAO slices (ADR-046)
     quality2: vec4<f32>,        // x GTAO steps, y TAA live blend, z TAA live clamp (sigma), w TAA un-jitter (0/1)
+    out_res: vec4<f32>,         // output (post-TAA) w, h, 1/w, 1/h: > resolution when upscaling temporally (ADR-050)
+    lowres: vec4<f32>,          // AO/GI resolution: x factor F (≥ 2) below `resolution`, y 1/F (ADR-051)
 };
 
 // Two unshadowed art-directed fill lights (irradiance / pi, like the other diffuse terms).
@@ -126,4 +128,10 @@ fn sh9_irradiance(sh: array<vec4<f32>, 9>, n: vec3<f32>) -> vec3<f32> {
     r += sh[7].rgb * 1.092548 * n.x * n.z;
     r += sh[8].rgb * 0.546274 * (n.x * n.x - n.y * n.y);
     return max(r, vec3(0.0));
+}
+
+// AO/GI texel `lp` → the full-resolution pixel it evaluates (factor `f` = frame.lowres.x, ADR-051; F = 2 is the old
+// half resolution).
+fn lowres_px(lp: vec2<i32>, f: f32, res: vec2<f32>) -> vec2<i32> {
+    return min(vec2<i32>(floor(vec2<f32>(lp) * f)), vec2<i32>(res) - 1);
 }

@@ -21,7 +21,7 @@
 // relative view-depth x normal weights, using the shared half-res geometry (xyz normal, w view depth).
 fn upsample_half(t: texture_2d<f32>, px: vec2<i32>, view_z: f32, n: vec3<f32>, grazing: f32) -> vec4<f32> {
     let half = vec2<i32>(textureDimensions(t));
-    let g = vec2<f32>(px) * 0.5;
+    let g = vec2<f32>(px) * frame.lowres.y;
     let base = vec2<i32>(floor(g));
     let f = g - vec2<f32>(base);
     // Screen-space depth changes faster on surfaces seen edge-on: widen the tolerance by 1 / (n.v).

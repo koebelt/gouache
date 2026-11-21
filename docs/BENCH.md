@@ -159,3 +159,10 @@ trees_shadow_near 1.35-1.72 ms (they were previously counted inside grass_gbuffe
 | close grass (g2_base, eye 1.3 m) | 15.67 | 9.94 |
 | g2_overview | 12.24 | 11.09 |
 Lighting pass (PCSS mask + denoise + shading): 7.85 → 2.32 ms close, 4.49 → 3.02 ms overview.
+
+## ADR-050/051 temporal upscaling + AO/GI budget (2026-11-21), wall p50, output 3600×2260, `--steady`
+| view | native (before) | 75 % TAAU | 75 % TAAU + budget | 50 % TAAU |
+|---|---|---|---|---|
+| g4_floor (trees) | 29.33 | 19.23 | 15.16 | 11.73 |
+| close grass (g2_base) | 24.00 | 16.00 | 14.06 | 10.12 |
+(50 % column measured before the budget, which leaves it at F = 2: 1800×1130 internal → 0.51 MP AO/GI.)

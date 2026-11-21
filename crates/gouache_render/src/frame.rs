@@ -53,6 +53,10 @@ pub struct FrameUniforms {
     pub(crate) quality: [f32; 4],
     /// Quality: x GTAO steps, y TAA live blend, z TAA live clamp (σ), w TAA un-jitter (0/1).
     pub(crate) quality2: [f32; 4],
+    /// Output resolution after TAA (w, h, 1/w, 1/h): above `resolution` when upscaling temporally (ADR-050).
+    pub(crate) out_res: [f32; 4],
+    /// AO/GI resolution: x factor F (≥ 2) below `resolution`, y 1/F (ADR-051).
+    pub(crate) lowres: [f32; 4],
 }
 
 /// Debug visualisation modes (lighting.wgsl).

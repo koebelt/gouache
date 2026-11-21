@@ -896,3 +896,31 @@ grass (meadow ΔE 5.3): any block holds a blade tip. `Quality::pcss_mips` (on; o
 g2_overview lighting 4.5 → 3.0 ms, frame 12.3 → 11.1 ms. Editor at 2560×1440 Balanced on the close view: 8.4 ms/frame
 (the 120 Hz cap). Stills: meadow ΔE 0.67 (path shadow by the rock slightly darker), G1 0.32, forest 0.16, overview 0.18.
 **Evidence.** docs/shots/perf/adr049_pcss_footprint.png (meadow before | after).
+
+## ADR-050 Temporal upscaling (TAAU) (accepted, 2026-11-21)
+**Context.** User: Balanced (75 %) in a 3600×2260 window, a few trees: 48 fps. Frame cost is ~3 ms fixed + ~3.3 ms per
+internal megapixel (g4_floor: 18.0 ms at 2700×1695, 6.8 at 1350×848); 4.6 MP was simply a lot of pixels for ~15
+full-screen passes. A spatial upscale from 50 % was blurry and stair-stepped.
+**Decision.** `RenderSettings::output` / `Renderer::resize_upscaled`: the scene renders at the internal size; the TAA
+history, bloom, tonemap, wind lines and LDR output run at the output (window) size (`Frame.out_res`). accumulate.wgsl
+`main_up`: each output pixel gathers the 3×3 nearest current samples at their unjittered positions with a Gaussian
+(σ 0.47 output px), reprojects the history from the closest depth of the 3×3 (or the foliage motion vector), clamps
+it to the samples' neighbourhood and blends by the nearest sample's weight; the blend grows with screen motion
+(stability: motion sharpness 0.745 → 0.871 at 50 %, native 0.896). Still frames accumulate a confidence-weighted
+average. Wind lines depth-test manually (attachment sizes differ). Output = internal keeps the previous path (shots
+ΔE 0.000-0.002). Editor: upscale mode "Temporal" (default); presets Performance 40 %, Balanced 50 %, Quality 75 %
+(all temporal), Original native. CLI: `GOUACHE_RENDER_SCALE=s` for `shot`/`bench`/`stability`.
+**Result** (3600×2260 output, full clock): g4_floor 29.3 ms native → 11.7 ms at 50 % TAAU (Balanced, before ADR-051);
+close view 24.0 → 10.1 ms. Live 50 % TAAU is close to native at pixel level and much cleaner than the spatial
+upscale (docs/shots/perf/adr050_taau_zoom.png: native | spatial 50 % | TAAU 50 % | TAAU 67 %); static-camera noise is
+lower than native (0.0020 vs 0.0028).
+
+## ADR-051 AO/GI pixel budget (accepted, 2026-11-21)
+**Context.** GTAO and SSGI ran at exactly half the internal resolution, so their cost grew with the window (1.15 MP of
+AO/GI at 4.6 MP internal).
+**Decision.** Factor F = max(2, √(internal px / budget)), rounded up to 1/8, `Quality::gi_budget_mp` (default 0.55 MP ≈
+half of 1080p; 0 = always half; Original 0); `Frame.lowres` (F, 1/F) and `lowres_px` replace the hard-coded ×2 in
+half_geo, ssao, ao_temporal, ssgi_trace/temporal and the lighting upsample; targets rebuild when F changes. F2 slider.
+**Result** (3600×2260 output): g4_floor 75 % 19.4 → 15.2 ms, native 29.5 → 19.2 ms; close view 75 % 16.3 → 14.1 ms,
+native 24.3 → 16.4 ms. At ≤ 1080p internal F = 2 (unchanged). Look: ΔE 0.48 (forest floor still), 0.09 (live close
+view); docs/shots/perf/adr051_gi_budget.png (budget off | on).

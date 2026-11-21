@@ -9,6 +9,9 @@
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var<uniform> gu: GrassUniforms;
 @group(0) @binding(2) var t_height: texture_2d<f32>;
+// Scene depth at the internal resolution: the lines draw on the output image (temporal upscaling may make it larger),
+// so the depth test is manual (ADR-050).
+@group(0) @binding(3) var t_depth: texture_depth_2d;
 
 const SEGS: u32 = 56u;
 
@@ -124,6 +127,8 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsO
 
 @fragment
 fn fs(i: VsOut) -> @location(0) vec4<f32> {
+    let ip = min(vec2<i32>(i.clip.xy * frame.resolution.xy * frame.out_res.zw), vec2<i32>(frame.resolution.xy) - 1);
+    if (i.clip.z <= textureLoad(t_depth, ip, 0)) { discard; }
     let a = i.alpha * (1.0 - i.across * i.across * 0.6);
     // Premultiplied, display-referred white (drawn after tonemapping).
     return vec4(vec3(0.97, 0.98, 1.0) * a, a);

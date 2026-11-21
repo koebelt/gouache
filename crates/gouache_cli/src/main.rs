@@ -265,6 +265,23 @@ pub(crate) fn install_rocks(
 }
 
 /// Render a scene file from a camera; returns tightly packed RGBA8.
+/// Renderer settings for an output of `w`×`h`: `GOUACHE_RENDER_SCALE=s` (0.25-1) renders at `s`× and upscales
+/// temporally to `w`×`h` (ADR-050), as the editor does.
+pub(crate) fn output_settings(w: u32, h: u32) -> RenderSettings {
+    let s = std::env::var("GOUACHE_RENDER_SCALE")
+        .ok()
+        .and_then(|v| v.parse::<f32>().ok())
+        .unwrap_or(1.0)
+        .clamp(0.25, 1.0);
+    let (iw, ih) = ((w as f32 * s).round().max(1.0) as u32, (h as f32 * s).round().max(1.0) as u32);
+    RenderSettings {
+        width: iw,
+        height: ih,
+        output: ((iw, ih) != (w, h)).then_some((w, h)),
+        ..Default::default()
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_shot(
     scene_path: &Path,
@@ -316,7 +333,7 @@ pub(crate) fn render_shot(
         Ok(v) => GiMode::parse(&v).with_context(|| format!("GOUACHE_GI must be probes|screen, got {v}"))?,
         Err(_) => GiMode::default(),
     };
-    let mut r = Renderer::new(&ctx, RenderSettings { width, height, view, gi_mode, ..Default::default() })?;
+    let mut r = Renderer::new(&ctx, RenderSettings { view, gi_mode, ..output_settings(width, height) })?;
     r.set_scene(&ctx, &built.meshes, &vol);
     r.set_trees(&ctx, &built.trees);
     install_rocks(&mut r, &ctx, &doc, &built.heightfield);

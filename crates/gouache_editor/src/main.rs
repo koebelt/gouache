@@ -307,9 +307,10 @@ impl EditorApp {
             gouache_render::volume::build_volume(Some(&built.heightfield), &built.volume_meshes(), 0.5, 384);
         // Render scale (ADR-044): the scene renders at window × scale and the present pass upscales.
         let (rw, rh) = scaled(w, h, prefs.render_scale);
+        let output = (prefs.upscale == Upscale::Temporal && (rw, rh) != (w, h)).then_some((w, h));
         let mut renderer = Renderer::new(
             &ctx,
-            RenderSettings { width: rw, height: rh, quality: prefs.quality, ..Default::default() },
+            RenderSettings { width: rw, height: rh, quality: prefs.quality, output, ..Default::default() },
         )?;
         if std::env::var("GOUACHE_EDITOR_PROFILE").is_ok_and(|v| v == "1") {
             renderer.set_profiling(&ctx, true);
@@ -703,7 +704,8 @@ impl Running {
         let view = frame.texture.create_view(&Default::default());
         // Each auto-layout pipeline has its own bind group layout: bind with the one that draws.
         let blit = match self.prefs.upscale {
-            Upscale::CatmullRom => &self.blit,
+            // Temporal: the renderer already outputs at the window size (a 1:1 copy).
+            Upscale::Temporal | Upscale::CatmullRom => &self.blit,
             Upscale::Bilinear => &self.blit_soft,
         };
         let bg = self.ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -894,9 +896,19 @@ impl Running {
         self.config.width = w;
         self.config.height = h;
         self.surface.configure(&self.ctx.device, &self.config);
-        let (rw, rh) = scaled(w, h, self.prefs.render_scale);
-        self.renderer.resize(&self.ctx, rw, rh);
+        self.resize_renderer();
         self.wake();
+    }
+
+    /// Internal size from the render scale; with temporal upscaling the renderer outputs at the window size.
+    fn resize_renderer(&mut self) {
+        let (w, h) = (self.config.width, self.config.height);
+        let (rw, rh) = scaled(w, h, self.prefs.render_scale);
+        if self.prefs.upscale == Upscale::Temporal {
+            self.renderer.resize_upscaled(&self.ctx, rw, rh, w, h);
+        } else {
+            self.renderer.resize(&self.ctx, rw, rh);
+        }
     }
 
     /// Apply the render settings screen (ADR-046): scale (new targets, history restarts), vsync, quality, debug view,
@@ -904,8 +916,13 @@ impl Running {
     fn apply_render_prefs(&mut self) {
         self.prefs.render_scale = self.prefs.render_scale.clamp(MIN_RENDER_SCALE, 1.0);
         let (rw, rh) = scaled(self.config.width, self.config.height, self.prefs.render_scale);
-        if (rw, rh) != self.renderer.size() {
-            self.renderer.resize(&self.ctx, rw, rh);
+        let out = if self.prefs.upscale == Upscale::Temporal {
+            (self.config.width, self.config.height)
+        } else {
+            (rw, rh)
+        };
+        if (rw, rh) != self.renderer.size() || out != self.renderer.output_size() {
+            self.resize_renderer();
             self.renderer.reset_history();
         }
         let mode = present_mode(self.prefs.vsync);
@@ -913,7 +930,7 @@ impl Running {
             self.config.present_mode = mode;
             self.surface.configure(&self.ctx.device, &self.config);
         }
-        self.renderer.set_quality(self.prefs.quality);
+        self.renderer.set_quality(&self.ctx, self.prefs.quality);
         self.renderer.set_view(self.view);
         if !self.renderer.set_profiling(&self.ctx, self.profiling) {
             self.profiling = false;

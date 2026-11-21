@@ -21,7 +21,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let hp = vec2<i32>(gid.xy);
     if (any(hp >= half)) { return; }
     let res = vec2<i32>(frame.resolution.xy);
-    let px = min(hp * 2, res - 1);
+    let px = lowres_px(hp, frame.lowres.x, frame.resolution.xy);
     let depth = textureLoad(t_depth, px, 0);
     var raw = textureLoad(t_raw, hp, 0).rgb;
     let skipped = frame.post.z > 0.5 && ((u32(hp.x + hp.y) + u32(frame.jitter.z)) & 1u) == 1u;
@@ -66,7 +66,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         for (var k = 0; k < 4; k++) {
             let q = hp + array<vec2<i32>, 4>(vec2(1, 0), vec2(-1, 0), vec2(0, 1), vec2(0, -1))[k];
             if (any(q < vec2(0)) || any(q >= half)) { continue; }
-            if (textureLoad(t_depth, min(q * 2, res - 1), 0) <= 0.0) { continue; }
+            if (textureLoad(t_depth, lowres_px(q, frame.lowres.x, frame.resolution.xy), 0) <= 0.0) { continue; }
             sum += textureLoad(t_raw, q, 0).rgb;
             cnt += 1.0;
         }
