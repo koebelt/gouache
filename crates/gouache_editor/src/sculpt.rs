@@ -315,6 +315,8 @@ pub struct Sculptor {
     rock_dirty: Option<DirtyRect>,
     /// Terrain changed since the water surface was last derived (ADR-058).
     water_dirty: bool,
+    /// The last mesh rebuild included water plants (so the next one must replace them even if no water is left).
+    water_meshes_shown: bool,
     /// The water intent the current surface was derived from (undo/redo replays can change it).
     water_seen: (Vec<gouache_procgen::WaterIntent>, Vec<gouache_procgen::WaterBody>),
     /// Same for the grass field (`take_grass_rect`).
@@ -327,6 +329,7 @@ pub struct Sculptor {
 impl Sculptor {
     /// Start from a scene (its strokes already replayed into `hf`).
     pub fn new(doc: SceneDoc, hf: Heightfield) -> Self {
+        let water_meshes_shown = !hf.features.bodies.is_empty();
         let mut history = vec![Edit::Stroke; doc.terrain_edits.len()];
         if !doc.trees.is_empty() {
             history.push(Edit::Trees(doc.trees.len()));
@@ -369,6 +372,7 @@ impl Sculptor {
             worker: None,
             rock_dirty: None,
             water_dirty: false,
+            water_meshes_shown,
             water_seen: (Vec::new(), Vec::new()),
             grass_dirty: None,
             rebuild_pending: false,
@@ -1258,6 +1262,11 @@ impl Sculptor {
         let (tx, rx) = channel();
         let doc = self.doc.clone();
         let hf = self.hf.clone();
+        // Water plants are scene meshes (ADR-061): upload the meshes while there is water, and once more after the
+        // last body goes (its plants must disappear). Without this a scene with no trees or buildings never showed them.
+        let water = !hf.features.bodies.is_empty();
+        let send_water = water || self.water_meshes_shown;
+        self.water_meshes_shown = water;
         std::thread::spawn(move || {
             let built = gouache_buildings::scene_build::build_with(&doc, hf);
             let volume = gouache_render::volume::build_volume(
@@ -1266,7 +1275,8 @@ impl Sculptor {
                 0.5,
                 384,
             );
-            let meshes = (!doc.primitives.is_empty() || !doc.trees.is_empty()).then_some(built.meshes);
+            let meshes =
+                (!doc.primitives.is_empty() || !doc.trees.is_empty() || send_water).then_some(built.meshes);
             // The receiver may be gone if the editor closed; nothing to do then.
             let _ = tx.send(Rebuilt { volume, meshes, trees: built.trees });
         });
@@ -1299,6 +1309,24 @@ mod tests {
         doc.terrain.cell_m = 0.5;
         let hf = gouache_buildings::scene_build::terrain(&doc);
         Sculptor::new(doc, hf)
+    }
+
+    #[test]
+    fn a_water_stroke_uploads_its_plants_without_trees_or_buildings() {
+        let mut s = sculptor();
+        s.set_tool(Tool::Water);
+        s.radius = 4.0;
+        // A click: a still pond (lily pads + cattails).
+        s.begin(Vec2::new(0.0, 0.0), false);
+        s.end();
+        let rb = loop {
+            if let Some(rb) = s.poll_rebuild() {
+                break rb;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        let meshes = rb.meshes.expect("meshes are uploaded when there is water");
+        assert!(meshes.len() >= 2, "terrain + water plants");
     }
 
     #[test]

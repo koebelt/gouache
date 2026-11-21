@@ -29,13 +29,13 @@
 @group(0) @binding(9) var<storage, read> sky: array<vec4<f32>, 10>;
 @group(0) @binding(10) var<storage, read> probes: array<Probe>;
 
-// Stylised water (ADR-061, user references): clear turquoise over the shallows, deepening to a saturated blue;
-// the floor shows through with caustics; crisp white foam rims where the water meets the ground; little mirror.
-// Albedo-like body colours (linear), lit by the sun and the sky like any surface.
-const SHALLOW: vec3<f32> = vec3(0.16, 0.62, 0.60);
-const DEEP: vec3<f32> = vec3(0.025, 0.12, 0.46);
+// Stylised water (ADR-061/062): clear over the shallows, deepening to a muted green-teal (natural, not saturated
+// blue: user); crisp white foam rims where the water meets the ground; little mirror. Albedo-like body colours
+// (linear), lit by the sun and the sky like any surface.
+const SHALLOW: vec3<f32> = vec3(0.115, 0.26, 0.19);
+const DEEP: vec3<f32> = vec3(0.03, 0.075, 0.072);
 // Tint on the floor seen through clear water.
-const CLEAR_TINT: vec3<f32> = vec3(0.62, 0.95, 0.92);
+const CLEAR_TINT: vec3<f32> = vec3(0.8, 0.92, 0.85);
 // Path through the water (m) over which it turns from clear to the deep colour.
 const CLEAR_PATH: f32 = 1.8;
 // Water depth (m) of the white rim along banks, rocks and stems.
@@ -305,13 +305,9 @@ fn fs(i: VsOut) -> FsOut {
     // Vertical water depth at this pixel (the ground straight behind it): the rim and the shallows.
     let depth_v = max(p.y - ground_w.y, 0.0) + select(4.0, 0.0, ground_ok);
 
-    // ---- Body: clear over the shallows (floor visible, tinted, with caustics), deepening to blue. Moving water is
-    // more opaque (stirred up), falls most.
-    let caus_q = floor_w.xz * 1.6;
-    let c1 = vnoise3(vec3(caus_q, t * 0.5));
-    let c2 = vnoise3(vec3(caus_q * 1.37 + vec2(3.7, 1.9), -t * 0.43));
-    let caustic = pow(1.0 - abs(c1 + c2 - 1.0), 10.0) * (1.0 - smoothstep(0.1, 1.2, path)) * vis;
-    let floor_col = floor_rad * CLEAR_TINT + sun_rad / PI * max(sun.y, 0.0) * caustic * vec3(0.55, 0.5, 0.35);
+    // ---- Body: clear over the shallows (floor visible, tinted), deepening to green-teal. Moving water is more
+    // opaque (stirred up), falls most. (Caustics removed: user, ADR-062.)
+    let floor_col = floor_rad * CLEAR_TINT;
     let body_col = mix(SHALLOW, DEEP, smoothstep(0.15, 2.2, path)) * in_light;
     let opacity = max(smoothstep(0.0, CLEAR_PATH, path) * 0.92, smoothstep(0.3, 2.5, speed) * 0.85);
     let below = mix(floor_col, body_col, opacity);

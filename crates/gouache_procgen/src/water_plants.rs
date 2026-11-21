@@ -135,42 +135,41 @@ fn cattails(m: &mut MeshData, c: [f32; 2], g: f32, h: u32) {
     }
 }
 
-/// Lily pads and cattails over every water body of `hf` (empty mesh when there is none).
+/// Lily pads and cattails over the merged water of `hf` (one lattice over all bodies: overlapping strokes do not
+/// double their plants; empty mesh when there is no water).
 pub fn water_plants(hf: &Heightfield) -> MeshData {
     let mut m = MeshData::default();
-    for (bi, body) in hf.features.bodies.iter().enumerate() {
-        let b = body.bounds();
-        let (i0, i1) = ((b[0] / LATTICE).floor() as i32, (b[2] / LATTICE).ceil() as i32);
-        let (j0, j1) = ((b[1] / LATTICE).floor() as i32, (b[3] / LATTICE).ceil() as i32);
-        for j in j0..=j1 {
-            for i in i0..=i1 {
-                let h = hash3(i, j, bi as i32 ^ 0x5157);
-                let x = (i as f32 + h01(h, 2)) * LATTICE;
-                let z = (j as f32 + h01(h, 3)) * LATTICE;
-                let Some(hit) = body.nearest(x, z, 0.0) else { continue };
-                if hit.dist > hit.radius || hit.speed >= FAST_SPEED || hit.foam > 0.3 {
-                    continue;
-                }
-                let g = hf.sample(x, z);
-                let depth = hit.surface - g;
-                let still = hit.speed < SLOW_SPEED;
-                let roll = h01(h, 4);
-                if still && depth > 0.3 && roll < 0.2 {
-                    let r = 0.2 + h01(h, 5) * 0.22;
-                    let flower = (h01(h, 6) < 0.18)
-                        .then(|| if h01(h, 7) < 0.6 { [236, 150, 178] } else { [240, 236, 226] });
-                    lily_pad(
-                        &mut m,
-                        [x, z],
-                        hit.surface + 0.012,
-                        r,
-                        h01(h, 8) * std::f32::consts::TAU,
-                        0.85 + h01(h, 9) * 0.3,
-                        flower,
-                    );
-                } else if (-0.12..0.45).contains(&depth) && roll > 0.8 {
-                    cattails(&mut m, [x, z], g, h);
-                }
+    let bodies = &hf.features.bodies;
+    let Some(b) = bodies
+        .iter()
+        .map(|b| b.bounds())
+        .reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])
+    else {
+        return m;
+    };
+    let (i0, i1) = ((b[0] / LATTICE).floor() as i32, (b[2] / LATTICE).ceil() as i32);
+    let (j0, j1) = ((b[1] / LATTICE).floor() as i32, (b[3] / LATTICE).ceil() as i32);
+    for j in j0..=j1 {
+        for i in i0..=i1 {
+            let h = hash3(i, j, 0x5157);
+            let x = (i as f32 + h01(h, 2)) * LATTICE;
+            let z = (j as f32 + h01(h, 3)) * LATTICE;
+            let Some(hit) = crate::water_body::merged_hit(bodies, x, z, 0.0) else { continue };
+            if hit.dist > hit.radius || hit.speed >= FAST_SPEED || hit.foam > 0.3 {
+                continue;
+            }
+            let g = hf.sample(x, z);
+            let depth = hit.surface - g;
+            let still = hit.speed < SLOW_SPEED;
+            let roll = h01(h, 4);
+            if still && depth > 0.3 && roll < 0.2 {
+                let r = 0.2 + h01(h, 5) * 0.22;
+                let flower = (h01(h, 6) < 0.18)
+                    .then(|| if h01(h, 7) < 0.6 { [236, 150, 178] } else { [240, 236, 226] });
+                let turn = h01(h, 8) * std::f32::consts::TAU;
+                lily_pad(&mut m, [x, z], hit.surface + 0.012, r, turn, 0.85 + h01(h, 9) * 0.3, flower);
+            } else if (-0.12..0.45).contains(&depth) && roll > 0.8 {
+                cattails(&mut m, [x, z], g, h);
             }
         }
     }

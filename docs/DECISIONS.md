@@ -1101,3 +1101,18 @@ drag re-lays the whole course each move; uphill drags change the flow of the who
 body re-derives (~35 ms/frame CPU at radius 8; raise brush ~5 ms).
 **Not yet.** Mist; plant sway; ducks; merging two water strokes into one body; editor drag cost for long uphill
 strokes; the ref 02 water match.
+
+## ADR-062 Water plants reach the editor; strokes merge; natural colour, no caustics (accepted, 2026-11-21)
+**Context.** User: "on my end there are no cattails or lilypads, that's a bug"; "the water is too blue, make it more
+natural, caustics are too much, remove them"; "multiple strokes must be able to merge".
+**Decision.** (1) *Bug*: the editor's background rebuild only uploaded scene meshes when the scene had buildings or
+trees; plants are scene meshes, so a scene without either never showed them (CLI shots and the tree-filled test scene
+did). Meshes now upload while there is water, and once more after the last body goes; test
+`a_water_stroke_uploads_its_plants_without_trees_or_buildings`. (2) *Merging*: a stroke is laid onto the water
+already there — where its course runs inside existing water (bodies' water width, legacy pond discs) the ground is
+replaced by that surface + freeboard, so a stream ends at a pond's level and joins another stream. All bodies mesh
+as one surface (`bodies_mesh`): where footprints overlap the lower surface wins (water drains into it), then the
+faster current; no double rims or z-fighting. Plants scatter on one lattice over the merged water (`merged_hit`), so
+overlaps do not double them. Test `a_stream_into_a_pond_merges_into_one_surface`. (3) *Colour*: muted green-teal
+instead of saturated blue (shallow sRGB ≈ 96,140,120; deep ≈ 48,77,75; clear tint greener); caustics removed.
+**Evidence.** docs/shots/g5/stage4_natural_merged.png (pond low | pond 45° | stream + fall | top).

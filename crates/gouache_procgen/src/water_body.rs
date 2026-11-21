@@ -88,6 +88,56 @@ pub struct WaterHit {
     pub depth: f32,
 }
 
+/// The surface of water already at (x, z) (bodies' water width, legacy pond discs), the lowest if several.
+fn existing_level(hf: &Heightfield, x: f32, z: f32) -> Option<f32> {
+    let mut level: Option<f32> = None;
+    for b in &hf.features.bodies {
+        if let Some(h) = b.nearest(x, z, 0.0)
+            && h.dist <= h.radius * WATER_FRACTION
+        {
+            level = Some(level.map_or(h.surface, |l: f32| l.min(h.surface)));
+        }
+    }
+    for w in &hf.features.water {
+        if (x - w.center[0]).hypot(z - w.center[1]) <= w.radius {
+            level = Some(level.map_or(w.level, |l: f32| l.min(w.level)));
+        }
+    }
+    level
+}
+
+/// Where bodies overlap, the one the merged surface takes: water inside a footprint beats a margin sample; between
+/// two footprints the lower surface (water drains into it), then the faster current.
+fn pick(a: Option<WaterHit>, b: Option<WaterHit>) -> Option<WaterHit> {
+    let (Some(x), Some(y)) = (a, b) else { return a.or(b) };
+    let inside = |h: &WaterHit| h.dist <= h.radius * 0.8;
+    Some(match (inside(&x), inside(&y)) {
+        (true, false) => x,
+        (false, true) => y,
+        (true, true) => {
+            if (x.surface - y.surface).abs() > 1e-4 {
+                if x.surface < y.surface { x } else { y }
+            } else if x.speed >= y.speed {
+                x
+            } else {
+                y
+            }
+        }
+        (false, false) => {
+            if x.dist - x.radius <= y.dist - y.radius {
+                x
+            } else {
+                y
+            }
+        }
+    })
+}
+
+/// The merged water of several bodies at (x, z) (see [`pick`]).
+pub fn merged_hit(bodies: &[WaterBody], x: f32, z: f32, reach: f32) -> Option<WaterHit> {
+    bodies.iter().fold(None, |acc, b| pick(acc, b.nearest(x, z, reach)))
+}
+
 fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -162,6 +212,14 @@ impl WaterBody {
             })
             .collect();
         let free = FREEBOARD * depth;
+        // Merging (ADR-062): where the course runs into water that is already there, that water's surface is the
+        // level (as if it were the ground + freeboard), so a stream ends at a pond's level and joins another stream.
+        let mut ground = ground;
+        for (i, g) in ground.iter_mut().enumerate() {
+            if let Some(level) = existing_level(hf, pts[i][0], pts[i][1]) {
+                *g = level + free;
+            }
+        }
         // Water never climbs: each point holds the higher of the running minima from the two ends — on a slope that
         // is the ground itself, in a valley both sides descend to the bottom, over a hump the cut runs at the lower
         // end's level.
@@ -435,15 +493,28 @@ impl Heightfield {
     }
 }
 
-/// Append `body`'s surface to `mesh`: the heightfield grid over its footprint, each vertex at the surface of its
-/// nearest course point (so ponds, bends and falls need no special case); flow and foam per vertex; normals from
-/// the grid. Cells cover 0.8 × the carve radius (the water reaches ≈ 0.64 ×); the ground's depth cuts the true
-/// waterline.
-pub fn body_mesh(hf: &Heightfield, body: &WaterBody, mesh: &mut WaterMesh) {
-    let Some(r) = hf.box_rect(body.bounds(), hf.cell) else { return };
+/// Append the merged surface of `bodies` to `mesh` (ADR-061/062): the heightfield grid over their footprints,
+/// each vertex at the surface of its nearest course point — of the body [`pick`] chooses where they overlap, so
+/// joined strokes are one continuous surface (no double rims or z-fighting). Ponds, bends and falls need no special
+/// case; flow and foam per vertex; normals from the grid. Cells cover 0.8 × the carve radius (the water reaches
+/// ≈ 0.64 ×); the ground's depth cuts the true waterline.
+pub fn bodies_mesh(hf: &Heightfield, bodies: &[WaterBody], mesh: &mut WaterMesh) {
+    let rects: Vec<DirtyRect> = bodies.iter().filter_map(|b| hf.box_rect(b.bounds(), hf.cell)).collect();
+    let Some(r) = rects.iter().copied().reduce(|a, b| a.union(b)) else { return };
     let (w, h) = (r.x1 - r.x0 + 1, r.z1 - r.z0 + 1);
     let at = |x: usize, z: usize| [hf.origin[0] + x as f32 * hf.cell, hf.origin[1] + z as f32 * hf.cell];
-    let hits = body.nearest_map(hf, r, hf.cell * 1.5);
+    let mut hits: Vec<Option<WaterHit>> = vec![None; w * h];
+    for b in bodies {
+        let Some(br) = hf.box_rect(b.bounds(), hf.cell) else { continue };
+        let map = b.nearest_map(hf, br, hf.cell * 1.5);
+        let bw = br.x1 - br.x0 + 1;
+        for z in br.z0..=br.z1 {
+            for x in br.x0..=br.x1 {
+                let k = (z - r.z0) * w + (x - r.x0);
+                hits[k] = pick(hits[k], map[(z - br.z0) * bw + (x - br.x0)]);
+            }
+        }
+    }
     // The surface spans the water width plus a margin the banks hide (not the whole carve: at a fall the sheet would
     // stand in front of the cliff at the sides).
     let inside = |hit: &Option<WaterHit>| hit.is_some_and(|h| h.dist <= h.radius * 0.8);
@@ -542,6 +613,32 @@ mod tests {
     }
 
     #[test]
+    fn a_stream_into_a_pond_merges_into_one_surface() {
+        // Ground falling toward +x at 5 %; a pond stamped at x = 8, then a stream from uphill running into it.
+        let mut hf = field(|x, _| -0.05 * x);
+        let stroke = |hf: &mut Heightfield, path: &[[f32; 2]], r: f32| {
+            let mut b = WaterBody::layout(hf, path, r, 1.0, 0.3).unwrap();
+            hf.carve_body(&b);
+            b.build_lookup(hf);
+            hf.features.bodies.push(b);
+        };
+        stroke(&mut hf, &[[8.0, 0.0]], 5.0);
+        let pond = hf.features.bodies[0].points[0][1];
+        stroke(&mut hf, &[[-15.0, 0.0], [8.0, 0.0]], 2.0);
+        let stream = &hf.features.bodies[1];
+        let end = stream.points.last().unwrap()[1];
+        assert!((end - pond).abs() < 1e-4, "the stream ends at the pond's level: {end} vs {pond}");
+        // One surface over the pond: every merged vertex within the pond's water is at the pond's level.
+        let mut m = WaterMesh::default();
+        bodies_mesh(&hf, &hf.features.bodies, &mut m);
+        for p in &m.positions {
+            if (p[0] - 8.0).hypot(p[2]) < 2.5 {
+                assert!((p[1] - pond).abs() < 1e-4, "{p:?}");
+            }
+        }
+    }
+
+    #[test]
     fn carving_only_lowers_is_deterministic_and_the_mesh_covers_the_footprint() {
         let make = || {
             let mut hf = cliff();
@@ -555,7 +652,7 @@ mod tests {
         assert!(hf.h.iter().zip(&before.h).all(|(a, b)| a <= b));
         assert_eq!(hf.h, make().0.h);
         let mut m = WaterMesh::default();
-        body_mesh(&hf, &b, &mut m);
+        bodies_mesh(&hf, std::slice::from_ref(&b), &mut m);
         assert!(!m.is_empty());
         assert!(m.normals.iter().all(|n| n[1] > 0.0));
         assert!(m.positions.iter().all(|p| b.nearest(p[0], p[2], 1.0).is_some()));
