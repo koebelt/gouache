@@ -27,6 +27,8 @@ pub enum Action {
 pub struct Stats {
     /// Internal render size (px).
     pub render_size: (u32, u32),
+    /// Render scale in use (dynamic resolution moves it).
+    pub scale_now: f32,
     /// Window size (px).
     pub window_size: (u32, u32),
     /// Smoothed frame time (ms).
@@ -368,9 +370,11 @@ fn settings_body(
     let q = &mut p.quality;
 
     egui::CollapsingHeader::new("Resolution").default_open(true).show(ui, |ui| {
+        let dynamic = p.dynamic && p.upscale == Upscale::Temporal;
         let mut pct = (p.render_scale * 100.0).round() as u32;
+        let label = if dynamic { "Max scale" } else { "Render scale" };
         if ui
-            .add(egui::Slider::new(&mut pct, 25..=100).text("Render scale").suffix(" %"))
+            .add(egui::Slider::new(&mut pct, 25..=100).text(label).suffix(" %"))
             .on_hover_text(
                 "Internal resolution as a share of the window. Cost scales with the pixel count \
                 (50 % = a quarter of the pixels); below 100 % every pixel of noise or aliasing is magnified.",
@@ -389,6 +393,25 @@ fn settings_body(
                 .on_hover_text("Catmull-Rom: crisp edges, but also sharpens grain.");
             ui.radio_value(&mut p.upscale, Upscale::Bilinear, "Soft")
                 .on_hover_text("Bilinear: softer image, hides grain at reduced scales.");
+        });
+        ui.add_enabled_ui(p.upscale == Upscale::Temporal, |ui| {
+            ui.checkbox(&mut p.dynamic, "Dynamic resolution").on_hover_text(
+                "Moves the render scale between the min and max to hold the target frame rate (judged on what the \
+                 display shows: macOS presents on refresh ticks, so a frame just over 8.3 ms shows at 60 fps). \
+                 Temporal upscaling only: the window-size history survives scale changes.",
+            );
+            if p.dynamic {
+                ui.horizontal(|ui| {
+                    ui.label("Target");
+                    ui.radio_value(&mut p.target_fps, 120, "120 fps");
+                    ui.radio_value(&mut p.target_fps, 60, "60 fps");
+                });
+                let mut lo = (p.min_scale * 100.0).round() as u32;
+                if ui.add(egui::Slider::new(&mut lo, 25..=100).text("Min scale").suffix(" %")).changed() {
+                    p.min_scale = lo as f32 / 100.0;
+                }
+                ui.small(format!("now {:.0} %", stats.scale_now * 100.0));
+            }
         });
         ui.checkbox(&mut p.vsync, "VSync")
             .on_hover_text("Wait for the display refresh. Off shows the real frame time (may tear).");

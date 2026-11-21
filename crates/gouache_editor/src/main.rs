@@ -139,6 +139,11 @@ struct Running {
     prefs: RenderPrefs,
     /// Settings changed since the last save.
     prefs_dirty: bool,
+    /// Dynamic resolution (ADR-053): current scale, consecutive hit/missed frames, the last scale that missed and when.
+    dyn_scale: f32,
+    dyn_hit: u32,
+    dyn_miss: u32,
+    dyn_ceiling: Option<(f32, Instant)>,
     /// Render settings window shown (F2).
     settings_open: bool,
     /// Debug view and GPU pass timings (session only).
@@ -306,6 +311,7 @@ impl EditorApp {
         let vol =
             gouache_render::volume::build_volume(Some(&built.heightfield), &built.volume_meshes(), 0.5, 384);
         // Render scale (ADR-044): the scene renders at window × scale and the present pass upscales.
+        let prefs_scale = prefs.render_scale;
         let (rw, rh) = scaled(w, h, prefs.render_scale);
         let output = (prefs.upscale == Upscale::Temporal && (rw, rh) != (w, h)).then_some((w, h));
         let mut renderer = Renderer::new(
@@ -358,6 +364,10 @@ impl EditorApp {
             renderer,
             prefs,
             prefs_dirty: false,
+            dyn_scale: prefs_scale,
+            dyn_hit: 0,
+            dyn_miss: 0,
+            dyn_ceiling: None,
             settings_open: std::env::var("GOUACHE_EDITOR_SETTINGS").is_ok_and(|v| v == "1"),
             view: ViewMode::Lit,
             profiling: std::env::var("GOUACHE_EDITOR_PROFILE").is_ok_and(|v| v == "1"),
@@ -605,6 +615,7 @@ impl Running {
         let cam = self.world.resource::<OrbitCamera>().spec();
         let stats = Stats {
             render_size: self.renderer.size(),
+            scale_now: self.scale_now(),
             window_size: (self.config.width, self.config.height),
             frame_ms: self.cpu_ms,
             sculpt_ms: self.sculpt_ms,
@@ -786,6 +797,7 @@ impl Running {
         self.dt = (now - self.last_frame).as_secs_f32();
         self.last_frame = now;
         self.cpu_ms = self.cpu_ms * 0.9 + self.dt * 1000.0 * 0.1;
+        self.dynamic_resolution();
         self.still_frames += 1;
         if self.still_frames % 30 == 1 || self.still_frames == IDLE_FRAMES {
             let state = if self.still_frames >= IDLE_FRAMES {
@@ -903,7 +915,7 @@ impl Running {
     /// Internal size from the render scale; with temporal upscaling the renderer outputs at the window size.
     fn resize_renderer(&mut self) {
         let (w, h) = (self.config.width, self.config.height);
-        let (rw, rh) = scaled(w, h, self.prefs.render_scale);
+        let (rw, rh) = scaled(w, h, self.scale_now());
         if self.prefs.upscale == Upscale::Temporal {
             self.renderer.resize_upscaled(&self.ctx, rw, rh, w, h);
         } else {
@@ -911,11 +923,70 @@ impl Running {
         }
     }
 
+    /// Render scale in use: the dynamic one (ADR-053) with temporal upscaling, else the slider's.
+    fn scale_now(&self) -> f32 {
+        if self.dynamic_on() { self.dyn_scale } else { self.prefs.render_scale }
+    }
+
+    fn dynamic_on(&self) -> bool {
+        self.prefs.dynamic && self.prefs.upscale == Upscale::Temporal
+    }
+
+    /// Dynamic resolution (ADR-053): hold the target frame rate by moving the render scale. Judged on the
+    /// present-to-present interval (what the display shows): three missed frames step down 10 %; ~0.75 s of hits
+    /// probe up 5 %, staying below the last scale that missed for 4 s. 2.5 % steps; only the internal targets are
+    /// rebuilt (the TAA history at window size carries over). Frames after an idle gap or with heavy sculpting CPU
+    /// work are not judged.
+    fn dynamic_resolution(&mut self) {
+        if !self.dynamic_on() {
+            return;
+        }
+        let ms = self.dt * 1000.0;
+        if !(0.5..100.0).contains(&ms) || self.sculpt_ms > 2.0 {
+            return;
+        }
+        let fps = self.prefs.target_fps.max(30);
+        let target = 1000.0 / fps as f32;
+        if ms > target * 1.3 {
+            self.dyn_miss += 1;
+            self.dyn_hit = 0;
+        } else if ms < target * 1.15 {
+            self.dyn_hit += 1;
+            self.dyn_miss = 0;
+        }
+        let hi = self.prefs.render_scale;
+        let lo = self.prefs.min_scale.clamp(MIN_RENDER_SCALE, hi);
+        let mut s = self.dyn_scale;
+        if self.dyn_miss >= 3 {
+            self.dyn_ceiling = Some((s, Instant::now()));
+            s *= 0.9;
+            self.dyn_miss = 0;
+        } else if self.dyn_hit >= fps * 3 / 4 {
+            let cap = match self.dyn_ceiling {
+                Some((c, t)) if t.elapsed().as_secs_f32() < 4.0 => c * 0.97,
+                _ => hi,
+            };
+            s = (s * 1.05).min(cap.max(s));
+            self.dyn_hit = 0;
+        }
+        let s = ((s.clamp(lo, hi) * 40.0).round() / 40.0).clamp(lo, hi);
+        if (s - self.dyn_scale).abs() > 1e-4 {
+            self.dyn_scale = s;
+            self.resize_renderer();
+        }
+    }
+
     /// Apply the render settings screen (ADR-046): scale (new targets, history restarts), vsync, quality, debug view,
     /// GPU timings. Saving waits until no slider is held.
     fn apply_render_prefs(&mut self) {
         self.prefs.render_scale = self.prefs.render_scale.clamp(MIN_RENDER_SCALE, 1.0);
-        let (rw, rh) = scaled(self.config.width, self.config.height, self.prefs.render_scale);
+        self.prefs.min_scale = self.prefs.min_scale.clamp(MIN_RENDER_SCALE, self.prefs.render_scale);
+        self.dyn_scale = if self.prefs.dynamic {
+            self.dyn_scale.clamp(self.prefs.min_scale, self.prefs.render_scale)
+        } else {
+            self.prefs.render_scale
+        };
+        let (rw, rh) = scaled(self.config.width, self.config.height, self.scale_now());
         let out = if self.prefs.upscale == Upscale::Temporal {
             (self.config.width, self.config.height)
         } else {

@@ -936,3 +936,18 @@ switches it). The velocity pass, its three pipelines, the `@invariant` positions
 (close view 10.09 → 10.07 ms, g4_floor 11.71 → 11.66 ms at 3600×2260, 50 % TAAU): the separate pass overlapped other
 GPU work, so its profiled 0.7 ms was not on the critical path. Kept as a simplification. Lesson recorded for the next
 steps: judge by wall-time A/B, not by pass timestamps.
+
+## ADR-053 Dynamic resolution (accepted, 2026-11-21)
+**Context.** macOS presents on refresh ticks: a 9 ms frame shows at 60 fps on a 120 Hz display, so a fixed scale either
+wastes headroom or drops a whole tick in heavier views. Temporal upscaling (ADR-050) makes the internal resolution
+free to move.
+**Decision.** Editor controller (temporal upscaling only), judged on the present-to-present interval: three frames
+over 1.3× the target interval step the scale down 10 %; ~0.75 s of frames under 1.15× probe up 5 %, staying under
+97 % of the last scale that missed for 4 s; 2.5 % steps between `min_scale` and the slider (now "Max scale").
+Frames after an idle gap (> 100 ms) or with > 2 ms of sculpt CPU work are not judged. The renderer's
+`resize_upscaled` keeps the output-resolution targets (TAA history, bloom, LDR) and the accumulation when the output
+size is unchanged, so a scale step does not flash; internal targets and AO/GI histories are rebuilt. Prefs:
+`dynamic`, `target_fps` (60/120), `min_scale`; presets Performance 120 fps 30-50 %, Balanced 120 fps 40-75 %, Quality
+60 fps 50-100 %, Original off. F2 shows the current scale.
+**Result.** 2560×1440 window, vsync on, idle camera, 600 frames: g4_floor settles at 50 % (1280×720) at 8.34 ms/frame
+(the 120 Hz tick; a fixed 75 % ran at ~11 ms = 60-90 fps); g1_ref01 at 52.5 %.

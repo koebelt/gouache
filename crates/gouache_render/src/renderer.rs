@@ -114,6 +114,18 @@ struct Targets {
     bloom_sizes: Vec<(u32, u32)>,
     ldr: wgpu::Texture,
     ldr_view: wgpu::TextureView,
+    /// Size of the output targets (history, bloom, LDR).
+    out_size: (u32, u32),
+}
+
+/// The output-resolution targets, kept across internal-resolution changes (dynamic resolution, ADR-053).
+struct OutTargets {
+    hist: [wgpu::TextureView; 2],
+    bloom_down: Vec<wgpu::TextureView>,
+    bloom_up: Vec<wgpu::TextureView>,
+    bloom_sizes: Vec<(u32, u32)>,
+    ldr: wgpu::Texture,
+    ldr_view: wgpu::TextureView,
 }
 
 struct SceneGpu {
@@ -608,7 +620,7 @@ impl Renderer {
         let pipes = Self::build_pipelines(d, &mut shaders)?;
         let (ow, oh) = settings.output.unwrap_or((settings.width, settings.height));
         let targets =
-            Self::build_targets(d, settings.width, settings.height, ow, oh, lowres_dims(&settings).0);
+            Self::build_targets(d, settings.width, settings.height, ow, oh, lowres_dims(&settings).0, None);
         let uniforms = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("frame"),
             size: std::mem::size_of::<FrameUniforms>() as u64,
@@ -808,30 +820,63 @@ impl Renderer {
     }
 
     /// Targets at the internal resolution `w`×`h`, except the TAA history, bloom and LDR output at `ow`×`oh`.
-    fn build_targets(d: &wgpu::Device, w: u32, h: u32, ow: u32, oh: u32, (hw, hh): (u32, u32)) -> Targets {
+    /// `reuse`: previous targets whose output-resolution part is kept when its size matches (the TAA history then
+    /// survives an internal-resolution change).
+    fn build_targets(
+        d: &wgpu::Device,
+        w: u32,
+        h: u32,
+        ow: u32,
+        oh: u32,
+        (hw, hh): (u32, u32),
+        reuse: Option<Targets>,
+    ) -> Targets {
         use wgpu::TextureUsages as U;
         let rt = U::RENDER_ATTACHMENT | U::TEXTURE_BINDING;
         let st = U::STORAGE_BINDING | U::TEXTURE_BINDING;
-        let ldr = tex2d(
-            d,
-            "ldr",
-            ow,
-            oh,
-            wgpu::TextureFormat::Rgba8Unorm,
-            U::STORAGE_BINDING | U::COPY_SRC | U::TEXTURE_BINDING | U::RENDER_ATTACHMENT,
-        );
+        let out = match reuse.filter(|o| o.out_size == (ow, oh)) {
+            Some(o) => OutTargets {
+                hist: o.hist,
+                bloom_down: o.bloom_down,
+                bloom_up: o.bloom_up,
+                bloom_sizes: o.bloom_sizes,
+                ldr: o.ldr,
+                ldr_view: o.ldr_view,
+            },
+            None => {
+                let ldr = tex2d(
+                    d,
+                    "ldr",
+                    ow,
+                    oh,
+                    wgpu::TextureFormat::Rgba8Unorm,
+                    U::STORAGE_BINDING | U::COPY_SRC | U::TEXTURE_BINDING | U::RENDER_ATTACHMENT,
+                );
+                let bloom_sizes: Vec<(u32, u32)> =
+                    (1..=BLOOM_LEVELS).map(|i| ((ow >> i).max(1), (oh >> i).max(1))).collect();
+                let bloom_tex = |label: &str, (bw, bh): (u32, u32)| view(&tex2d(d, label, bw, bh, HDR, st));
+                OutTargets {
+                    bloom_down: bloom_sizes.iter().map(|&s| bloom_tex("bloom_down", s)).collect(),
+                    bloom_up: bloom_sizes[..BLOOM_LEVELS as usize - 1]
+                        .iter()
+                        .map(|&s| bloom_tex("bloom_up", s))
+                        .collect(),
+                    bloom_sizes,
+                    hist: [
+                        view(&tex2d(d, "hist0", ow, oh, HDR, st)),
+                        view(&tex2d(d, "hist1", ow, oh, HDR, st)),
+                    ],
+                    ldr_view: view(&ldr),
+                    ldr,
+                }
+            }
+        };
         let half = |label: &str, f: wgpu::TextureFormat| view(&tex2d(d, label, hw, hh, f, st));
         let r32 = wgpu::TextureFormat::R32Float;
-        let bloom_sizes: Vec<(u32, u32)> =
-            (1..=BLOOM_LEVELS).map(|i| ((ow >> i).max(1), (oh >> i).max(1))).collect();
-        let bloom_tex = |label: &str, (bw, bh): (u32, u32)| view(&tex2d(d, label, bw, bh, HDR, st));
         Targets {
-            bloom_down: bloom_sizes.iter().map(|&s| bloom_tex("bloom_down", s)).collect(),
-            bloom_up: bloom_sizes[..BLOOM_LEVELS as usize - 1]
-                .iter()
-                .map(|&s| bloom_tex("bloom_up", s))
-                .collect(),
-            bloom_sizes,
+            bloom_down: out.bloom_down,
+            bloom_up: out.bloom_up,
+            bloom_sizes: out.bloom_sizes,
             radiance: view(&tex2d(d, "radiance", w, h, HDR, st)),
             gi_raw: half("gi_raw", HDR),
             gi_hist: [half("gi_hist0", HDR), half("gi_hist1", HDR)],
@@ -852,9 +897,10 @@ impl Renderer {
             sun_raw: view(&tex2d(d, "sun_raw", w, h, r32, st)),
             sun: view(&tex2d(d, "sun", w, h, r32, st)),
             hdr: view(&tex2d(d, "hdr", w, h, HDR, st)),
-            hist: [view(&tex2d(d, "hist0", ow, oh, HDR, st)), view(&tex2d(d, "hist1", ow, oh, HDR, st))],
-            ldr_view: view(&ldr),
-            ldr,
+            hist: out.hist,
+            ldr_view: out.ldr_view,
+            ldr: out.ldr,
+            out_size: (ow, oh),
         }
     }
 
@@ -1491,7 +1537,8 @@ impl Renderer {
         if lowres_dims(&self.settings).0 != before {
             let (w, h) = self.size();
             let (ow, oh) = self.output_size();
-            self.targets = Self::build_targets(&ctx.device, w, h, ow, oh, lowres_dims(&self.settings).0);
+            self.targets =
+                Self::build_targets(&ctx.device, w, h, ow, oh, lowres_dims(&self.settings).0, None);
             self.accum = 0;
         }
     }
@@ -1532,16 +1579,22 @@ impl Renderer {
             self.settings.width,
             self.settings.height,
             lowres_dims(&self.settings).0,
+            None,
         );
         self.accum = 0;
     }
 
     /// Render at `w`×`h` and upscale temporally to `ow`×`oh` (ADR-050); equal sizes are plain TAA.
+    /// When the output size is unchanged (only the render scale moved, e.g. dynamic resolution) the TAA history and
+    /// accumulation carry over; the internal targets (and AO/GI histories) are rebuilt.
     pub fn resize_upscaled(&mut self, ctx: &GpuContext, w: u32, h: u32, ow: u32, oh: u32) {
         self.settings.width = w.max(1);
         self.settings.height = h.max(1);
         let out = (ow.max(self.settings.width), oh.max(self.settings.height));
         self.settings.output = (out != (self.settings.width, self.settings.height)).then_some(out);
+        let keep = self.targets.out_size == out;
+        let old =
+            std::mem::replace(&mut self.targets, Self::build_targets(&ctx.device, 1, 1, 1, 1, (1, 1), None));
         self.targets = Self::build_targets(
             &ctx.device,
             self.settings.width,
@@ -1549,8 +1602,11 @@ impl Renderer {
             out.0,
             out.1,
             lowres_dims(&self.settings).0,
+            Some(old),
         );
-        self.accum = 0;
+        if !keep {
+            self.accum = 0;
+        }
     }
 
     /// Output size after TAA (the LDR image): the window size when upscaling temporally, else `size()`.

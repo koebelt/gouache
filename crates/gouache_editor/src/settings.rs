@@ -38,13 +38,11 @@ impl Preset {
     pub fn hint(self) -> &'static str {
         match self {
             Self::Performance => {
-                "40 % resolution upscaled temporally, 6+6 shadow taps, far grass thinned at 6 px. Fastest."
+                "30-50 % resolution chosen for 120 fps, upscaled temporally, 6+6 shadow taps. Fastest."
             }
-            Self::Balanced => {
-                "50 % resolution upscaled temporally (TAAU): near-native detail at ~¼ of the pixel cost."
-            }
+            Self::Balanced => "40-75 % resolution chosen for 120 fps, upscaled temporally (TAAU).",
             Self::Quality => {
-                "75 % resolution upscaled temporally, full GI/AO while moving, far grass thinned only below 3 px."
+                "50-100 % resolution chosen for 60 fps, upscaled temporally, full GI/AO while moving."
             }
             Self::Original => {
                 "Exactly the engine before today's changes (incl. the TAA wander): for comparison."
@@ -57,11 +55,11 @@ impl Preset {
         let q = Quality::default();
         let (render_scale, quality) = match self {
             Self::Performance => {
-                (0.4, Quality { pcss_blocker_taps: 6, pcss_filter_taps: 6, grass_spacing_px: 6.0, ..q })
+                (0.5, Quality { pcss_blocker_taps: 6, pcss_filter_taps: 6, grass_spacing_px: 6.0, ..q })
             }
-            Self::Balanced => (0.5, q),
+            Self::Balanced => (0.75, q),
             Self::Quality => (
-                0.75,
+                1.0,
                 Quality {
                     gtao_slices_moving: 3,
                     ssgi_checkerboard: false,
@@ -73,7 +71,13 @@ impl Preset {
             Self::Original => (1.0, Quality::original()),
         };
         let upscale = if self == Self::Original { Upscale::CatmullRom } else { Upscale::Temporal };
-        RenderPrefs { render_scale, upscale, vsync: true, quality }
+        let (dynamic, target_fps, min_scale) = match self {
+            Self::Performance => (true, 120, 0.3),
+            Self::Balanced => (true, 120, 0.4),
+            Self::Quality => (true, 60, 0.5),
+            Self::Original => (false, 120, 1.0),
+        };
+        RenderPrefs { render_scale, upscale, vsync: true, quality, dynamic, target_fps, min_scale }
     }
 }
 
@@ -101,6 +105,13 @@ pub struct RenderPrefs {
     pub vsync: bool,
     /// Renderer trade-offs.
     pub quality: Quality,
+    /// Dynamic resolution (ADR-053): the render scale moves between `min_scale` and `render_scale` to hold
+    /// `target_fps` (temporal upscaling only).
+    pub dynamic: bool,
+    /// Frame rate the dynamic resolution holds (60 or 120).
+    pub target_fps: u32,
+    /// Lowest render scale dynamic resolution may use.
+    pub min_scale: f32,
 }
 
 impl Default for RenderPrefs {
