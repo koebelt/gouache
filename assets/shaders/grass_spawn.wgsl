@@ -264,6 +264,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let push = push_at(xz);
     let pushed = clamp(length(push) / 1.2, 0.0, 1.0);
     b.bend = wind.bend.xz * (1.0 - 0.6 * pushed) + push;
+    b.prev_bend = wind_at_state(xz, h0, select(0.0, 0.55, reed), height, gu.wind_prev).bend.xz * (1.0 - 0.6 * pushed)
+        + push;
     b.gust = wind.gust;
     b.pushed = pushed;
     if (far) {
@@ -345,6 +347,7 @@ fn spawn_flowers(@builtin(global_invocation_id) gid: vec3<u32>) {
     let push = push_at(xz);
     let pushed = clamp(length(push) / 1.2, 0.0, 1.0);
     fl.bend = wind.bend.xz * (1.0 - 0.6 * pushed) + push * 0.8;
+    fl.prev_bend = wind_at_state(xz, h0, 0.25, fl.height, gu.wind_prev).bend.xz * (1.0 - 0.6 * pushed) + push * 0.8;
     fl.gust = wind.gust;
     fl.pushed = pushed;
     flowers[idx] = fl;
@@ -461,6 +464,7 @@ fn spawn_tuft(xz: vec2<f32>, h0: u32, l: u32, width: f32) {
     b.seed = h0;
     let wind = wind_at(xz, h0, 0.0, height);
     b.bend = wind.bend.xz;
+    b.prev_bend = wind_at_state(xz, h0, 0.0, height, gu.wind_prev).bend.xz;
     b.gust = wind.gust;
     b.pushed = 0.0;
     // Two crossed cards.

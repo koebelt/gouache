@@ -86,6 +86,11 @@ struct Targets {
     ao: wgpu::TextureView,
     /// GTAO after the live-frame denoise (ADR-047); lighting reads this.
     ao_filt: wgpu::TextureView,
+    /// GTAO temporal history (ping-pong) and its view depth + history length (ADR-048).
+    ao_acc: [wgpu::TextureView; 2],
+    ao_hd: [wgpu::TextureView; 2],
+    /// Screen motion of moving foliage (rg previous − current uv, b previous view depth, a valid), ADR-048.
+    velocity: wgpu::TextureView,
     /// Sun visibility: raw PCSS and denoised (ADR-045).
     sun_raw: wgpu::TextureView,
     sun: wgpu::TextureView,
@@ -164,6 +169,10 @@ struct Pipelines {
     shadow_tree: wgpu::RenderPipeline,
     canopy_shadow: wgpu::RenderPipeline,
     flowers: wgpu::RenderPipeline,
+    /// Foliage motion vectors (ADR-048): near / far blades and flowers into the velocity target.
+    grass_vel: wgpu::RenderPipeline,
+    grass_vel_far: wgpu::RenderPipeline,
+    flower_vel: wgpu::RenderPipeline,
     flower_shadow: wgpu::RenderPipeline,
     /// Grass push field spring step (ADR-021).
     grass_push: wgpu::ComputePipeline,
@@ -174,8 +183,9 @@ struct Pipelines {
     shadow_reduce: wgpu::ComputePipeline,
     shadow_halve: wgpu::ComputePipeline,
     ssao: wgpu::ComputePipeline,
-    /// GTAO denoise (ADR-047).
+    /// GTAO denoise (ADR-047) and temporal accumulation (ADR-048).
     ao_filter: wgpu::ComputePipeline,
+    ao_temporal: wgpu::ComputePipeline,
     /// Sun visibility (PCSS) and its live-frame denoise (ADR-045).
     sun_shadow: wgpu::ComputePipeline,
     shadow_filter: wgpu::ComputePipeline,
@@ -238,6 +248,8 @@ pub struct Renderer {
     rock_cover_n: u32,
     /// Wind clock: advances only while frames are not accumulating (still frames keep the grass still).
     wind_time: f32,
+    /// World wind state of the previous frame (dir xy, strength, time) for foliage motion vectors (ADR-048).
+    wind_prev: Option<[f32; 4]>,
     /// Grass pushers this frame (x, y, z, radius), at most `MAX_PUSHERS`.
     pushers: Vec<[f32; 4]>,
     /// Time of the last push step (s) for its dt.
@@ -376,6 +388,8 @@ struct GrassUniforms {
     season: [f32; 4],
     /// Quality (ADR-046): x min blade spacing (px, 0 = off), y min shadow caster share, z wind line min width (px).
     quality: [f32; 4],
+    /// Last frame's world wind (as `wind`): plants' previous bend for motion vectors (ADR-048).
+    wind_prev: [f32; 4],
 }
 
 /// Push field uniforms (must match `PushUniforms` in grass_push.wgsl).
@@ -410,7 +424,7 @@ const TUFT_S0: f32 = 0.35;
 /// Flower capacity (`PLANT_BYTES` each).
 const FLOWER_CAP: u32 = 60_000;
 /// Size of one `Blade` / `Flower` record (grass_common.wgsl).
-const PLANT_BYTES: u64 = 48;
+const PLANT_BYTES: u64 = 64;
 /// Push field: texels per side and texel size (m): a 64 m window around the focus (ADR-021, ADR-030).
 const PUSH_N: u32 = 256;
 const PUSH_TEXEL: f32 = 0.25;
@@ -688,6 +702,7 @@ impl Renderer {
             rocks: None,
             grass: None,
             wind_time: 0.0,
+            wind_prev: None,
             pushers: Vec::new(),
             push_time: None,
             impulses: Vec::new(),
@@ -787,6 +802,12 @@ impl Renderer {
             normal: view(&tex2d(d, "normal", w, h, HDR, rt)),
             ao: half("ao", HDR),
             ao_filt: half("ao_filt", HDR),
+            ao_acc: [half("ao_acc0", HDR), half("ao_acc1", HDR)],
+            ao_hd: [
+                half("ao_hd0", wgpu::TextureFormat::Rg32Float),
+                half("ao_hd1", wgpu::TextureFormat::Rg32Float),
+            ],
+            velocity: view(&tex2d(d, "velocity", w, h, HDR, rt)),
             sun_raw: view(&tex2d(d, "sun_raw", w, h, r32, st)),
             sun: view(&tex2d(d, "sun", w, h, r32, st)),
             hdr: view(&tex2d(d, "hdr", w, h, HDR, st)),
@@ -1057,6 +1078,46 @@ impl Renderer {
             compilation_options: Default::default(),
             cache: None,
         });
+        // Motion vectors (ADR-048): depth read-only, Equal against the G-buffer (invariant positions).
+        let vel_pipe = |m: &wgpu::ShaderModule, label: &str, entry: &str, strip: bool| {
+            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: None,
+                vertex: wgpu::VertexState {
+                    module: m,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology: if strip {
+                        wgpu::PrimitiveTopology::TriangleStrip
+                    } else {
+                        wgpu::PrimitiveTopology::TriangleList
+                    },
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(wgpu::CompareFunction::Equal),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: m,
+                    entry_point: Some("fs_vel"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(HDR.into())],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let grass_vel = vel_pipe(&grm, "grass_vel", "vs_vel", true);
+        let grass_vel_far = vel_pipe(&grm, "grass_vel_far", "vs_vel_far", true);
         let flowers = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("flowers"),
             layout: None,
@@ -1084,6 +1145,7 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
+        let flower_vel = vel_pipe(&fm, "flower_vel", "vs_vel", false);
         let grass_far_shadow = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("grass_far_shadow"),
             layout: None,
@@ -1366,6 +1428,9 @@ impl Renderer {
             wind_lines,
             flower_spawn,
             flowers,
+            grass_vel,
+            grass_vel_far,
+            flower_vel,
             flower_shadow,
             grass_spawn: compute(lib, "grass_spawn.wgsl")?,
             grass,
@@ -1383,6 +1448,7 @@ impl Renderer {
             shadow_halve: compute(lib, "shadow_halve.wgsl")?,
             ssao: compute(lib, "ssao.wgsl")?,
             ao_filter: compute(lib, "ao_filter.wgsl")?,
+            ao_temporal: compute(lib, "ao_temporal.wgsl")?,
             sun_shadow: compute(lib, "sun_shadow.wgsl")?,
             shadow_filter: compute(lib, "shadow_filter.wgsl")?,
             lighting: compute(lib, "lighting.wgsl")?,
@@ -2265,6 +2331,9 @@ impl Renderer {
             let fside = (2.0 * radius / (gl.flower_spacing * stride)).ceil() as u32 + 1;
             let wl = &look.wind;
             let wind = gouache_world::WindState::at(wl, self.wind_time);
+            let wind_now = [wind.dir[0], wind.dir[1], wind.strength, self.wind_time];
+            let wind_prev = self.wind_prev.unwrap_or(wind_now);
+            self.wind_prev = Some(wind_now);
             // Screen pixels per metre at 1 m (screen-density cap and shadow casting, ADR-044).
             let px_per_m = h as f32 * 0.5 / (cam.fov_y_deg.to_radians() * 0.5).tan();
             // Push field: a window of whole texels centred on the focus; the spring steps with real time, still
@@ -2328,7 +2397,7 @@ impl Renderer {
                 area: [cam.target[0], cam.target[2], radius, gl.spacing],
                 shape: [gl.height[0], gl.height[1], gl.width * zoom, gl.lean],
                 look: [gl.tip_light, gl.tip_warm, gl.jitter, gl.root_dark],
-                wind: [wind.dir[0], wind.dir[1], wind.strength, self.wind_time],
+                wind: wind_now,
                 wind2: [wl.gust, wl.gust_size, wl.gust_speed, wl.flutter],
                 wind3: [
                     wl.lines,
@@ -2351,6 +2420,7 @@ impl Renderer {
                     self.settings.quality.wind_line_min_px.max(0.0),
                     0.0,
                 ],
+                wind_prev,
             };
             ctx.queue.write_buffer(&g.uniforms, 0, bytemuck::bytes_of(&u));
             // Indirect args: 9 strip vertices per near blade, 5 per far blade, 138 per flower (flowers.wgsl); the spawn
@@ -2995,6 +3065,49 @@ impl Renderer {
                 }
             }
         }
+        // Foliage motion vectors (ADR-048): moving blades and flowers again, depth Equal against the G-buffer; the
+        // target is cleared every frame (a = 0: camera reprojection) so TAA and SSGI read a valid buffer either way.
+        {
+            let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("velocity"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &t.velocity,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &t.depth,
+                    depth_ops: None,
+                    stencil_ops: None,
+                }),
+                timestamp_writes: self.profiler.as_ref().map(|p| p.render(slot::VELOCITY)),
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            if let Some(g) = &self.grass
+                && self.settings.quality.motion_vectors
+                && !still
+            {
+                for (pipe, list, args) in [
+                    (&self.pipes.grass_vel, &g.blades, &g.args),
+                    (&self.pipes.grass_vel_far, &g.blades_far, &g.args_far),
+                    (&self.pipes.flower_vel, &g.flowers, &g.fargs),
+                ] {
+                    let bg = self.bind(
+                        d,
+                        &pipe.get_bind_group_layout(0),
+                        &[ub.clone(), g.uniforms.as_entire_binding(), list.as_entire_binding()],
+                    );
+                    p.set_pipeline(pipe);
+                    p.set_bind_group(0, &bg, &[]);
+                    p.draw_indirect(args, 0);
+                }
+            }
+        }
         let groups = (w.div_ceil(8), h.div_ceil(8));
         // GI probe update.
         if look.gi_strength > 0.0 {
@@ -3042,14 +3155,29 @@ impl Renderer {
                     wgpu::BindingResource::TextureView(&t.ao),
                 ],
             );
+            let (ao_src, ao_dst) = ((self.frame_index as usize + 1) % 2, self.frame_index as usize % 2);
             let afbg = self.bind(
                 d,
                 &self.pipes.ao_filter.get_bind_group_layout(0),
                 &[
                     ub.clone(),
-                    wgpu::BindingResource::TextureView(&t.ao),
+                    wgpu::BindingResource::TextureView(&t.ao_acc[ao_dst]),
                     wgpu::BindingResource::TextureView(&t.gi_geo),
                     wgpu::BindingResource::TextureView(&t.ao_filt),
+                ],
+            );
+            let atbg = self.bind(
+                d,
+                &self.pipes.ao_temporal.get_bind_group_layout(0),
+                &[
+                    ub.clone(),
+                    wgpu::BindingResource::TextureView(&t.ao),
+                    wgpu::BindingResource::TextureView(&t.depth),
+                    wgpu::BindingResource::TextureView(&t.ao_acc[ao_src]),
+                    wgpu::BindingResource::TextureView(&t.ao_hd[ao_src]),
+                    wgpu::BindingResource::TextureView(&t.ao_acc[ao_dst]),
+                    wgpu::BindingResource::TextureView(&t.ao_hd[ao_dst]),
+                    wgpu::BindingResource::TextureView(&t.velocity),
                 ],
             );
             let mut p = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -3061,6 +3189,9 @@ impl Renderer {
             p.dispatch_workgroups(w.div_ceil(2).div_ceil(8), h.div_ceil(2).div_ceil(8), 1);
             p.set_pipeline(&self.pipes.ssao);
             p.set_bind_group(0, &bg, &[]);
+            p.dispatch_workgroups(w.div_ceil(2).div_ceil(8), h.div_ceil(2).div_ceil(8), 1);
+            p.set_pipeline(&self.pipes.ao_temporal);
+            p.set_bind_group(0, &atbg, &[]);
             p.dispatch_workgroups(w.div_ceil(2).div_ceil(8), h.div_ceil(2).div_ceil(8), 1);
             p.set_pipeline(&self.pipes.ao_filter);
             p.set_bind_group(0, &afbg, &[]);
@@ -3101,6 +3232,7 @@ impl Renderer {
                     tv(&t.gi_hdepth[gsrc]),
                     tv(&t.gi_hist[gdst]),
                     tv(&t.gi_hdepth[gdst]),
+                    tv(&t.velocity),
                 ],
             );
             // à-trous chain: hist[gdst] -> filt0 -> filt1 -> filt0 ... ending in filt[1].
@@ -3206,6 +3338,7 @@ impl Renderer {
                     wgpu::BindingResource::TextureView(&t.depth),
                     wgpu::BindingResource::Sampler(&self.s_linear),
                     wgpu::BindingResource::TextureView(&t.hist[dst]),
+                    wgpu::BindingResource::TextureView(&t.velocity),
                 ],
             );
             let mut p = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -3363,6 +3496,12 @@ impl Renderer {
         let data = slice.get_mapped_range().ok()?;
         let v: &[u32] = bytemuck::cast_slice(&data);
         Some([v[0], v[1], v[2], v[3]])
+    }
+
+    /// GPU time of the frame last read by `gpu_timings` (first pass start to last pass end, ms); `None` unless
+    /// profiling. Unlike the pass sum it counts overlapping passes once.
+    pub fn gpu_frame_ms(&self) -> Option<f64> {
+        self.profiler.as_ref().map(GpuProfiler::span_ms)
     }
 
     /// Copy the LDR output to CPU memory as tightly packed RGBA8.

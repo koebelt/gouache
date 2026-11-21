@@ -3,7 +3,7 @@
 //! only at pass boundaries (portable to Metal), so while profiling the renderer splits foliage into its own passes.
 
 /// Fixed pass slots, in frame order. Each slot owns a begin and an end query.
-pub const PASSES: [&str; 23] = [
+pub const PASSES: [&str; 24] = [
     "sky_sh",
     "shadow",
     "gbuffer",
@@ -27,6 +27,7 @@ pub const PASSES: [&str; 23] = [
     "trees_gbuffer",
     "trees_shadow",
     "trees_shadow_near",
+    "velocity",
 ];
 
 /// Pass slot indices (into [`PASSES`]).
@@ -55,6 +56,7 @@ pub mod slot {
     pub const TREES_GBUFFER: u32 = 20;
     pub const TREES_SHADOW: u32 = 21;
     pub const TREES_SHADOW_NEAR: u32 = 22;
+    pub const VELOCITY: u32 = 23;
 }
 
 const QUERIES: u32 = PASSES.len() as u32 * 2;
@@ -67,6 +69,9 @@ pub struct GpuProfiler {
     period_ns: f32,
     /// Slots written this frame (bit per slot): unwritten queries keep old values, so they must read as 0.
     ran: std::cell::Cell<u32>,
+    /// GPU span of the last read frame (first pass begin → last pass end, ms): the real frame cost, which the pass sum
+    /// overstates because passes overlap.
+    span_ms: std::cell::Cell<f64>,
     /// `ran` of the frame whose results are in `readback`.
     ran_resolved: std::cell::Cell<u32>,
 }
@@ -101,6 +106,7 @@ impl GpuProfiler {
             readback,
             period_ns: queue.get_timestamp_period(),
             ran: std::cell::Cell::new(0),
+            span_ms: std::cell::Cell::new(0.0),
             ran_resolved: std::cell::Cell::new(0),
         })
     }
@@ -132,6 +138,11 @@ impl GpuProfiler {
         enc.copy_buffer_to_buffer(&self.resolve, 0, &self.readback, 0, u64::from(QUERIES) * 8);
     }
 
+    /// GPU span of the frame last returned by `read` (ms).
+    pub fn span_ms(&self) -> f64 {
+        self.span_ms.get()
+    }
+
     /// Blocking read of the last frame's per-pass durations (ms). Passes that did not run report 0.
     pub fn read(&self, device: &wgpu::Device) -> Vec<(&'static str, f64)> {
         let slice = self.readback.slice(..);
@@ -140,6 +151,19 @@ impl GpuProfiler {
         let out = {
             let Ok(data) = slice.get_mapped_range() else { return Vec::new() };
             let ts: &[u64] = bytemuck::cast_slice(&data);
+            let ran_all = self.ran_resolved.get();
+            let (mut first, mut last) = (u64::MAX, 0u64);
+            for i in 0..PASSES.len() {
+                if ran_all & (1 << i) != 0 && ts[i * 2 + 1] > ts[i * 2] {
+                    first = first.min(ts[i * 2]);
+                    last = last.max(ts[i * 2 + 1]);
+                }
+            }
+            self.span_ms.set(if last > first {
+                (last - first) as f64 * f64::from(self.period_ns) * 1e-6
+            } else {
+                0.0
+            });
             PASSES
                 .iter()
                 .enumerate()

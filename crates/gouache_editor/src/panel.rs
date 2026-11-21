@@ -289,6 +289,8 @@ pub struct RenderUi<'a> {
     pub profiling: &'a mut bool,
     /// Last per-pass GPU timings (ms).
     pub timings: &'a [(&'static str, f64)],
+    /// GPU frame time (ms) while profiling.
+    pub gpu_frame_ms: Option<f64>,
 }
 
 /// Render settings screen (ADR-046): presets and every speed/quality trade-off, with what each costs or buys.
@@ -296,6 +298,7 @@ fn render_ui(ctx: &egui::Context, r: &mut RenderUi<'_>, stats: &Stats, actions: 
     let before = (r.prefs.clone(), *r.view, *r.profiling);
     let (prefs, open, view, profiling) = (&mut *r.prefs, &mut *r.open, &mut *r.view, &mut *r.profiling);
     let timings = r.timings;
+    let gpu_ms = r.gpu_frame_ms;
     let mut shown = *open;
     egui::Window::new("Render settings")
         .open(&mut shown)
@@ -304,7 +307,7 @@ fn render_ui(ctx: &egui::Context, r: &mut RenderUi<'_>, stats: &Stats, actions: 
         .default_width(330.0)
         .show(ctx, |ui| {
             egui::ScrollArea::vertical().max_height(ctx.content_rect().height() - 80.0).show(ui, |ui| {
-                settings_body(ui, prefs, view, profiling, timings, stats);
+                settings_body(ui, prefs, view, profiling, timings, gpu_ms, stats);
             });
         });
     *open = shown;
@@ -319,18 +322,29 @@ fn settings_body(
     view: &mut ViewMode,
     profiling: &mut bool,
     timings: &[(&'static str, f64)],
+    gpu_ms: Option<f64>,
     stats: &Stats,
 ) {
     let fps = 1000.0 / stats.frame_ms.max(0.1);
     ui.label(format!(
-        "{:.1} ms/frame · {fps:.0} fps{} · rendering {}×{} of {}×{}",
-        stats.frame_ms,
-        if p.vsync { " (vsync cap)" } else { "" },
-        stats.render_size.0,
-        stats.render_size.1,
-        stats.window_size.0,
-        stats.window_size.1
-    ));
+        "Frame {:.1} ms · {fps:.0} fps · rendering {}×{} of {}×{}",
+        stats.frame_ms, stats.render_size.0, stats.render_size.1, stats.window_size.0, stats.window_size.1
+    ))
+    .on_hover_text(
+        "Wall time per frame, including waiting for the display: a macOS window hands out a new frame buffer \
+         only at the display refresh (120 Hz on ProMotion), with or without VSync. GPU time is below.",
+    );
+    match gpu_ms {
+        Some(g) if g > 0.0 => {
+            ui.label(format!("GPU {g:.1} ms per frame (at the current GPU clock)")).on_hover_text(
+                "When frames wait for the display, macOS lowers the GPU clock until the work just fits the refresh \
+                 interval, so this rises toward 8.3 ms at 120 Hz. Full-speed cost: `gouache_cli bench`.",
+            );
+        }
+        _ => {
+            ui.weak("GPU time: turn on Debug ▸ GPU pass timings");
+        }
+    }
     ui.separator();
     let current = p.preset();
     ui.horizontal_wrapped(|ui| {
@@ -417,6 +431,10 @@ fn settings_body(
         ui.add(egui::Slider::new(&mut q.taa_clamp, 0.5..=4.0).text("History clamp (σ)")).on_hover_text(
             "How far the history may differ from the current frame. Higher = less flicker and \
                 grain, more ghosting.",
+        );
+        ui.checkbox(&mut q.motion_vectors, "Foliage motion vectors").on_hover_text(
+            "Swaying grass and flowers tell TAA and GI where they were last frame. Off: every moving blade drops \
+             its history and shows its raw noise (crawling grain in wind, even with a still camera).",
         );
         ui.checkbox(&mut q.taa_unjitter, "Jitter compensation").on_hover_text(
             "Reproject the history without the sub-pixel jitter. Off = the old behaviour: the image wanders \

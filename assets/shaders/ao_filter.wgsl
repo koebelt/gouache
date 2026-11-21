@@ -1,4 +1,4 @@
-// GTAO denoise (ADR-047), half resolution. Live frames: 5×5 B-spline-weighted blur of AO + bent normal, rejecting taps
+// GTAO denoise (ADR-047), half resolution, after the temporal accumulation (ao_temporal.wgsl, ADR-048). Live frames: 5×5 B-spline-weighted blur of AO + bent normal, rejecting taps
 // across depth discontinuities (relative view depth) and creases (normal similarity), using the shared half-res
 // geometry. GTAO on live frames samples with interleaved-gradient noise on the half-res grid, which a 5×5 window
 // averages evenly; without this the raw per-pixel AO noise survived TAA wherever the wind keeps grass moving and

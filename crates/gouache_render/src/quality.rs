@@ -27,6 +27,9 @@ pub struct Quality {
     pub taa_blend: f32,
     /// TAA: history clamp width in standard deviations of the 3×3 neighbourhood (0.5-4; higher = smoother, more ghosting).
     pub taa_clamp: f32,
+    /// Motion vectors for swaying grass and flowers, so TAA and GI keep their history on moving foliage (off = the
+    /// crawling grain on a still camera in wind).
+    pub motion_vectors: bool,
     /// TAA: compensate the sub-pixel jitter when reprojecting the history (off = the old image wander, for A/B).
     pub taa_unjitter: bool,
     /// Grass: minimum on-screen spacing of blade cells (px) before far grass thins (0 = never thin).
@@ -51,6 +54,7 @@ impl Default for Quality {
             taa_blend: 0.1,
             taa_clamp: 1.25,
             taa_unjitter: true,
+            motion_vectors: true,
             grass_spacing_px: 5.0,
             grass_shadow_share: 0.25,
             wind_line_min_px: 2.0,
@@ -67,6 +71,7 @@ impl Quality {
             gtao_slices_moving: 3,
             ssgi_checkerboard: false,
             taa_unjitter: false,
+            motion_vectors: false,
             grass_spacing_px: 0.0,
             grass_shadow_share: 1.0,
             wind_line_min_px: 0.0,

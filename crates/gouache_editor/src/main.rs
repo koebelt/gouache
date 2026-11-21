@@ -145,6 +145,8 @@ struct Running {
     view: ViewMode,
     profiling: bool,
     gpu_timings: Vec<(&'static str, f64)>,
+    /// GPU frame time (first pass start → last pass end) while profiling.
+    gpu_frame_ms: Option<f64>,
     /// Present pipelines: sharp (Catmull-Rom) and soft (bilinear) upscale.
     blit: wgpu::RenderPipeline,
     blit_soft: wgpu::RenderPipeline,
@@ -309,6 +311,9 @@ impl EditorApp {
             &ctx,
             RenderSettings { width: rw, height: rh, quality: prefs.quality, ..Default::default() },
         )?;
+        if std::env::var("GOUACHE_EDITOR_PROFILE").is_ok_and(|v| v == "1") {
+            renderer.set_profiling(&ctx, true);
+        }
         renderer.set_scene(&ctx, &built.meshes, &vol);
         renderer.set_trees(&ctx, &built.trees);
         if let Some(rect) = gouache_buildings::scene_build::rock_rect(&doc, &hf) {
@@ -354,8 +359,9 @@ impl EditorApp {
             prefs_dirty: false,
             settings_open: std::env::var("GOUACHE_EDITOR_SETTINGS").is_ok_and(|v| v == "1"),
             view: ViewMode::Lit,
-            profiling: false,
+            profiling: std::env::var("GOUACHE_EDITOR_PROFILE").is_ok_and(|v| v == "1"),
             gpu_timings: Vec::new(),
+            gpu_frame_ms: None,
             blit,
             blit_soft,
             blit_sampler,
@@ -584,7 +590,10 @@ impl Running {
         if self.exit_after == Some(0) {
             return Ok(false);
         }
-        if let Some(n) = self.exit_after {
+        // GOUACHE_EDITOR_IDLE=1: smoke run without scripted input (camera still; noise and timing checks).
+        if let Some(n) = self.exit_after
+            && !std::env::var("GOUACHE_EDITOR_IDLE").is_ok_and(|v| v == "1")
+        {
             self.smoke_input(n);
         }
         if self.renderer.hot_reload(&self.ctx)? {
@@ -616,6 +625,7 @@ impl Running {
                 view: &mut self.view,
                 profiling: &mut self.profiling,
                 timings: &self.gpu_timings,
+                gpu_frame_ms: self.gpu_frame_ms,
             },
         );
         // Selected tree's settings edited in the panel apply live; the undo step lands when the slider is let go.
@@ -734,8 +744,18 @@ impl Running {
         }
         let size = [self.config.width, self.config.height];
         self.panel.paint(&self.ctx.device, &self.ctx.queue, &mut enc, &view, size);
-        let last_smoke_frame = self.exit_after.is_some_and(|n| self.frames + 1 >= n);
-        let capture = match std::env::var("GOUACHE_EDITOR_SHOT") {
+        // GOUACHE_EDITOR_SHOT_FRAMES=k captures the last k frames (path_0.png … path_{k-1}.png) instead of the last.
+        let shot_frames: u32 =
+            std::env::var("GOUACHE_EDITOR_SHOT_FRAMES").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
+        let last_smoke_frame = self.exit_after.is_some_and(|n| self.frames + shot_frames >= n);
+        let capture = match std::env::var("GOUACHE_EDITOR_SHOT").map(|p| {
+            if shot_frames > 1 {
+                let k = self.frames + shot_frames - self.exit_after.unwrap_or(0);
+                p.replace(".png", &format!("_{k}.png"))
+            } else {
+                p
+            }
+        }) {
             Ok(path) if last_smoke_frame && self.config.usage.contains(wgpu::TextureUsages::COPY_SRC) => {
                 Some((path, self.copy_frame(&mut enc, &frame.texture)))
             }
@@ -750,6 +770,7 @@ impl Running {
         // GPU pass timings for the settings screen (reading stalls: a few times a second only).
         if self.profiling && self.frames.is_multiple_of(15) {
             self.gpu_timings = self.renderer.gpu_timings(&self.ctx);
+            self.gpu_frame_ms = self.renderer.gpu_frame_ms();
         }
         // Save edited render settings once no slider is held (not from smoke tests).
         if self.prefs_dirty && !self.panel.pointer_busy() && self.exit_after.is_none() {
@@ -785,8 +806,11 @@ impl Running {
                 let dabs = self.sculptor.doc.terrain_edits.last().map_or(0, |s| s.dabs.len());
                 let water = self.sculptor.hf.features.water.len();
                 self.undo_redo(false);
+                if let Some(g) = self.gpu_frame_ms {
+                    println!("GPU frame {g:.2} ms (first pass start to last pass end)");
+                }
                 println!(
-                    "editor smoke test: {} frames at {}x{} (rendered {}x{}), {:.2} ms/frame (CPU wall, vsync), {:.1} s total; \
+                    "editor smoke test: {} frames at {}x{} (rendered {}x{}), {:.2} ms/frame (wall, vsync {}), {:.1} s total; \
                      sculpt {strokes} stroke(s), last {dabs} dabs, {water} water body(ies), {:.2} ms/frame sculpt CPU; \
                      after undo {} stroke(s), {} water",
                     self.frames,
@@ -795,6 +819,7 @@ impl Running {
                     self.renderer.size().0,
                     self.renderer.size().1,
                     self.cpu_ms,
+                    if self.prefs.vsync { "on" } else { "off" },
                     self.t0.elapsed().as_secs_f32(),
                     self.sculpt_ms,
                     self.sculptor.doc.terrain_edits.len(),
@@ -895,6 +920,7 @@ impl Running {
         }
         if !self.profiling {
             self.gpu_timings.clear();
+            self.gpu_frame_ms = None;
         }
         self.prefs_dirty = true;
         self.wake();

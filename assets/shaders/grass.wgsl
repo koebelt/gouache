@@ -9,7 +9,8 @@
 @group(0) @binding(2) var<storage, read> blades: array<Blade>;
 
 struct VsOut {
-    @builtin(position) clip: vec4<f32>,
+    // Invariant: the velocity pass redraws the blades and depth-tests Equal against this pass (ADR-048).
+    @builtin(position) @invariant clip: vec4<f32>,
     @location(0) normal: vec3<f32>,
     @location(1) color: vec3<f32>,
     @location(2) t: f32,
@@ -124,6 +125,48 @@ fn shade(vid: u32, iid: u32, segs: u32) -> VsOut {
     o.color = mix(o.color, o.color * vec3(1.42, 1.4, 1.15) + vec3(0.03, 0.035, 0.012), sheen);
     o.t = mix(0.6, t, 0.5 + 0.5 * near);
     return o;
+}
+
+// Motion vectors (ADR-048): the same blades again, depth-tested Equal against the G-buffer, writing the screen motion
+// from last frame (previous bend, previous camera) to this one; TAA and the SSGI history follow it instead of the
+// camera alone, so swaying grass keeps its history (without it every moving blade showed its raw per-frame noise).
+struct VelOut {
+    @builtin(position) @invariant clip: vec4<f32>,
+    @location(0) cur: vec4<f32>,
+    @location(1) prev: vec4<f32>,
+};
+
+@vertex
+fn vs_vel(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VelOut {
+    return vel(vid, iid, 4u);
+}
+
+@vertex
+fn vs_vel_far(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VelOut {
+    return vel(vid, iid, 2u);
+}
+
+fn vel(vid: u32, iid: u32, segs: u32) -> VelOut {
+    var o: VelOut;
+    if (iid >= u32(gu.lod.w)) {
+        o.clip = vec4(0.0, 0.0, -1.0, 1.0);
+        return o;
+    }
+    let b = blades[iid];
+    let bp = blade_point(b, vid, false, segs);
+    var clip = frame.view_proj * vec4(bp.p, 1.0);
+    o.cur = clip;
+    clip = vec4(clip.xy + frame.jitter.xy * clip.w, clip.zw);
+    o.clip = clip;
+    var pb = b;
+    pb.bend = b.prev_bend;
+    o.prev = frame.prev_view_proj * vec4(blade_point(pb, vid, false, segs).p, 1.0);
+    return o;
+}
+
+@fragment
+fn fs_vel(i: VelOut) -> @location(0) vec4<f32> {
+    return motion(i.cur, i.prev);
 }
 
 // Sun shadow depth (blades cast onto the ground and each other).

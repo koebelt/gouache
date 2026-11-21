@@ -16,7 +16,16 @@ struct GrassUniforms {
     push: vec4<f32>,    // push field: origin x, origin z, texel (m), texels per side (0 = none)
     season: vec4<f32>,  // season weights: spring, summer, autumn, winter (ADR-031)
     quality: vec4<f32>, // x min blade spacing (px, 0 = off), y min shadow caster share, z wind line min width (px)
+    wind_prev: vec4<f32>, // last frame's world wind (as `wind`): plants' previous bend for motion vectors (ADR-048)
 };
+
+// Screen motion (uv, previous minus current, unjittered) of a moving plant's fragment from its clip positions now and
+// last frame; z = previous clip w (view depth) for history depth tests, a = 1 marks a valid vector (ADR-048).
+fn motion(cur: vec4<f32>, prev: vec4<f32>) -> vec4<f32> {
+    let cu = vec2(cur.x / cur.w * 0.5 + 0.5, 0.5 - cur.y / cur.w * 0.5);
+    let pu = vec2(prev.x / prev.w * 0.5 + 0.5, 0.5 - prev.y / prev.w * 0.5);
+    return vec4(pu - cu, prev.w, 1.0);
+}
 
 // Shadow casting thins with on-screen size (ADR-044): every plant taller than CAST_PX_FULL px casts; smaller ones
 // cast with probability ∝ their size (at least gu.quality.y, ADR-046) and the caller widens the survivors by 1/p, so
@@ -57,6 +66,8 @@ struct Blade {
     bend: vec2<f32>,
     gust: f32,
     pushed: f32,
+    // Bend last frame (wind at the previous wind state, same push): motion vectors for TAA (ADR-048).
+    prev_bend: vec2<f32>,
 };
 
 // One flower: base position + stem height, yaw, head size, species index, seed, motion (as for blades).
@@ -70,6 +81,7 @@ struct Flower {
     bend: vec2<f32>,
     gust: f32,
     pushed: f32,
+    prev_bend: vec2<f32>,
 };
 
 fn ghash(v: u32) -> u32 {
@@ -141,10 +153,15 @@ fn wind_wave(xz: vec2<f32>, t: f32) -> f32 {
 // Steady lean + rolling waves + spring response (taller plants lag the wave and swing back past rest after it
 // passes) + rustle (a per-plant sway that grows inside waves). One field for every plant (ADR-018).
 fn wind_at(xz: vec2<f32>, seed: u32, stiffness: f32, h: f32) -> Wind {
+    return wind_at_state(xz, seed, stiffness, h, gu.wind);
+}
+
+// The wind response for a given world wind state `ws` (direction xy, strength, time).
+fn wind_at_state(xz: vec2<f32>, seed: u32, stiffness: f32, h: f32, ws: vec4<f32>) -> Wind {
     var w: Wind;
-    let dir = vec2(gu.wind.x, gu.wind.y);
-    let strength = gu.wind.z;
-    let t = gu.wind.w;
+    let dir = ws.xy;
+    let strength = ws.z;
+    let t = ws.w;
     let lag = 0.08 + 0.3 * clamp(h, 0.0, 1.5);
     let now = wind_wave(xz, t - lag);
     let before = wind_wave(xz, t - lag - 0.45);

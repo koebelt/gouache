@@ -10,7 +10,8 @@
 @group(0) @binding(2) var<storage, read> flowers: array<Flower>;
 
 struct VsOut {
-    @builtin(position) clip: vec4<f32>,
+    // Invariant: the velocity pass redraws the flowers and depth-tests Equal against this pass (ADR-048).
+    @builtin(position) @invariant clip: vec4<f32>,
     @location(0) normal: vec3<f32>,
     @location(1) color: vec3<f32>,
 };
@@ -300,6 +301,37 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsO
     o.normal = fp.n;
     o.color = fp.c;
     return o;
+}
+
+// Motion vectors (ADR-048), as grass.wgsl's.
+struct VelOut {
+    @builtin(position) @invariant clip: vec4<f32>,
+    @location(0) cur: vec4<f32>,
+    @location(1) prev: vec4<f32>,
+};
+
+@vertex
+fn vs_vel(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VelOut {
+    var o: VelOut;
+    if (iid >= u32(gu.flowers.w)) {
+        o.clip = vec4(0.0, 0.0, -1.0, 1.0);
+        return o;
+    }
+    let f = flowers[iid];
+    let fp = flower_point(f, vid, false);
+    var clip = frame.view_proj * vec4(fp.p, 1.0);
+    o.cur = clip;
+    clip = vec4(clip.xy + frame.jitter.xy * clip.w, clip.zw);
+    o.clip = clip;
+    var pf = f;
+    pf.bend = f.prev_bend;
+    o.prev = frame.prev_view_proj * vec4(flower_point(pf, vid, false).p, 1.0);
+    return o;
+}
+
+@fragment
+fn fs_vel(i: VelOut) -> @location(0) vec4<f32> {
+    return motion(i.cur, i.prev);
 }
 
 @vertex

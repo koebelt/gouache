@@ -12,6 +12,8 @@
 @group(0) @binding(4) var t_hist_depth: texture_2d<f32>;
 @group(0) @binding(5) var out_hist: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(6) var out_depth: texture_storage_2d<r32float, write>;
+// Motion vectors of moving foliage (ADR-048).
+@group(0) @binding(7) var t_vel: texture_2d<f32>;
 
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -36,12 +38,15 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     var hist = vec3(0.0);
     if (frame.debug.y > 0u) {
         let pc = frame.prev_view_proj * vec4(world, 1.0);
-        let puv = vec2(pc.x / pc.w * 0.5 + 0.5, 0.5 - pc.y / pc.w * 0.5);
+        var puv = vec2(pc.x / pc.w * 0.5 + 0.5, 0.5 - pc.y / pc.w * 0.5);
+        var prev_w_expected = pc.w;
+        let mv = textureLoad(t_vel, px, 0);
+        if (mv.a > 0.5) { puv = uv + mv.xy; prev_w_expected = mv.z; }
         // Nearest half-res history texel (history is smooth; bilinear would mix across edges).
         let php = vec2<i32>(floor(puv * vec2<f32>(half)));
         if (all(php >= vec2(0)) && all(php < half)) {
             let prev_w = textureLoad(t_hist_depth, php, 0).r;
-            if (prev_w > 0.0 && abs(prev_w - pc.w) < 0.03 * pc.w + 0.05) {
+            if (prev_w > 0.0 && abs(prev_w - prev_w_expected) < 0.03 * prev_w_expected + 0.05) {
                 let h = textureLoad(t_hist, php, 0);
                 hist = h.rgb;
                 n_hist = h.a;

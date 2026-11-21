@@ -854,3 +854,28 @@ use interleaved-gradient noise on the half-res grid (evenly spread over a 5×5 w
 keep their noise sequence (shots unchanged, ΔE 0.002). Lighting reads the filtered AO. `Quality::ao_denoise` (on;
 off in the Original preset) and an F2 toggle.
 **Evidence.** docs/shots/perf/adr047_ao_denoise.png (live AO view off | on; native-resolution shaded grass off | on).
+
+## ADR-048 Foliage motion vectors, temporal AO; honest frame-time readout (accepted, 2026-11-21)
+**Context.** User: "still a lot of noise, even when not moving (moving noise on a still frame)" and "only ~100 fps on a
+still frame, Performance preset, vsync off". The editor's frames are always live (wind, running day), so nothing
+converges. Diagnosis on a view like the user's (g2_base, 08:48), live vs converged still, toggling one contributor at a
+time: (1) with wind, grass and flowers had no motion vectors — TAA and the SSGI history reprojected them with the
+camera only, rejected the history and showed each frame's raw noise; (2) even without wind, the AO left streaky grain
+on blades: the 5×5 spatial denoise (ADR-047) finds few same-blade neighbours on thin grass and AO had no history of
+its own (TAA keeps ~¼ of its per-frame noise). Turning AO off removed most of the streaks; GI and PCSS mattered less.
+Performance: `sample` showed the editor's main thread ~70 % blocked in `CAMetalLayer nextDrawable`: a macOS window gets
+drawables at the display refresh (120 Hz), vsync or not; the headless frame is ~6 ms (≈165 fps) at 1280×720.
+**Decision.** (1) Blades and flowers store their previous bend (wind evaluated at last frame's wind state,
+`GrassUniforms.wind_prev`; plants 48 → 64 bytes); a velocity pass redraws them (invariant positions, depth Equal
+against the G-buffer) into an rgba16f target (rg = previous − current uv, b = previous view depth, a = valid);
+accumulate.wgsl and ssgi_temporal.wgsl reproject with it where valid. `Quality::motion_vectors` (on; off in Original)
++ F2 toggle. Cost ~0.7 ms at 720p (vertex work of the redraw). (2) `ao_temporal.wgsl`: half-res AO history
+(ping-pong, view depth + length), reprojected like SSGI, up to 16 frames on live frames, before the spatial denoise;
+still frames pass through (shots unchanged, ΔE ≤ 0.002). (3) The profiler reports the GPU frame span (first pass
+start → last pass end); F2 shows it beside the wall frame time, explaining that the wall time includes waiting for the
+display and that macOS lowers the GPU clock when frames wait (so the in-editor GPU time rises toward the refresh
+interval; `gouache_cli bench` measures full speed). Editor smoke: `GOUACHE_EDITOR_IDLE=1` (no scripted input),
+`GOUACHE_EDITOR_SHOT_FRAMES=k` (last k frames), `GOUACHE_EDITOR_PROFILE=1`.
+**Evidence.** docs/shots/perf/adr048_live_grain.png (live, no wind: before | after; live with wind: before motion
+vectors and AO history | after).
+**Not yet.** Canopy leaves and tufts have no motion vectors; a faint residue of AO grain remains on thin blades.

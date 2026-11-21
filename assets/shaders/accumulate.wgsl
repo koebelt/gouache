@@ -9,6 +9,8 @@
 @group(0) @binding(3) var t_depth: texture_depth_2d;
 @group(0) @binding(4) var s_lin: sampler;
 @group(0) @binding(5) var out_hist: texture_storage_2d<rgba16float, write>;
+// Motion vectors of moving foliage (ADR-048): rg previous minus current uv, a = 1 where valid.
+@group(0) @binding(6) var t_vel: texture_2d<f32>;
 
 fn to_ycocg(c: vec3<f32>) -> vec3<f32> {
     return vec3(c.x * 0.25 + c.y * 0.5 + c.z * 0.25, c.x * 0.5 - c.z * 0.5, -c.x * 0.25 + c.y * 0.5 - c.z * 0.25);
@@ -59,8 +61,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     // `world` is this frame's jittered sample, whose unjittered screen position is the pixel centre minus the jitter;
     // the history is unjittered (Halton offsets average out), so shift the lookup back by the jitter. Without this
     // the history was re-sampled at a different sub-pixel offset every frame and the image wandered (ADR-045).
-    let puv = vec2(pc.x / pc.w * 0.5 + 0.5, 0.5 - pc.y / pc.w * 0.5)
-        + vec2(frame.jitter.x, -frame.jitter.y) * 0.5 * frame.quality2.w;
+    let jit_uv = vec2(frame.jitter.x, -frame.jitter.y) * 0.5;
+    var puv = vec2(pc.x / pc.w * 0.5 + 0.5, 0.5 - pc.y / pc.w * 0.5) + jit_uv * frame.quality2.w;
+    // Swaying grass and flowers carry their own motion (wind), which the camera reprojection does not know.
+    let mv = textureLoad(t_vel, px, 0);
+    if (mv.a > 0.5) { puv = uv + mv.xy + jit_uv * (frame.quality2.w - 1.0); }
     let still_cam = frame.debug.z == 1u;
     // Still camera: no reprojection (re-sampling every frame would blur cumulatively).
     let hist = select(sample_catmull_rom(puv), textureLoad(t_hist, px, 0).rgb, still_cam);
