@@ -84,6 +84,8 @@ struct Targets {
     albedo: wgpu::TextureView,
     normal: wgpu::TextureView,
     ao: wgpu::TextureView,
+    /// GTAO after the live-frame denoise (ADR-047); lighting reads this.
+    ao_filt: wgpu::TextureView,
     /// Sun visibility: raw PCSS and denoised (ADR-045).
     sun_raw: wgpu::TextureView,
     sun: wgpu::TextureView,
@@ -172,6 +174,8 @@ struct Pipelines {
     shadow_reduce: wgpu::ComputePipeline,
     shadow_halve: wgpu::ComputePipeline,
     ssao: wgpu::ComputePipeline,
+    /// GTAO denoise (ADR-047).
+    ao_filter: wgpu::ComputePipeline,
     /// Sun visibility (PCSS) and its live-frame denoise (ADR-045).
     sun_shadow: wgpu::ComputePipeline,
     shadow_filter: wgpu::ComputePipeline,
@@ -782,6 +786,7 @@ impl Renderer {
             albedo: view(&tex2d(d, "albedo", w, h, wgpu::TextureFormat::Rgba8UnormSrgb, rt)),
             normal: view(&tex2d(d, "normal", w, h, HDR, rt)),
             ao: half("ao", HDR),
+            ao_filt: half("ao_filt", HDR),
             sun_raw: view(&tex2d(d, "sun_raw", w, h, r32, st)),
             sun: view(&tex2d(d, "sun", w, h, r32, st)),
             hdr: view(&tex2d(d, "hdr", w, h, HDR, st)),
@@ -1377,6 +1382,7 @@ impl Renderer {
             shadow_reduce: compute(lib, "shadow_reduce.wgsl")?,
             shadow_halve: compute(lib, "shadow_halve.wgsl")?,
             ssao: compute(lib, "ssao.wgsl")?,
+            ao_filter: compute(lib, "ao_filter.wgsl")?,
             sun_shadow: compute(lib, "sun_shadow.wgsl")?,
             shadow_filter: compute(lib, "shadow_filter.wgsl")?,
             lighting: compute(lib, "lighting.wgsl")?,
@@ -2125,9 +2131,10 @@ impl Renderer {
             post: [
                 look.sunlit_exposure_stops,
                 Vec3::from(cam.eye).distance(Vec3::from(cam.target)),
-                // Cheaper GTAO / checkerboard SSGI on live frames (ADR-044).
+                // Checkerboard SSGI on live frames (ADR-044).
                 if lite { 1.0 } else { 0.0 },
-                0.0,
+                // GTAO denoise on live frames (ADR-047).
+                if !still && q.ao_denoise { 1.0 } else { 0.0 },
             ],
             brush: self.brush.map_or([0.0; 4], |b| [b[0], b[1], b[2], 1.0]),
             sun_view_proj_near: nvp.to_cols_array_2d(),
@@ -3035,6 +3042,16 @@ impl Renderer {
                     wgpu::BindingResource::TextureView(&t.ao),
                 ],
             );
+            let afbg = self.bind(
+                d,
+                &self.pipes.ao_filter.get_bind_group_layout(0),
+                &[
+                    ub.clone(),
+                    wgpu::BindingResource::TextureView(&t.ao),
+                    wgpu::BindingResource::TextureView(&t.gi_geo),
+                    wgpu::BindingResource::TextureView(&t.ao_filt),
+                ],
+            );
             let mut p = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("ssao"),
                 timestamp_writes: self.profiler.as_ref().map(|p| p.compute(slot::GTAO)),
@@ -3044,6 +3061,9 @@ impl Renderer {
             p.dispatch_workgroups(w.div_ceil(2).div_ceil(8), h.div_ceil(2).div_ceil(8), 1);
             p.set_pipeline(&self.pipes.ssao);
             p.set_bind_group(0, &bg, &[]);
+            p.dispatch_workgroups(w.div_ceil(2).div_ceil(8), h.div_ceil(2).div_ceil(8), 1);
+            p.set_pipeline(&self.pipes.ao_filter);
+            p.set_bind_group(0, &afbg, &[]);
             p.dispatch_workgroups(w.div_ceil(2).div_ceil(8), h.div_ceil(2).div_ceil(8), 1);
         }
         // Screen-space GI (half res): trace -> temporal -> 3x à-trous. Result in gi_filt[1].
@@ -3150,7 +3170,7 @@ impl Renderer {
                     tv(&t.albedo),
                     tv(&t.normal),
                     tv(&t.sun),
-                    tv(&t.ao),
+                    tv(&t.ao_filt),
                     self.sky_buf.as_entire_binding(),
                     scene.gi.probes.as_entire_binding(),
                     tv(&t.hdr),

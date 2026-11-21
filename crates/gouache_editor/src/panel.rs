@@ -392,6 +392,10 @@ fn settings_body(
     });
 
     egui::CollapsingHeader::new("Ambient occlusion & indirect light").default_open(true).show(ui, |ui| {
+        ui.checkbox(&mut q.ao_denoise, "Denoise AO while moving").on_hover_text(
+            "5×5 depth/normal-aware blur of the ambient occlusion on live frames. Off: crawling grain in shaded \
+             grass and ground while the wind moves the blades.",
+        );
         ui.add(egui::Slider::new(&mut q.gtao_slices_moving, 1..=4).text("AO directions while moving"))
             .on_hover_text(
                 "GTAO slice directions on live frames (still frames use 3). Fewer = noisier contact shade.",

@@ -841,3 +841,16 @@ for A/B); any edit shows "Custom". Saved to `~/.config/gouache/editor_render.jso
 overrides; smoke tests never save). `Quality::default()` reproduces ADR-045 exactly (stills ΔE ≤ 0.002, live noise
 identical). The default render scale moves from 1 / scale_factor (50 % on Retina) to 75 %: at 50 % every noise and
 aliasing pixel is a 2×2 block on screen.
+
+## ADR-047 Live GTAO denoise: the crawling grain in shade (accepted, 2026-11-21)
+**Context.** User (screenshots): grain that moves, in dark areas, on the ground and the grass — in every preset.
+Converged stills and sunlit blades were clean; live frames (`shot` with `GOUACHE_DISTURB`, `--view ao`) showed the AO
+buffer heavily speckled. GTAO runs at half resolution with a white-noise step offset and had no denoise of its own: it
+relied on the final TAA, whose history the wind-moved grass keeps rejecting, so the raw noise reached the image
+wherever indirect light (multiplied by AO) dominates — i.e. in shade. ADR-045's shadow denoise did not touch it.
+**Decision.** `ao_filter.wgsl`: half-res 5×5 B-spline blur of AO + bent normal, weighted by relative view depth and
+normal similarity (shared half-res geometry), on live frames; on those frames GTAO's slice rotation and step offset
+use interleaved-gradient noise on the half-res grid (evenly spread over a 5×5 window). Still frames pass through and
+keep their noise sequence (shots unchanged, ΔE 0.002). Lighting reads the filtered AO. `Quality::ao_denoise` (on;
+off in the Original preset) and an F2 toggle.
+**Evidence.** docs/shots/perf/adr047_ao_denoise.png (live AO view off | on; native-resolution shaded grass off | on).

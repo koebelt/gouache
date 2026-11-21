@@ -15,6 +15,8 @@ pub struct Quality {
     pub pcss_blocker_taps: u32,
     /// PCSS filter taps per pixel per frame (1-32; canopy pixels use half).
     pub pcss_filter_taps: u32,
+    /// Blur the ambient occlusion 5×5 (depth/normal aware) on live frames: removes the crawling grain in shade.
+    pub ao_denoise: bool,
     /// GTAO slice directions on live frames (1-4; still frames use 3).
     pub gtao_slices_moving: u32,
     /// GTAO horizon steps per side (2-16).
@@ -40,6 +42,7 @@ impl Default for Quality {
         Self {
             shadow_cache: true,
             shadow_denoise: true,
+            ao_denoise: true,
             pcss_blocker_taps: 8,
             pcss_filter_taps: 8,
             gtao_slices_moving: 2,
@@ -60,6 +63,7 @@ impl Quality {
     pub fn original() -> Self {
         Self {
             shadow_denoise: false,
+            ao_denoise: false,
             gtao_slices_moving: 3,
             ssgi_checkerboard: false,
             taa_unjitter: false,

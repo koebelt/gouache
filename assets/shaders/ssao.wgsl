@@ -49,8 +49,16 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let v = to_cam / dist;
     // World radius: ~1.2 m near the camera, growing slowly so distant objects keep contact AO.
     let radius = 1.2 + dist * 0.01;
-    let noise = ign(vec2<f32>(gid2) + frame.jitter.z * 5.588238);
-    let jit = hash_f(gid2.x * 73856093u ^ gid2.y * 19349663u ^ u32(frame.jitter.z) * 83492791u);
+    var noise = ign(vec2<f32>(gid2) + frame.jitter.z * 5.588238);
+    var jit = hash_f(gid2.x * 73856093u ^ gid2.y * 19349663u ^ u32(frame.jitter.z) * 83492791u);
+    if (frame.post.w > 0.5) {
+        // Live frames with the AO denoise (ADR-047): interleaved-gradient noise on the half-res grid for both the slice
+        // rotation and the step offset, so ao_filter.wgsl's 5×5 window sees every value evenly (white noise did not
+        // average out). Still frames keep their sequence (shots unchanged).
+        let hq = vec2<f32>(hp) + frame.jitter.z * 5.588238;
+        noise = ign(hq);
+        jit = ign(hq + vec2(37.0, 17.0));
+    }
 
     let slices = u32(frame.quality.w);
     let steps = u32(frame.quality2.x);

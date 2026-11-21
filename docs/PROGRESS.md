@@ -124,7 +124,7 @@ _Last updated: 2026-11-21 (frame-rate pass ADR-044; G4 in progress)._ Resume: re
    canopy match. Next: stage 3 far LOD masses, falling leaves, leaf litter; canopy cost. Next: BotW reference frames for a match
    pass (user), stronger mid-range waves, cloud shadows, foliage motion vectors, flower read at mid range.
 2. Perf (ADR-044 done 2026-11-21: editor render scale, shadow cache, screen-density grass, cheaper GI/AO in motion;
-   Retina editor 18 → 8-9 ms/frame; ADR-045: TAA un-jitter + denoised sun visibility; ADR-046: F2 render settings screen with presets, every knob live). 1080p wall 8.5-11.4 ms vs ≤4 ms working budget (docs/BENCH.md). Next: tree
+   Retina editor 18 → 8-9 ms/frame; ADR-045: TAA un-jitter + denoised sun visibility; ADR-046: F2 render settings screen with presets, every knob live; ADR-047: live GTAO denoise removed the crawling grain in shade). 1080p wall 8.5-11.4 ms vs ≤4 ms working budget (docs/BENCH.md). Next: tree
    canopies (forest 1080p: G-buffer 2.3 ms, shadows 2.6 ms), shadow copy bandwidth (~0.3 ms/cascade), TAAU, sculpt CPU
    ~5 ms/frame; 0.25 m terrain mesh gen 53 ms (full rebuilds only on undo/redo).
 3. Editor: egui dev panel (look/TOD/brush sliders), in-window frame-time overlay.
