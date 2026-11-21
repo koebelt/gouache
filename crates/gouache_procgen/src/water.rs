@@ -14,11 +14,15 @@ use std::collections::VecDeque;
 /// radius, so the bank's waterline is at ≈ 1.43 × the disc radius; a little more absorbs dab overlap.
 pub const FILL_REACH: f32 = 1.7;
 
-/// A flat water surface, ready to draw.
+/// Water surfaces ready to draw: ponds (flat, still) and rivers (ribbons with flow, falls where they drop).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WaterMesh {
-    /// Vertex positions (world x, level, z), on the heightfield grid.
+    /// Vertex positions (world).
     pub positions: Vec<[f32; 3]>,
+    /// Surface normals (up on ponds; tilted on rapids and falls).
+    pub normals: Vec<[f32; 3]>,
+    /// Flow: [dir x × speed, dir z × speed (m/s, horizontal), speed (m/s), foam 0..1]. Zero on ponds.
+    pub flow: Vec<[f32; 4]>,
     /// Triangle list.
     pub indices: Vec<u32>,
 }
@@ -27,6 +31,25 @@ impl WaterMesh {
     /// Whether there is anything to draw.
     pub fn is_empty(&self) -> bool {
         self.indices.is_empty()
+    }
+
+    /// Append a vertex; returns its index.
+    pub fn push(&mut self, p: [f32; 3], n: [f32; 3], flow: [f32; 4]) -> u32 {
+        self.positions.push(p);
+        self.normals.push(n);
+        self.flow.push(flow);
+        (self.positions.len() - 1) as u32
+    }
+
+    /// Interleaved vertex data for upload: position, normal, flow (10 floats per vertex).
+    pub fn interleaved(&self) -> Vec<f32> {
+        let mut v = Vec::with_capacity(self.positions.len() * 10);
+        for i in 0..self.positions.len() {
+            v.extend_from_slice(&self.positions[i]);
+            v.extend_from_slice(&self.normals[i]);
+            v.extend_from_slice(&self.flow[i]);
+        }
+        v
     }
 }
 
@@ -95,8 +118,18 @@ fn fill_levels(hf: &Heightfield, water: &[WaterIntent]) -> Vec<(f32, Vec<bool>, 
     out
 }
 
-/// The water surface of every body in `water` over `hf` (see the module docs).
-pub fn water_mesh(hf: &Heightfield, water: &[WaterIntent]) -> WaterMesh {
+/// Every water surface of `hf`'s features: the ponds (level fills, see the module docs) and the rivers
+/// (`river::river_mesh`).
+pub fn water_mesh(hf: &Heightfield) -> WaterMesh {
+    let mut mesh = pond_mesh(hf, &hf.features.water);
+    for r in &hf.features.rivers {
+        crate::river::river_mesh(r, &mut mesh);
+    }
+    mesh
+}
+
+/// The level-fill surfaces of `water` over `hf`.
+pub fn pond_mesh(hf: &Heightfield, water: &[WaterIntent]) -> WaterMesh {
     let n = hf.n;
     let mut mesh = WaterMesh::default();
     if n < 2 {
@@ -125,12 +158,9 @@ pub fn water_mesh(hf: &Heightfield, water: &[WaterIntent]) -> WaterMesh {
                 let mut corner = |gx: usize, gz: usize| -> u32 {
                     let k = gz * n + gx;
                     if vid[k] == u32::MAX {
-                        vid[k] = mesh.positions.len() as u32;
-                        mesh.positions.push([
-                            hf.origin[0] + gx as f32 * hf.cell,
-                            level,
-                            hf.origin[1] + gz as f32 * hf.cell,
-                        ]);
+                        let p =
+                            [hf.origin[0] + gx as f32 * hf.cell, level, hf.origin[1] + gz as f32 * hf.cell];
+                        vid[k] = mesh.push(p, [0.0, 1.0, 0.0], [0.0; 4]);
                     }
                     vid[k]
                 };
@@ -167,7 +197,7 @@ mod tests {
     #[test]
     fn a_pond_fills_its_pit_and_stays_inside_the_bank() {
         let hf = pond(0.6);
-        let m = water_mesh(&hf, &hf.features.water);
+        let m = pond_mesh(&hf, &hf.features.water);
         assert!(!m.is_empty());
         assert!(m.positions.iter().all(|p| (p[1] + 0.4).abs() < 1e-6), "flat at the level");
         // Every vertex is within one cell (+ margin) of ground below the level, and never far outside the pit.
@@ -178,10 +208,10 @@ mod tests {
     #[test]
     fn a_dry_pit_has_no_water_and_the_fill_is_deterministic() {
         let mut hf = pond(0.6);
-        let a = water_mesh(&hf, &hf.features.water);
-        assert_eq!(a, water_mesh(&hf, &hf.features.water));
+        let a = pond_mesh(&hf, &hf.features.water);
+        assert_eq!(a, pond_mesh(&hf, &hf.features.water));
         hf.features.water[0].level = -1.5; // below the floor
-        assert!(water_mesh(&hf, &hf.features.water).is_empty());
+        assert!(pond_mesh(&hf, &hf.features.water).is_empty());
     }
 
     #[test]
@@ -195,7 +225,7 @@ mod tests {
             }
         }
         let w = [WaterIntent { center: [0.0, 0.0], radius: 3.0, level: 0.5 }];
-        let m = water_mesh(&hf, &w);
+        let m = pond_mesh(&hf, &w);
         let x_max = m.positions.iter().map(|p| p[0]).fold(f32::MIN, f32::max);
         assert!(x_max <= 3.0 * FILL_REACH + 2.0 * hf.cell, "capped at the reach: {x_max}");
     }

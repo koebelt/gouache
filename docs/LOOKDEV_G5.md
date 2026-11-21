@@ -22,3 +22,22 @@ Top differences vs ref 02's water region:
 3. Cattails/reeds stand in the water in the ref; our reeds grow on the banks only.
 4. Ref banks are low, muddy and grassy with a few flat stones; ours are bulky rock rims (the shore band rule).
 5. No ducks, no visible ripple rings/wakes; shots accumulate 1.6 s of ripple motion, so stills look glassier than live.
+
+## Stage 1b: banks, ripples (2026-11-21, ADR-059)
+User: forced rock rims, repeating ripple pattern. Evidence docs/shots/g5/stage1b_banks_ripples.png. Removing the
+shore-rock band was not enough: the G2 test ponds (5 m wide, 1.5 m deep) are steep enough to be rock by the slope
+rule; `g5_water`'s ponds were widened to natural proportions, and the new t² bank profile keeps the default editor
+pond's bank under ~24°. Ripples: sine sum → rotated noise octaves; still shots now freeze the water clock (before,
+1.6 s of ripples averaged into a smear).
+
+## Stage 2: rivers and waterfalls (2026-11-21, ADR-060)
+A river stroke in `g5_water` from the raised plateau down to the big pond; bookmarks `g5_river`, `g5_falls`,
+`g5_river_top`. Evidence docs/shots/g5/stage2_river_falls.png (river | falls close | pond low).
+Iterations: the fall appeared by itself at the plateau edge, framed by rock (slope rule), but rendered as a glassy
+mirror — debug colours showed foam/steep/speed were right; the foam was uniform (full coverage) and only
+ambient-lit with the sun behind → gaps between strands, back-scatter. Stacked stripes below the fall: first
+suspected a stepped surface (debug height bands showed it smooth after the step-spreading pass), actually foam
+strands on flat water → patches there. Chevrons on the chute: noise coordinates scaled by an interpolated
+steepness → two fixed-scale patterns blended. Cow-spots: a 45° chute counted as flat → strands from steep 0.1.
+Remaining: lavender cast on the foam in this evening look (ambient-lit), reeds hide the plunge pool from low views,
+no mist, river along a hillside can float on the low side.

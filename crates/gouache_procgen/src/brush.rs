@@ -54,6 +54,13 @@ pub enum BrushKind {
         /// Density 0..1: fraction of the blades the rules allow (0 = bare).
         density: f32,
     },
+    /// A river along the stroke's path (ADR-060): flows downhill, surface never rises, falls where the ground drops;
+    /// a channel of the stroke's radius is carved under it. Applied as a whole (`river::RiverIntent::layout`), not
+    /// dab by dab.
+    River {
+        /// Channel bed below the water surface (m).
+        depth: f32,
+    },
     /// Carve a flat-bottomed pit down to `floor` (only lowers), and register water at `water` over it: rocky
     /// banks appear automatically from the water feature (ADR-015).
     Pond {
@@ -279,6 +286,9 @@ impl Heightfield {
         stroke: &BrushStroke,
         c: [f32; 2],
     ) -> Option<DirtyRect> {
+        if matches!(stroke.brush, BrushKind::River { .. }) {
+            return None; // whole-path brush: `apply_river`
+        }
         let r = stroke.radius.max(self.cell);
         let rect = self.disc_rect(c, r)?;
         let n = self.n;
@@ -357,7 +367,7 @@ impl Heightfield {
                         let b = state.base[i];
                         b + (floor.min(b) - b) * *w
                     }
-                    BrushKind::Paint { .. } | BrushKind::Grass { .. } => h,
+                    BrushKind::Paint { .. } | BrushKind::Grass { .. } | BrushKind::River { .. } => h,
                     BrushKind::Roughen { seed } => {
                         let k = 1.0 / (r * 0.35).max(self.cell * 2.0);
                         h + stroke.strength * f * fbm2(wx * k, wz * k, seed, 3, 2.0, 0.5)
@@ -385,6 +395,9 @@ impl Heightfield {
 
     /// Apply every dab of a stroke (and register a pond's water). Returns the union of touched rectangles.
     pub fn apply_stroke(&mut self, stroke: &BrushStroke) -> Option<DirtyRect> {
+        if let BrushKind::River { .. } = stroke.brush {
+            return self.apply_river(stroke);
+        }
         let mut state = self.begin_stroke();
         let mut dirty: Option<DirtyRect> = None;
         for &c in &stroke.dabs {
@@ -393,6 +406,17 @@ impl Heightfield {
             }
         }
         self.features.water.extend(stroke_water(stroke));
+        dirty
+    }
+
+    /// Lay out a river stroke over the current ground, carve its channel and register it (ADR-060). Returns the
+    /// touched rectangle. The editor calls this again from the restored heights while the path grows.
+    pub fn apply_river(&mut self, stroke: &BrushStroke) -> Option<DirtyRect> {
+        let BrushKind::River { depth } = stroke.brush else { return None };
+        let river =
+            crate::river::RiverIntent::layout(self, &stroke.dabs, stroke.radius, depth, stroke.hardness)?;
+        let dirty = self.carve_river(&river);
+        self.features.rivers.push(river);
         dirty
     }
 

@@ -1121,6 +1121,7 @@ impl ApplicationHandler for EditorApp {
                     KeyCode::Digit9 => r.sculptor.set_tool(Tool::Paint),
                     KeyCode::Digit0 => r.sculptor.set_tool(Tool::Grass),
                     KeyCode::KeyG => r.sculptor.set_tool(Tool::Tree),
+                    KeyCode::KeyW => r.sculptor.set_tool(Tool::River),
                     KeyCode::Delete | KeyCode::Backspace => r.sculptor.delete_selected(),
                     KeyCode::KeyT => r.clock.running = !r.clock.running,
                     KeyCode::F2 => r.settings_open = !r.settings_open,

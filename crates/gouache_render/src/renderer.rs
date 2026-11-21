@@ -1297,10 +1297,11 @@ impl Renderer {
                 module: &wm,
                 entry_point: Some("vs"),
                 compilation_options: Default::default(),
+                // Position, normal, flow ([dir × speed xz, speed, foam]; `WaterMesh::interleaved`).
                 buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: 12,
+                    array_stride: 40,
                     step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4],
                 })],
             },
             primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
@@ -2189,7 +2190,7 @@ impl Renderer {
         let d = &ctx.device;
         let vbuf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("water_vertices"),
-            contents: bytemuck::cast_slice(&mesh.positions),
+            contents: bytemuck::cast_slice(&mesh.interleaved()),
             usage: wgpu::BufferUsages::VERTEX,
         });
         let ibuf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {

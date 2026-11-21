@@ -1041,3 +1041,32 @@ reflectance floor fades in over the first 5 cm of depth. (4) Still frames hold t
 shots show one crisp moment of the ripples instead of 1.6 s averaged.
 **Evidence.** docs/shots/g5/stage1b_banks_ripples.png (g5_pond | g5_pond_low).
 **Next.** Rivers and waterfalls (ADR-060).
+
+## ADR-060 Rivers and waterfalls: a river brush whose falls come from the ground (accepted, 2026-11-21)
+**Context.** User: "water shouldn't be limited to ponds, the goal is to be able to make rivers and waterfalls."
+Spec G5: "drag a river over a drop … stepped drops, foam strokes, plunge-pool ripples, flow-map streaks".
+**Decision.** (1) *Intent*: `BrushKind::River { depth }` — the stroke stores only the dragged path, radius (channel
+carve radius), bank core and bed depth. (2) *Derived by rule* (`gouache_procgen::river`, deterministic): water
+runs downhill (a path dragged uphill is flipped); the surface is the running minimum of the ground along the path
+(lowest of centre and both sides at half the radius) minus a freeboard of 0.35 × depth, so it never rises; a
+backward pass spreads small steps (≤ 0.25 m per 0.5 m sample) into a slope of ≤ 8 % (the raw staircase foamed like
+a row of tiny falls), while bigger drops stay crisp — *those are the waterfalls*, wherever the ground drops (a
+terrace riser, a plateau edge). Plunge pools at the foot of every fall: radius × 1.35, bed × 1.6. Channel carved with
+the pond bank profile (only lowers), nearest segment rasterised per segment box. `RiverIntent` lives in
+`TerrainFeatures::rivers`, never saved (`serde(skip)`), re-derived from the strokes on replay; masks (`water_at`:
+inside, shore, depth → wet/silt/no grass, no rock on the bed) query it through 16-segment chunk boxes. Banks and
+fall walls are rock only by the 35° rule. (3) *Surface*: a 9-wide ribbon per 0.5 m sample + a cap row past each end
+(hidden by the channel's round ends), per-vertex normal and flow [dir × speed, speed, foam]; speed from slope,
+foam = falls (slope 0.35 → 1.2) decaying downstream over 1.5 radii + some on rapids. `WaterMesh` now carries
+normals and flow for ponds too (40-byte vertices). (4) *Shader*: ripples in the surface's own frame, carried along
+the flow by two layers restarting half a period apart (no endless shear), stronger with speed; whitewater =
+strand noise on chutes/falls and drifting patches on flat water, blended by steepness (scaling one noise's
+coordinates by an interpolated steepness gave chevrons), always leaving gaps; lit wrapped + back-scattered sun so
+backlit falls glow. (5) *Editor*: River tool (key W, "Channel depth" slider); while dragging, the whole course is
+re-laid from the stroke's starting heights (like the ramp) and shown live; undo/redo replays it. Panel tool keys are
+explicit (`Tool::key`).
+**Cost.** g5_falls (falls fill the view) 1080p wall p50 10.92 → 12.04 ms. Editor river drag ~20 ms/frame CPU
+(full re-layout + carve + masks per mouse move).
+**Not yet.** Mist particles and plunge-pool ripple rings; a ribbon can float where one bank is lower than the
+surface (river along a side slope); tight bends self-overlap on the inner side; rivers do not merge (two strokes =
+two ribbons); river drag CPU; floating leaves, lily pads, reeds in water, ducks.

@@ -1,0 +1,17 @@
+{
+ "name": "g5_river",
+ "scene": "scenes/g5_water.json",
+ "camera": {
+  "eye": [
+   -24.0,
+   12.0,
+   -16.0
+  ],
+  "target": [
+   -8.0,
+   1.5,
+   -3.0
+  ],
+  "fov_y_deg": 42.0
+ }
+}

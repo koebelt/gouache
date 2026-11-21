@@ -47,11 +47,16 @@ struct VsOut {
     @location(0) world: vec3<f32>,
     @location(1) cur: vec4<f32>,
     @location(2) prev: vec4<f32>,
+    @location(3) normal: vec3<f32>,
+    // [dir × speed xz (m/s), speed, foam]: zero on ponds (ADR-060).
+    @location(4) flow: vec4<f32>,
 };
 
 @vertex
-fn vs(@location(0) pos: vec3<f32>) -> VsOut {
+fn vs(@location(0) pos: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) flow: vec4<f32>) -> VsOut {
     var o: VsOut;
+    o.normal = normal;
+    o.flow = flow;
     let clip = frame.view_proj * vec4(pos, 1.0);
     o.cur = clip;
     o.prev = frame.prev_view_proj * vec4(pos, 1.0);
@@ -100,6 +105,47 @@ fn ripple_slope(xz: vec2<f32>, t: f32, footprint: f32) -> vec2<f32> {
     let hx = ripple_height(xz + vec2(e, 0.0), t, footprint) - ripple_height(xz - vec2(e, 0.0), t, footprint);
     let hz = ripple_height(xz + vec2(0.0, e), t, footprint) - ripple_height(xz - vec2(0.0, e), t, footprint);
     return vec2(hx, hz) / (2.0 * e);
+}
+
+// Ripple slope on moving water (ADR-060): the pattern is carried along the flow by two layers that restart half a
+// period apart and cross-fade (the standard flow-map trick: no endless stretching), and grows with the speed.
+fn flowing_slope(xz: vec2<f32>, flow: vec2<f32>, speed: f32, t: f32, footprint: f32) -> vec2<f32> {
+    if (speed < 0.01) { return ripple_slope(xz, t, footprint); }
+    let period = 1.6;
+    let ph0 = fract(t / period);
+    let ph1 = fract(t / period + 0.5);
+    let w0 = 1.0 - abs(2.0 * ph0 - 1.0);
+    let s0 = ripple_slope(xz - flow * ph0 * period, t, footprint);
+    let s1 = ripple_slope(xz - flow * ph1 * period + vec2(7.31, 3.17), t, footprint);
+    return (s0 * w0 + s1 * (1.0 - w0)) * (1.0 + 0.9 * min(speed, 3.0));
+}
+
+// Foam pattern 0..1 at downstream offset `along` (see `streaks`).
+fn foam_pattern(across: f32, along: f32, steep: f32, t: f32) -> f32 {
+    // Strands on chutes and falls (fine across the flow, long along it); drifting patches on flat water below them.
+    let qs = vec3(across * 7.0, along * 0.6, t * 0.4);
+    let strands = vnoise3(qs) * 0.5 + vnoise3(qs * vec3(2.3, 1.4, 1.0) + vec3(5.1, 1.3, 0.0)) * 0.3
+        + vnoise3(qs * vec3(4.7, 2.1, 1.0) + vec3(2.7, 8.3, 0.0)) * 0.2;
+    let qp = vec3(across * 1.8, along * 1.4, t * 0.4);
+    let patches = vnoise3(qp) * 0.6 + vnoise3(qp * 2.2 + vec3(3.3, 7.7, 0.0)) * 0.4;
+    return mix(patches, strands, smoothstep(0.1, 0.35, steep));
+}
+
+// Whitewater 0..1 on a fall or below it, scrolling downstream. Constant coordinate factors (an interpolated
+// steepness scaling them warped the pattern into chevrons) and two layers restarting half a period apart (speed
+// varies along the river: a single scroll by speed × t would shear without bound).
+fn streaks(p: vec3<f32>, flow: vec2<f32>, speed: f32, steep: f32, t: f32) -> f32 {
+    let d = select(vec2(1.0, 0.0), normalize(flow), length(flow) > 1e-3);
+    let across = dot(p.xz, vec2(-d.y, d.x));
+    // Downstream: horizontal distance plus the height fallen.
+    let along = dot(p.xz, d) - p.y * 1.5;
+    let period = 2.0;
+    let ph0 = fract(t / period);
+    let ph1 = fract(t / period + 0.5);
+    let w0 = 1.0 - abs(2.0 * ph0 - 1.0);
+    let a = foam_pattern(across, along - speed * ph0 * period, steep, t);
+    let b = foam_pattern(across + 9.7, along - speed * ph1 * period, steep, t);
+    return a * w0 + b * (1.0 - w0);
 }
 
 // Sun visibility at the surface: four compare taps on the scene cascade (soft enough for a glint and the water's
@@ -207,9 +253,15 @@ fn fs(i: VsOut) -> FsOut {
     let dist = length(to_eye);
     let v = to_eye / max(dist, 1e-4);
     let t = frame.params2.w;
-    let slope = ripple_slope(p.xz, t, footprint);
+    let n_geo = normalize(i.normal);
+    let speed = i.flow.z;
+    let steep = 1.0 - n_geo.y;
+    let slope = flowing_slope(p.xz, i.flow.xy, speed, t, footprint) * (1.0 - smoothstep(0.3, 0.7, steep));
     // Ripple normals flatten toward grazing views (a real surface's slopes hide each other there).
-    let n = normalize(vec3(-slope.x, 1.0, -slope.y));
+    // Ripples tilt the surface normal in its own frame (up on ponds; tilted on rapids and falls).
+    let tx = normalize(vec3(1.0, 0.0, 0.0) - n_geo * n_geo.x);
+    let tz = cross(tx, n_geo);
+    let n = normalize(n_geo - tx * slope.x - tz * slope.y);
     let noise = ign(i.clip.xy + f32(u32(frame.jitter.z) % 64u) * 5.588238);
     let sun = frame.sun_dir.xyz;
     let sun_rad = sky[9].rgb * frame.sun_color.rgb * frame.sun_color.w;
@@ -268,6 +320,21 @@ fn fs(i: VsOut) -> FsOut {
     let glint = sun_rad * d_ggx * fh / (4.0 * ndv) * step(1e-4, ndl) * vis * (1.0 - frame.night.y * 0.7);
 
     var color = below * (1.0 - fres) + refl * fres + glint;
+
+    // ---- Whitewater (ADR-060): falls and the water below them break into streaky foam, lit like a matte surface.
+    let foam_amt = clamp(max(i.flow.w, smoothstep(0.35, 0.8, steep)), 0.0, 1.0);
+    if (foam_amt > 0.0) {
+        let st = streaks(p, i.flow.xy, speed, steep, t);
+        // Coverage grows with the foam amount but always leaves gaps between strands (water shows through).
+        let thr = mix(0.7, 0.36, foam_amt);
+        let fm = smoothstep(thr, thr + 0.22, st) * min(foam_amt * 1.5, 1.0);
+        // Aerated water scatters: lit from the front (wrapped) and glowing when the sun is behind it.
+        let wrap = (dot(n_geo, sun) + 0.5) / 1.5;
+        let back = max(-dot(n_geo, sun), 0.0) * 0.6;
+        let foam_col = vec3(0.9, 0.92, 0.9) * (sun_rad / PI * (max(wrap, 0.0) + back) * vis + ambient * 1.3
+            + fill_light(frame, n_geo));
+        color = mix(color, foam_col, fm);
+    }
 
     if (dbg == 0u || dbg == 5u) {
         color = apply_haze(color, p, sun, sun_rad);

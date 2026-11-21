@@ -79,6 +79,9 @@ pub struct TerrainFeatures {
     /// Water bodies.
     #[serde(default)]
     pub water: Vec<WaterIntent>,
+    /// Rivers (ADR-060): derived from river strokes on replay, never saved.
+    #[serde(skip)]
+    pub rivers: Vec<crate::river::RiverIntent>,
 }
 
 /// Mask values at one point.
@@ -165,6 +168,16 @@ impl TerrainFeatures {
             // Shore: a band just outside the edge, only where the bank is near the water level (not hilltops).
             let near_level = 1.0 - smooth(0.5, 2.0, h - w.level);
             // Outward from the edge (the inside is water), full strength at the waterline.
+            shore = shore.max((1.0 - smooth(0.0, shore_width, d.max(0.0))) * near_level);
+        }
+        for r in &self.rivers {
+            let Some(hit) = r.nearest(x, z, shore_width) else { continue };
+            if hit.dist < hit.radius {
+                depth = depth.max(hit.surface - h);
+            }
+            let d = hit.dist - hit.radius * crate::river::WATER_FRACTION;
+            inside = inside.max(1.0 - smooth(-0.3, 0.3, d));
+            let near_level = 1.0 - smooth(0.5, 2.0, h - hit.surface);
             shore = shore.max((1.0 - smooth(0.0, shore_width, d.max(0.0))) * near_level);
         }
         (inside, shore, depth)

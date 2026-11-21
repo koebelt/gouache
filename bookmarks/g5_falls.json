@@ -1,0 +1,17 @@
+{
+ "name": "g5_falls",
+ "scene": "scenes/g5_water.json",
+ "camera": {
+  "eye": [
+   -17.0,
+   3.5,
+   -11.0
+  ],
+  "target": [
+   -8.0,
+   1.5,
+   -5.0
+  ],
+  "fov_y_deg": 45.0
+ }
+}

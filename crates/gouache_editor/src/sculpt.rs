@@ -30,8 +30,10 @@ pub enum Tool {
     Terrace,
     /// Ramp: a straight slope from where the drag starts to where it ends.
     Ramp,
-    /// Pond: carve a flat-bottomed pit and fill it with water (rocky banks follow).
+    /// Pond: carve a flat-bottomed pit and fill it with water (banks are rock only where steep).
     Pond,
+    /// River: drag its course; it runs downhill, carves its channel and falls where the ground drops (ADR-060).
+    River,
     /// Paint a ground material (dirt, sand, mud; grass erases).
     Paint,
     /// Set grass blade height and density (key 0).
@@ -108,7 +110,7 @@ fn spacing_factor(s: Species) -> f32 {
 
 impl Tool {
     /// All tools in panel/key order.
-    pub const ALL: [Tool; 11] = [
+    pub const ALL: [Tool; 12] = [
         Tool::Raise,
         Tool::Lower,
         Tool::Smooth,
@@ -119,6 +121,7 @@ impl Tool {
         Tool::Pond,
         Tool::Paint,
         Tool::Grass,
+        Tool::River,
         Tool::Tree,
     ];
 
@@ -132,8 +135,27 @@ impl Tool {
             Tool::Terrace => (0.4, 0.0),
             Tool::Ramp => (0.6, 0.5),
             Tool::Pond => (0.3, 0.5),
+            Tool::River => (1.0, 0.3),
             Tool::Paint | Tool::Grass => (0.25, 0.4),
             Tool::Tree => (1.0, 0.0),
+        }
+    }
+
+    /// Keyboard shortcut shown in the panel (digits in panel order, then letters).
+    pub fn key(self) -> &'static str {
+        match self {
+            Tool::Raise => "1",
+            Tool::Lower => "2",
+            Tool::Smooth => "3",
+            Tool::Flatten => "4",
+            Tool::Roughen => "5",
+            Tool::Terrace => "6",
+            Tool::Ramp => "7",
+            Tool::Pond => "8",
+            Tool::Paint => "9",
+            Tool::Grass => "0",
+            Tool::River => "W",
+            Tool::Tree => "G",
         }
     }
 
@@ -156,6 +178,7 @@ impl Tool {
             Tool::Terrace => "Terrace / cliff",
             Tool::Ramp => "Ramp / slope",
             Tool::Pond => "Pond",
+            Tool::River => "River / waterfall",
             Tool::Paint => "Paint material",
             Tool::Grass => "Grass height / density",
             Tool::Tree => "Tree / bush",
@@ -174,7 +197,13 @@ impl Tool {
             Tool::Roughen => "Add rocky relief.",
             Tool::Terrace => "Cut steps into slopes; risers past the rock angle turn to stone automatically.",
             Tool::Ramp => "Drag from one point to another: the ground between them becomes a straight slope.",
-            Tool::Pond => "Carve a pit and fill it with water; its banks turn rocky by themselves.",
+            Tool::Pond => {
+                "Carve a pit and fill it with water. Gentle banks stay grassy; steep ones turn to rock."
+            }
+            Tool::River => {
+                "Drag the river's course. Water runs downhill and cuts its own channel; where the ground drops \
+                 (a terrace, a cliff) it becomes a waterfall with a pool below."
+            }
             Tool::Paint => "Paint dirt, sand or mud; grass erases. Steep ground stays rock.",
             Tool::Tree => {
                 "Click to plant a tree, or brush to scatter a grove. Trees keep their distance and avoid rock, \
@@ -249,6 +278,8 @@ pub struct Sculptor {
     pub terrace_step: f32,
     /// Pond depth below the ground where the stroke starts (m).
     pub pond_depth: f32,
+    /// River channel bed below the water surface (m).
+    pub river_depth: f32,
     /// Material for the paint tool.
     pub paint_material: PaintMaterial,
     /// Grass tool target: blade height scale (× the look's blade length).
@@ -295,7 +326,7 @@ pub struct Sculptor {
     /// Terrain changed since the water surface was last derived (ADR-058).
     water_dirty: bool,
     /// The water intent the current surface was derived from (undo/redo replays can change it).
-    water_seen: Vec<gouache_procgen::WaterIntent>,
+    water_seen: (Vec<gouache_procgen::WaterIntent>, Vec<gouache_procgen::RiverIntent>),
     /// Same for the grass field (`take_grass_rect`).
     grass_dirty: Option<DirtyRect>,
     /// Set when another rebuild was requested while one was running.
@@ -322,6 +353,7 @@ impl Sculptor {
             hardness: 0.0,
             terrace_step: 1.5,
             pond_depth: 1.5,
+            river_depth: 0.8,
             paint_material: PaintMaterial::Dirt,
             grass_height: 1.0,
             grass_density: 1.0,
@@ -348,7 +380,7 @@ impl Sculptor {
             worker: None,
             rock_dirty: None,
             water_dirty: false,
-            water_seen: Vec::new(),
+            water_seen: (Vec::new(), Vec::new()),
             grass_dirty: None,
             rebuild_pending: false,
             anim: None,
@@ -435,6 +467,7 @@ impl Sculptor {
             Tool::Grass => BrushKind::Grass { height: self.grass_height, density: self.grass_density },
             // Routed to `tree_begin` by the editor; a neutral grass stroke if called anyway.
             Tool::Tree => BrushKind::Grass { height: 1.0, density: 1.0 },
+            Tool::River => BrushKind::River { depth: self.river_depth.max(0.2) },
             Tool::Pond => {
                 // Water fills 65 % of the pit: a visible bank above the waterline.
                 let floor = self.hf.sample(p.x, p.y) - self.pond_depth.max(0.1);
@@ -447,6 +480,9 @@ impl Sculptor {
         self.redo.clear();
         if tool == Tool::Ramp {
             return self.ramp_to(p);
+        }
+        if tool == Tool::River {
+            return self.river_to(p);
         }
         self.dab(&[p.to_array()])
     }
@@ -476,11 +512,40 @@ impl Sculptor {
         dirty.map(|d| self.rows(d)).unwrap_or_default()
     }
 
+    /// Extend the river's course to `p` and re-lay it from the stroke's starting heights: restore what the previous
+    /// preview carved, drop its river, then lay out and carve the whole path again (the profile depends on all of it).
+    fn river_to(&mut self, p: Vec2) -> VertexRows {
+        let Some(a) = self.active.as_mut() else { return Vec::new() };
+        if let Some(t) = a.touched {
+            self.hf.restore_stroke(&mut a.state, t);
+            self.hf.features.rivers.pop();
+        }
+        a.stroke.dabs.push(p.to_array());
+        a.last = p;
+        let mut dirty = a.touched;
+        let before = self.hf.features.rivers.len();
+        let carved = self.hf.apply_river(&a.stroke);
+        if self.hf.features.rivers.len() > before {
+            // Registered: remember a touched rect even if nothing was lowered, so the next preview pops it.
+            let r = carved.or(a.touched).unwrap_or(DirtyRect { x0: 0, z0: 0, x1: 0, z1: 0 });
+            dirty = Some(dirty.map_or(r, |d| d.union(r)));
+        }
+        a.touched = dirty;
+        if let Some(d) = dirty {
+            self.mark_dirty(d);
+        }
+        dirty.map(|d| self.rows(d)).unwrap_or_default()
+    }
+
     /// Continue the stroke to `p`; `dt` (s) drives dwell dabs when the cursor is still.
     pub fn drag(&mut self, p: Vec2, dt: f32) -> VertexRows {
         let Some(a) = self.active.as_mut() else { return Vec::new() };
         if matches!(a.stroke.brush, BrushKind::Ramp { .. }) {
             return if p.distance(a.last) > 1e-3 { self.ramp_to(p) } else { Vec::new() };
+        }
+        if matches!(a.stroke.brush, BrushKind::River { .. }) {
+            // Course points every ~0.6 m (the layout resamples them to its own spacing).
+            return if p.distance(a.last) > 0.6 { self.river_to(p) } else { Vec::new() };
         }
         let spacing = a.stroke.radius * DAB_SPACING;
         let (mut dabs, carry) = resample_path(&[a.last.to_array(), p.to_array()], spacing, a.carry);
@@ -544,14 +609,16 @@ impl Sculptor {
     /// A fresh water surface when the terrain or the water intent changed since the last call and there is (or was)
     /// water; `None` otherwise. Cheap: the fill only visits the bodies' reach.
     pub fn take_water(&mut self) -> Option<gouache_procgen::WaterMesh> {
-        let changed = self.water_seen != self.hf.features.water;
-        if !(changed || (self.water_dirty && !self.water_seen.is_empty())) {
+        let f = &self.hf.features;
+        let changed = self.water_seen.0 != f.water || self.water_seen.1 != f.rivers;
+        let any = !self.water_seen.0.is_empty() || !self.water_seen.1.is_empty();
+        if !(changed || (self.water_dirty && any)) {
             self.water_dirty = false;
             return None;
         }
         self.water_dirty = false;
-        self.water_seen = self.hf.features.water.clone();
-        Some(gouache_procgen::water_mesh(&self.hf, &self.water_seen))
+        self.water_seen = (f.water.clone(), f.rivers.clone());
+        Some(gouache_procgen::water_mesh(&self.hf))
     }
 
     /// Full heights + mask (after undo/redo replays).
@@ -566,6 +633,7 @@ impl Sculptor {
         let (o, c) = (self.hf.origin, self.hf.cell);
         let (x0, z0) = (o[0] + d.x0 as f32 * c, o[1] + d.z0 as f32 * c);
         let (x1, z1) = (o[0] + d.x1 as f32 * c, o[1] + d.z1 as f32 * c);
+        self.water_dirty |= !self.hf.features.rivers.is_empty();
         self.water_dirty |= self.hf.features.water.iter().any(|w| {
             let r = w.radius * gouache_procgen::water::FILL_REACH + c;
             w.center[0] + r >= x0 && w.center[0] - r <= x1 && w.center[1] + r >= z0 && w.center[1] - r <= z1
