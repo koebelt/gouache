@@ -633,6 +633,17 @@ impl Sculptor {
         Some(([x0 as u32, z0 as u32, (x1 - x0 + 1) as u32, (z1 - z0 + 1) as u32], heights, mask))
     }
 
+    /// After edits that touched water: lay the bodies out again over the current terrain (ADR-063) and, where the
+    /// water changed, mark the area dirty (wet ground, grass, masks follow this frame) and return its terrain rows.
+    pub fn relayout_water(&mut self) -> VertexRows {
+        if !self.water_dirty || self.hf.features.bodies.is_empty() {
+            return Vec::new();
+        }
+        let Some(d) = self.hf.relayout_water() else { return Vec::new() };
+        self.mark_dirty(d);
+        self.rows(d)
+    }
+
     /// A fresh water surface when the terrain or the water intent changed since the last call and there is (or was)
     /// water; `None` otherwise. Cheap: the fill only visits the bodies' reach.
     pub fn take_water(&mut self) -> Option<gouache_procgen::WaterMesh> {
@@ -660,7 +671,11 @@ impl Sculptor {
         let (o, c) = (self.hf.origin, self.hf.cell);
         let (x0, z0) = (o[0] + d.x0 as f32 * c, o[1] + d.z0 as f32 * c);
         let (x1, z1) = (o[0] + d.x1 as f32 * c, o[1] + d.z1 as f32 * c);
-        self.water_dirty |= !self.hf.features.bodies.is_empty();
+        self.water_dirty |= self.hf.features.bodies.iter().any(|b| {
+            let r = b.bounds();
+            let g = gouache_procgen::water_body::LOOKUP_REACH;
+            r[0] - g <= x1 && r[2] + g >= x0 && r[1] - g <= z1 && r[3] + g >= z0
+        });
         self.water_dirty |= self.hf.features.water.iter().any(|w| {
             let r = w.radius * gouache_procgen::water::FILL_REACH + c;
             w.center[0] + r >= x0 && w.center[0] - r <= x1 && w.center[1] + r >= z0 && w.center[1] - r <= z1

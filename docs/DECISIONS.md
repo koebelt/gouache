@@ -1116,3 +1116,25 @@ faster current; no double rims or z-fighting. Plants scatter on one lattice over
 overlaps do not double them. Test `a_stream_into_a_pond_merges_into_one_surface`. (3) *Colour*: muted green-teal
 instead of saturated blue (shallow sRGB ≈ 96,140,120; deep ≈ 48,77,75; clear tint greener); caustics removed.
 **Evidence.** docs/shots/g5/stage4_natural_merged.png (pond low | pond 45° | stream + fall | top).
+
+## ADR-063 Terrain tools update the water (accepted, 2026-11-21)
+**Context.** User: "using other terrain tools in the water should update the water". A body's level, current and
+falls were fixed when its stroke was drawn.
+**Decision.** (1) Each `WaterBody` keeps its stroke (path as drawn, radius, depth); `Heightfield::relayout_water`
+lays every body out again over the current terrain, in stroke order, without digging again. Replay runs it after all
+edits (`scene_build::terrain`); the editor runs it on any frame whose edits touched a body's reach and re-derives the
+changed area (wet ground, grass, masks, terrain colours), then the surface and plants follow. (2) For that to be
+stable the level is read only from banks outside anything the water digs: across the course at 1.4 × R (plunge
+pools reach 1.35 R), all round for a pond; the centreline is no longer sampled (re-laying over its own pit gave the
+same answer only by accident). (3) Water does not drain into water: a bank sample inside other water counts at that
+water's surface (a channel dug through a pond's rim drained the pond to a puddle on the first try), and during a
+relayout every other body counts, including strokes drawn later. (4) Touching bodies connect: where other water
+comes within this water's own width, the course may drain into it (min with that level), so a channel beside a pond
+slopes down into it instead of standing 0.4 m above it with a jagged seam.
+**Behaviour.** Raising an island inside a pond keeps its level; cutting a bank drains it to the cut; lowering ground
+under a stream lowers its surface there; reshaping a drop makes or removes a fall. Tests
+`terrain_edits_after_the_water_update_it`, `lowering_ground_under_a_stream_lowers_its_surface`.
+**Cost.** Lower brush across `g5_water`'s water: 27.8 ms/frame sculpt CPU (raise on dry ground 5.1 ms); the relayout
+redoes every body each frame an edit touches water.
+**Evidence.** docs/shots/g5/stage5_terrain_updates_water.png (pond after replay | stream | editor, lower brush on
+the pond).

@@ -546,6 +546,10 @@ impl Running {
         for [x, z, r] in self.sculptor.take_placed() {
             self.renderer.disturb_grass(x, z, r, TREE_KICK);
         }
+        // Water re-derives over the edited terrain (ADR-063); its wet ground and masks follow below.
+        for (first, verts) in &self.sculptor.relayout_water() {
+            self.renderer.update_vertices(&self.ctx, *first, verts);
+        }
         // Rocks follow the sculpt live: upload the edited part of the heights + rock mask (re-drapes next frame).
         if let Some((rect, heights, field, attrs)) = self.sculptor.take_grass_rect() {
             self.renderer.update_grass_rect(&self.ctx, rect, &heights, &field, &attrs);
