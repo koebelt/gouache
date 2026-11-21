@@ -399,6 +399,10 @@ fn settings_body(
             .on_hover_text("Samples finding what casts the shadow (penumbra size). More = less noise, slower.");
         ui.add(egui::Slider::new(&mut q.pcss_filter_taps, 1..=32).text("Filter taps"))
             .on_hover_text("Samples averaging the soft edge. More = smoother shadow edges, slower.");
+        ui.checkbox(&mut q.pcss_mips, "Footprint-sized shadow reads").on_hover_text(
+            "Wide soft shadows read a coarser min-depth map that stays in cache: ~4× cheaper sun shadows in close \
+             views (close view: lighting 7.9 → 2.3 ms at 2088×1296). Off = always the full-resolution maps.",
+        );
         ui.checkbox(&mut q.shadow_cache, "Cache static casters").on_hover_text(
             "Terrain, rocks and trunks render into the shadow map only when they or the sun change. Same image; \
              saves ~2 ms in heavy scenes, costs ~0.3 ms per cascade in light ones.",

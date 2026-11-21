@@ -152,3 +152,10 @@ untimed, ~0.3 ms per cascade); grass G-buffer 1.17 → 0.90 (far blades 160k →
 depending on view; GTAO 0.75 → 0.57; SSGI 1.98 → 1.50 (trace ~0.8, temporal + à-trous ~0.7).
 Tree passes now have their own slots and are the largest cost: trees_gbuffer 2.25-2.5, trees_shadow 1.29-1.35,
 trees_shadow_near 1.35-1.72 ms (they were previously counted inside grass_gbuffer / grass_shadow_near).
+
+## ADR-049 footprint-sized PCSS (2026-11-21), wall p50, 2088×1296 (Balanced in a 2784×1728 window), `--steady`
+| view | before | after |
+|---|---|---|
+| close grass (g2_base, eye 1.3 m) | 15.67 | 9.94 |
+| g2_overview | 12.24 | 11.09 |
+Lighting pass (PCSS mask + denoise + shading): 7.85 → 2.32 ms close, 4.49 → 3.02 ms overview.

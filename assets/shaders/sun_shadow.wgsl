@@ -46,8 +46,13 @@ fn pcss(tex: texture_depth_2d, tmin: texture_2d<f32>, vp: mat4x4<f32>, size: f32
     // cascades: the near one only adds detail, it must not sharpen the art-directed soft shadows).
     let max_pen_m = 4.0;
     let search_uv = max_pen_m / size;
-    // The search reads the min-depth map (8×8 blocks): its wide, scattered taps stay in cache (ADR-025).
-    let mdims = vec2<f32>(textureDimensions(tmin));
+    // The search reads a min-depth map (ADR-025): level 1 (8×8 blocks), or with footprint-sized reads (ADR-049) the
+    // level where the search disc spans ~16 texels, so its scattered taps stay in cache (a 4 m disc in a 16 m near
+    // cascade covered 128 texels of level 1 and missed the cache on nearly every tap).
+    let nlev = f32(textureNumLevels(tmin));
+    let fit = ceil(log2(max(search_uv * f32(textureDimensions(tmin, 0).x) / 16.0, 1.0)));
+    let blev = i32(select(1.0, clamp(fit, 1.0, nlev - 1.0), frame.shadow.w > 0.5));
+    let mdims = vec2<f32>(textureDimensions(tmin, blev));
     var blockers = 0.0;
     var bsum = 0.0;
     // Canopy pixels (soft, lifted self-shadow, ADR-040) take half the taps: low-frequency, TAA averages (ADR-042).
@@ -58,7 +63,7 @@ fn pcss(tex: texture_depth_2d, tmin: texture_2d<f32>, vp: mat4x4<f32>, size: f32
     for (var i = 0u; i < nb; i++) {
         let o = vogel(i, nb, rot) * search_uv;
         let c = clamp(vec2<i32>((uv + o) * mdims), vec2(0), vec2<i32>(mdims) - 1);
-        let d = textureLoad(tmin, c, 0).r;
+        let d = textureLoad(tmin, c, blev).r;
         // Depth tolerances in metres (the range is ~4× the cascade radius: a fixed fraction was 20 cm in the scene
         // cascade, too coarse for grass and flowers to count as blockers).
         if (d < z - 0.04 / range_m) { blockers += 1.0; bsum += d; }
@@ -74,12 +79,38 @@ fn pcss(tex: texture_depth_2d, tmin: texture_2d<f32>, vp: mat4x4<f32>, size: f32
     if (canopy_soft) { min_pen = max(min_pen, CANOPY_MIN_PEN); }
     let pen_m = clamp(dist_m * tan(frame.sun_dir.w) * frame.shadow.z, min_pen, max_pen_m);
     let filt_uv = pen_m / size;
+    let zref = z - 0.02 / range_m;
+    // Footprint-sized filtering (ADR-049): soft edges wider than 16 full-res texels compare against the coarse level
+    // where the kernel spans ~16 texels — its point-sampled depth (g), not the block min, which darkened dense grass —
+    // with a manual bilinear compare, blended in over 16-32 texels; contact shadows keep the exact full-res compare.
+    let r_full = filt_uv * dims.x;
+    let coarse_t = select(0.0, smoothstep(16.0, 32.0, r_full), frame.shadow.w > 0.5);
     var lit = 0.0;
-    for (var i = 0u; i < nf; i++) {
-        let o = vogel(i, nf, rot + 1.3) * filt_uv;
-        lit += textureSampleCompareLevel(tex, s_shadow, uv + o, z - 0.02 / range_m);
+    if (coarse_t < 1.0) {
+        for (var i = 0u; i < nf; i++) {
+            let o = vogel(i, nf, rot + 1.3) * filt_uv;
+            lit += textureSampleCompareLevel(tex, s_shadow, uv + o, zref);
+        }
+        lit /= f32(nf);
     }
-    return vec2(lit / f32(nf), weight);
+    if (coarse_t > 0.0) {
+        let flev = i32(clamp(ceil(log2(max(filt_uv * f32(textureDimensions(tmin, 0).x) / 16.0, 1.0))), 0.0, nlev - 1.0));
+        let fd = vec2<f32>(textureDimensions(tmin, flev));
+        let hi = vec2<i32>(fd) - 1;
+        var cl = 0.0;
+        for (var i = 0u; i < nf; i++) {
+            let p = (uv + vogel(i, nf, rot + 1.3) * filt_uv) * fd - 0.5;
+            let b = vec2<i32>(floor(p));
+            let f = fract(p);
+            let s00 = select(0.0, 1.0, zref <= textureLoad(tmin, clamp(b, vec2(0), hi), flev).g);
+            let s10 = select(0.0, 1.0, zref <= textureLoad(tmin, clamp(b + vec2(1, 0), vec2(0), hi), flev).g);
+            let s01 = select(0.0, 1.0, zref <= textureLoad(tmin, clamp(b + vec2(0, 1), vec2(0), hi), flev).g);
+            let s11 = select(0.0, 1.0, zref <= textureLoad(tmin, clamp(b + vec2(1, 1), vec2(0), hi), flev).g);
+            cl += mix(mix(s00, s10, f.x), mix(s01, s11, f.x), f.y);
+        }
+        lit = mix(lit, cl / f32(nf), coarse_t);
+    }
+    return vec2(lit, weight);
 }
 
 // Sun visibility: the near cascade (fine detail around the focus) blended into the scene cascade at its border.

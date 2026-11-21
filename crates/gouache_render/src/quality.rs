@@ -11,6 +11,9 @@ pub struct Quality {
     pub shadow_cache: bool,
     /// Blur the sun visibility 3×3 (depth/normal aware) on live frames: removes the PCSS noise pattern.
     pub shadow_denoise: bool,
+    /// PCSS reads a coarser shadow level sized to its footprint (blocker search; soft edges wider than 16 texels):
+    /// ~3× cheaper sun shadows in close views, near-identical look. Off = always the full-resolution maps.
+    pub pcss_mips: bool,
     /// PCSS blocker-search taps per pixel per frame (1-32; canopy pixels use half).
     pub pcss_blocker_taps: u32,
     /// PCSS filter taps per pixel per frame (1-32; canopy pixels use half).
@@ -46,6 +49,7 @@ impl Default for Quality {
             shadow_cache: true,
             shadow_denoise: true,
             ao_denoise: true,
+            pcss_mips: true,
             pcss_blocker_taps: 8,
             pcss_filter_taps: 8,
             gtao_slices_moving: 2,
@@ -68,6 +72,7 @@ impl Quality {
         Self {
             shadow_denoise: false,
             ao_denoise: false,
+            pcss_mips: false,
             gtao_slices_moving: 3,
             ssgi_checkerboard: false,
             taa_unjitter: false,

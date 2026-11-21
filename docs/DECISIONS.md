@@ -879,3 +879,20 @@ interval; `gouache_cli bench` measures full speed). Editor smoke: `GOUACHE_EDITO
 **Evidence.** docs/shots/perf/adr048_live_grain.png (live, no wind: before | after; live with wind: before motion
 vectors and AO history | after).
 **Not yet.** Canopy leaves and tufts have no motion vectors; a faint residue of AO grain remains on thin blades.
+
+## ADR-049 Footprint-sized PCSS reads (accepted, 2026-11-21)
+**Context.** User: Balanced struggles at ~40 fps. On a close view like theirs (g2_base, 2088×1296 = Balanced in their
+window) a frame was 15.7 ms at full clock, and macOS presents on 120 Hz ticks, so 17-20 ms frames show every 25 ms.
+Lighting was 7.9 ms of it. Tap tests: 1+1 PCSS taps → 1.8 ms; one rotation per 8×8 tile → 2.0 ms with the same taps,
+so ~75 % was cache misses: in a 16 m near cascade a 4 m penumbra spans ~1000 full-res texels (128 of the min map),
+and per-pixel rotations scatter neighbouring pixels' taps. Tile rotations would cut it but make the noise blocky.
+**Decision.** The min-depth chain becomes one mip-mapped rg32f texture per cascade (1024² → 32²): r = block min, g =
+the depth near the block centre (a plain coarser shadow map). The blocker search reads the level where its disc spans
+~16 texels (level 1 = 512² minimum, as before for small searches). Soft edges wider than 16 full-res texels compare
+against g at the level where the kernel spans ~16 texels (manual bilinear compare), blended in over 16-32 texels;
+contact shadows keep the exact hardware compare. Comparing against the block min instead (first try) darkened dense
+grass (meadow ΔE 5.3): any block holds a blade tip. `Quality::pcss_mips` (on; off in Original), F2 toggle.
+**Result.** Close view at 2088×1296: lighting 7.9 → 2.3 ms, frame 15.7 → 9.9 ms (HEAD and new interleaved);
+g2_overview lighting 4.5 → 3.0 ms, frame 12.3 → 11.1 ms. Editor at 2560×1440 Balanced on the close view: 8.4 ms/frame
+(the 120 Hz cap). Stills: meadow ΔE 0.67 (path shadow by the rock slightly darker), G1 0.32, forest 0.16, overview 0.18.
+**Evidence.** docs/shots/perf/adr049_pcss_footprint.png (meadow before | after).

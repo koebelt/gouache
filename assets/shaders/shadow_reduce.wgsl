@@ -6,7 +6,9 @@
 
 @group(0) @binding(0) var t_src: texture_depth_2d;
 @group(0) @binding(1) var s_point: sampler;
-@group(0) @binding(2) var t_out: texture_storage_2d<r32float, write>;
+// r = block min (blocker search), g = the depth at the block centre: a plain coarser shadow map for filtering wide
+// penumbrae without the min's darkening (ADR-049).
+@group(0) @binding(2) var t_out: texture_storage_2d<rg32float, write>;
 
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -21,5 +23,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let d = textureGather(t_src, s_point, (o + vec2(3.0, 3.0)) * inv);
     let m4 = min(min(a, b), min(c, d));
     let m = min(min(m4.x, m4.y), min(m4.z, m4.w));
-    textureStore(t_out, vec2<i32>(gid.xy), vec4(m, 0.0, 0.0, 0.0));
+    let centre = textureLoad(t_src, vec2<i32>(gid.xy * 4u + 2u), 0);
+    textureStore(t_out, vec2<i32>(gid.xy), vec4(m, centre, 0.0, 0.0));
 }

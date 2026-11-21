@@ -216,6 +216,8 @@ pub struct Renderer {
     shadow_near_view: wgpu::TextureView,
     /// Min-depth maps of the two cascades (4×4 blocks) for the PCSS blocker search (ADR-025).
     shadow_min_view: [Vec<wgpu::TextureView>; 2],
+    /// The same min-depth chains as one mip-mapped view each: the PCSS picks the level its footprint needs (ADR-049).
+    shadow_min_full: [wgpu::TextureView; 2],
     /// Shadow cache (ADR-044): per cascade, the static casters (terrain, rocks, bark) rendered once per key and
     /// copied into the live map each frame under the animated casters (grass, canopy).
     shadow_static: [wgpu::TextureView; 2],
@@ -405,7 +407,7 @@ struct PushUniforms {
 
 /// Shadow min-depth map sizes (texels per side): the 4096² cascades reduce by 4×4 blocks to the first, which halves
 /// down the chain; the lighting's blocker search reads the last (ADR-025).
-const SHADOW_MIN_CHAIN: [u32; 2] = [1024, 512];
+const SHADOW_MIN_CHAIN: [u32; 6] = [1024, 512, 256, 128, 64, 32];
 
 /// Blade capacity (`PLANT_BYTES` each).
 const GRASS_CAP: u32 = 400_000;
@@ -619,6 +621,23 @@ impl Renderer {
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_DST,
         );
+        // Min-depth chains (ADR-025/049): 1024² → 32², one mip-mapped texture per cascade.
+        let shadow_min_tex = ["shadow_min", "shadow_min_near"].map(|label| {
+            d.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: SHADOW_MIN_CHAIN[0],
+                    height: SHADOW_MIN_CHAIN[0],
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: SHADOW_MIN_CHAIN.len() as u32,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rg32Float,
+                usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+        });
         let shadow_static_tex = ["shadow_static", "shadow_static_near"].map(|label| {
             tex2d(
                 d,
@@ -739,21 +758,18 @@ impl Renderer {
                 address_mode_v: wgpu::AddressMode::ClampToEdge,
                 ..Default::default()
             }),
-            shadow_min_view: [0, 1].map(|_| {
-                SHADOW_MIN_CHAIN
-                    .iter()
-                    .map(|&n| {
-                        view(&tex2d(
-                            d,
-                            "shadow_min",
-                            n,
-                            n,
-                            wgpu::TextureFormat::R32Float,
-                            wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
-                        ))
+            shadow_min_view: shadow_min_tex.each_ref().map(|t| {
+                (0..SHADOW_MIN_CHAIN.len() as u32)
+                    .map(|k| {
+                        t.create_view(&wgpu::TextureViewDescriptor {
+                            base_mip_level: k,
+                            mip_level_count: Some(1),
+                            ..Default::default()
+                        })
                     })
                     .collect()
             }),
+            shadow_min_full: shadow_min_tex.each_ref().map(view),
             uniforms_near,
             s_linear,
             s_shadow,
@@ -2174,7 +2190,8 @@ impl Renderer {
             camera_pos: v4(Vec3::from(cam.eye), 0.05),
             sun_dir: v4(sun, look.sun_radius_deg.to_radians()),
             sun_color: [look.sun_tint[0], look.sun_tint[1], look.sun_tint[2], look.sun_intensity],
-            shadow: [sext, srange, look.shadow_softness, 0.0],
+            // w: footprint-sized PCSS reads (ADR-049).
+            shadow: [sext, srange, look.shadow_softness, if q.pcss_mips { 1.0 } else { 0.0 }],
             resolution: [w as f32, h as f32, 1.0 / w as f32, 1.0 / h as f32],
             jitter: [j[0], j[1], self.frame_index as f32, hyst],
             params: [look.exposure, look.gi_strength, look.ao_strength, look.sky_intensity],
@@ -3283,8 +3300,8 @@ impl Renderer {
                     tv(&self.shadow_view),
                     wgpu::BindingResource::Sampler(&self.s_shadow),
                     tv(&self.shadow_near_view),
-                    tv(self.shadow_min_view[0].last().expect("chain")),
-                    tv(self.shadow_min_view[1].last().expect("chain")),
+                    tv(&self.shadow_min_full[0]),
+                    tv(&self.shadow_min_full[1]),
                     tv(&t.sun_raw),
                 ],
             );
