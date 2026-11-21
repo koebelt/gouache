@@ -989,3 +989,12 @@ zooming; every level is a random scatter of the full spacing.
 **Result.** docs/shots/g3/lod_scatter_before_after.png (g2_overview at 3600×2260: rows | scatter). Near views keep
 their character (different blade instances: ΔE 2.4-3.1 from placement, not look). The scatter has natural gaps where
 the lattice was uniform, so far fields read a little patchier.
+
+## ADR-057 G4 closed; far trees painted into terrain colour moved to G13 (accepted, 2026-11-21)
+**Context.** User: "what's left on G4? if nothing go to G5". Spec G4 items all exist (ADR-032…043, 055): 11
+species + shrubs/hedges, seed/age/size/lean/health, brush + place tool + edit gizmo + spring growth, canopy
+translucency/AO/seasons, procedural leaf masks and bark, root flare and fork blends, wind, falling leaves and litter,
+LOD (fewer cards → merged crown masses). Ref 01 canopy match was waived by the user (looks approved).
+**Decision.** G4 is closed and tagged `g4`. The one open item, trees carried by painted terrain colour beyond 400 m
+(§7), has nothing to act on yet: scenes are ≤ ~150 m and fade at the diorama edge (≈ 56-74 m), so no tree is ever
+that far. It moves to G13 (whole-world overview, painterly distance), where worlds reach that range.

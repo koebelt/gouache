@@ -1,6 +1,6 @@
 # Progress
 
-_Last updated: 2026-11-21 (frame-rate pass ADR-044; G4 in progress)._ Resume: read this, then DECISIONS.md and LOOKDEV.md.
+_Last updated: 2026-11-21 (G4 closed, ADR-057; G5 water started)._ Resume: read this, then DECISIONS.md and LOOKDEV.md.
 
 ## Current phase: PHASE 1A — G2 terrain & brushes (G1 approved and tagged `g1`, 2026-11-17)
 
@@ -120,8 +120,8 @@ _Last updated: 2026-11-21 (frame-rate pass ADR-044; G4 in progress)._ Resume: re
    leaf mask atlas + far-side card cull (ADR-039): → 20.7 ms. Softer canopy self-shadow (ADR-040). Tree Edit mode: select, move/
    resize gizmo, per-tree species/size/age/lean/health, delete, undo (ADR-041). Depth-only hexagon canopy shadows + half
    PCSS taps on canopy (ADR-042): 400 trees → 16.9 ms. Ref 01 canopy match waived by the
-   user (looks approved). G4 open: trees painted into terrain colour at distance, ref 01
-   canopy match. Next: stage 3 far LOD masses, falling leaves, leaf litter; canopy cost. Next: BotW reference frames for a match
+   user (looks approved). **G4 closed (ADR-057, tag g4)**: far trees in terrain colour moved to G13.
+   **G5 water & cascades in progress (docs/LOOKDEV_G5.md).** Carried from G3/G4: BotW reference frames for a match
    pass (user), stronger mid-range waves, cloud shadows, foliage motion vectors, flower read at mid range.
 2. Perf (ADR-044 done 2026-11-21: editor render scale, shadow cache, screen-density grass, cheaper GI/AO in motion;
    Retina editor 18 → 8-9 ms/frame; ADR-045: TAA un-jitter + denoised sun visibility; ADR-046: F2 render settings screen with presets, every knob live; ADR-047: live GTAO denoise removed the crawling grain in shade; ADR-048: foliage motion vectors + temporal AO, GPU frame time in F2; ADR-049: footprint-sized PCSS, close views 15.7 → 9.9 ms; ADR-050: temporal upscaling, Balanced = 50 % TAAU; ADR-051: AO/GI pixel budget; ADR-052-055: motion vectors in the G-buffer draw, dynamic resolution, packed G-buffer, trees measured cheap). 1080p wall 8.5-11.4 ms vs ≤4 ms working budget (docs/BENCH.md). Next: tree
