@@ -553,6 +553,11 @@ impl Running {
         if let Some((rect, heights, mask)) = self.sculptor.take_rock_rect() {
             self.renderer.update_rock_rect(&self.ctx, rect, &heights, &mask);
         }
+        // Water surfaces follow the terrain and the pond strokes (ADR-058).
+        if let Some(w) = self.sculptor.take_water() {
+            self.renderer.set_water(&self.ctx, &w);
+            changed = true;
+        }
         if let Some(rb) = self.sculptor.poll_rebuild() {
             match rb.meshes {
                 Some(m) => {

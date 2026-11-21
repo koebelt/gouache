@@ -95,6 +95,11 @@ pub struct RockSample {
     pub shore: f32,
     /// Inside water 0..1.
     pub water: f32,
+    /// Ground below a nearby water level 0..1 (full 5 cm under it): the pond floor, wherever the fill reaches
+    /// (ADR-058), not just inside the intent discs.
+    pub submerged: f32,
+    /// Wet ground 0..1: under water and a band up to 15 cm above the waterline.
+    pub wet: f32,
 }
 
 fn dist_to_segment(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
@@ -142,18 +147,30 @@ impl TerrainFeatures {
         m
     }
 
-    /// (inside water, shore band) at (x, z) for ground height `h`.
-    pub fn water_at(&self, x: f32, z: f32, h: f32, shore_width: f32) -> (f32, f32) {
-        let (mut inside, mut shore): (f32, f32) = (0.0, 0.0);
+    /// (inside water, shore band, depth below the water level) at (x, z) for ground height `h`. The depth is that of
+    /// the highest level whose fill can reach (x, z) (m; negative above it, `f32::NEG_INFINITY` with no body near;
+    /// same reach as the surface fill, `water::FILL_REACH`). One pass over the bodies: this runs for every terrain
+    /// vertex and grass cell while sculpting.
+    pub fn water_at(&self, x: f32, z: f32, h: f32, shore_width: f32) -> (f32, f32, f32) {
+        let (mut inside, mut shore, mut depth): (f32, f32, f32) = (0.0, 0.0, f32::NEG_INFINITY);
         for w in &self.water {
-            let d = ((x - w.center[0]).powi(2) + (z - w.center[1]).powi(2)).sqrt() - w.radius;
+            let d2 = (x - w.center[0]).powi(2) + (z - w.center[1]).powi(2);
+            let fill = w.radius * crate::water::FILL_REACH;
+            let far = (w.radius + shore_width).max(fill);
+            if d2 > far * far {
+                continue;
+            }
+            if d2 <= fill * fill {
+                depth = depth.max(w.level - h);
+            }
+            let d = d2.sqrt() - w.radius;
             inside = inside.max(1.0 - smooth(-0.3, 0.3, d));
             // Shore: a band just outside the edge, only where the bank is near the water level (not hilltops).
             let near_level = 1.0 - smooth(0.5, 2.0, h - w.level);
             // Outward from the edge (the inside is water), full strength at the waterline.
             shore = shore.max((1.0 - smooth(0.0, shore_width, d.max(0.0))) * near_level);
         }
-        (inside, shore)
+        (inside, shore, depth)
     }
 }
 
@@ -175,9 +192,11 @@ impl Heightfield {
     pub fn rock_at(&self, spec: &RockSpec, x: f32, z: f32) -> RockSample {
         let path = self.features.path_at(x, z);
         let h = self.sample(x, z);
-        let (water, shore) = self.features.water_at(x, z, h, spec.shore_width);
+        let (water, shore, depth) = self.features.water_at(x, z, h, spec.shore_width);
+        let submerged = smooth(0.0, 0.05, depth);
+        let wet = smooth(-0.15, 0.0, depth);
         if !spec.enabled {
-            return RockSample { amount: 0.0, path, shore: 0.0, water };
+            return RockSample { amount: 0.0, path, shore: 0.0, water, submerged, wet };
         }
         // Steeper than the rock angle → rock. Noise only shifts *where* the boundary falls (by a few degrees), so
         // ground well below the angle is exactly zero and ground well above it is fully rock.
@@ -185,7 +204,7 @@ impl Heightfield {
         let a = self.slope_deg_at(x, z) + n * spec.edge_noise_deg;
         let steep = smooth(spec.rock_angle_deg - spec.edge_deg, spec.rock_angle_deg + spec.edge_deg, a);
         let amount = steep.max(shore * spec.shore_amount).clamp(0.0, 1.0) * (1.0 - path) * (1.0 - water);
-        RockSample { amount, path, shore: shore * (1.0 - path), water }
+        RockSample { amount, path, shore: shore * (1.0 - path), water, submerged, wet }
     }
 
     /// Whether (x, z) is rock for placement rules (trees, plants, pebbles, gardens).

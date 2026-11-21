@@ -262,6 +262,11 @@ pub(crate) fn install_rocks(
         let field = hf.grass_grid(&doc.terrain, &doc.pads());
         r.set_grass(ctx, (hf.origin, hf.cell, hf.n as u32), &hf.h, &field, &hf.grass_attrs(&doc.terrain));
     }
+    // Water surfaces filled from the scene's water intent (ADR-058).
+    // GOUACHE_WATER=0 leaves it out (A/B shots).
+    if std::env::var("GOUACHE_WATER").map_or(true, |v| v != "0") {
+        r.set_water(ctx, &gouache_procgen::water_mesh(hf, &hf.features.water));
+    }
 }
 
 /// Render a scene file from a camera; returns tightly packed RGBA8.

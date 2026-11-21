@@ -330,6 +330,10 @@ fn terrain_color(
     // Paths: packed dirt (paths always win over rock).
     let packed = [spec.dirt[0] * 0.92, spec.dirt[1] * 0.88, spec.dirt[2] * 0.85];
     c = mix3(c, packed, rock.path * 0.9);
+    // Water (ADR-058): ground darkens where it is wet (a band above the waterline), and the floor is dark olive silt.
+    c = mix3(c, [c[0] * 0.55, c[1] * 0.55, c[2] * 0.52], rock.wet * 0.85);
+    let silt = [spec.dirt[0] * 0.36, spec.dirt[1] * 0.37, spec.dirt[2] * 0.30];
+    c = mix3(c, silt, rock.submerged);
     let v = 0.92 + fine * 0.16;
     [c[0] * v, c[1] * v, c[2] * v]
 }

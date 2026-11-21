@@ -120,7 +120,7 @@ impl Heightfield {
         let keep = [
             1.0 - smoothstep(g.rock_fade[0], g.rock_fade[1], rock_max),
             1.0 - rock.path,
-            1.0 - rock.water,
+            1.0 - rock.water.max(rock.submerged),
             1.0 - rock.shore * g.shore_thin,
             1.0 - paint.min(1.0),
             1.0 - pad,
@@ -177,7 +177,7 @@ impl Heightfield {
     /// water banks and hollows are moist, convex ridges and steepish slopes are dry, grass beside paths is trampled.
     fn grass_climate(&self, g: &GrassSpec, x: usize, z: usize, wx: f32, wz: f32) -> (f32, f32, f32) {
         let h = self.h[z * self.n + x];
-        let (_, bank) = self.features.water_at(wx, wz, h, g.moist_reach);
+        let (_, bank, _) = self.features.water_at(wx, wz, h, g.moist_reach);
         // Curvature at the scale of hollows and ridges (~2 m), as the terrain colouring uses.
         let r = (2.0 / self.cell).round().max(1.0) as isize;
         let curv = self.curvature_at(x as isize, z as isize, r);

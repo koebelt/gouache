@@ -292,6 +292,10 @@ pub struct Sculptor {
     worker: Option<Receiver<Rebuilt>>,
     /// Union of grid rectangles edited since the last `take_rock_rect`.
     rock_dirty: Option<DirtyRect>,
+    /// Terrain changed since the water surface was last derived (ADR-058).
+    water_dirty: bool,
+    /// The water intent the current surface was derived from (undo/redo replays can change it).
+    water_seen: Vec<gouache_procgen::WaterIntent>,
     /// Same for the grass field (`take_grass_rect`).
     grass_dirty: Option<DirtyRect>,
     /// Set when another rebuild was requested while one was running.
@@ -343,6 +347,8 @@ impl Sculptor {
             panel_before: None,
             worker: None,
             rock_dirty: None,
+            water_dirty: false,
+            water_seen: Vec::new(),
             grass_dirty: None,
             rebuild_pending: false,
             anim: None,
@@ -535,6 +541,19 @@ impl Sculptor {
         Some(([x0 as u32, z0 as u32, (x1 - x0 + 1) as u32, (z1 - z0 + 1) as u32], heights, mask))
     }
 
+    /// A fresh water surface when the terrain or the water intent changed since the last call and there is (or was)
+    /// water; `None` otherwise. Cheap: the fill only visits the bodies' reach.
+    pub fn take_water(&mut self) -> Option<gouache_procgen::WaterMesh> {
+        let changed = self.water_seen != self.hf.features.water;
+        if !(changed || (self.water_dirty && !self.water_seen.is_empty())) {
+            self.water_dirty = false;
+            return None;
+        }
+        self.water_dirty = false;
+        self.water_seen = self.hf.features.water.clone();
+        Some(gouache_procgen::water_mesh(&self.hf, &self.water_seen))
+    }
+
     /// Full heights + mask (after undo/redo replays).
     pub fn full_rock_inputs(&self) -> (Vec<f32>, Vec<[f32; 4]>) {
         (self.hf.h.clone(), self.hf.rock_grid(&self.doc.terrain.rocks))
@@ -543,6 +562,14 @@ impl Sculptor {
     /// Mark a grid rectangle edited (rocks and grass re-derive it).
     fn mark_dirty(&mut self, d: DirtyRect) {
         self.rock_dirty = Some(self.rock_dirty.map_or(d, |r| r.union(d)));
+        // Only edits within a water body's fill reach can change its surface.
+        let (o, c) = (self.hf.origin, self.hf.cell);
+        let (x0, z0) = (o[0] + d.x0 as f32 * c, o[1] + d.z0 as f32 * c);
+        let (x1, z1) = (o[0] + d.x1 as f32 * c, o[1] + d.z1 as f32 * c);
+        self.water_dirty |= self.hf.features.water.iter().any(|w| {
+            let r = w.radius * gouache_procgen::water::FILL_REACH + c;
+            w.center[0] + r >= x0 && w.center[0] - r <= x1 && w.center[1] + r >= z0 && w.center[1] - r <= z1
+        });
         self.grass_dirty = Some(self.grass_dirty.map_or(d, |r| r.union(d)));
     }
 

@@ -1,0 +1,17 @@
+{
+ "name": "g5_pond_low",
+ "scene": "scenes/g5_water.json",
+ "camera": {
+  "eye": [
+   -8.0,
+   2.2,
+   17.0
+  ],
+  "target": [
+   -14.0,
+   -0.2,
+   7.0
+  ],
+  "fov_y_deg": 45.0
+ }
+}

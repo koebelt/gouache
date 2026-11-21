@@ -998,3 +998,29 @@ LOD (fewer cards → merged crown masses). Ref 01 canopy match was waived by the
 **Decision.** G4 is closed and tagged `g4`. The one open item, trees carried by painted terrain colour beyond 400 m
 (§7), has nothing to act on yet: scenes are ≤ ~150 m and fade at the diorama edge (≈ 56-74 m), so no tree is ever
 that far. It moves to G13 (whole-world overview, painterly distance), where worlds reach that range.
+
+## ADR-058 Water stage 1: filled surfaces, forward water pass, wet ground (accepted, 2026-11-21)
+**Context.** G5 start. Water existed only as intent (`WaterIntent` discs from the pond brush) shaping the rock and
+grass masks; nothing drew it.
+**Decision.** (1) *Surface* (`gouache_procgen::water`, CPU, deterministic): per distinct level, a FIFO flood fill
+over the heightfield from the discs through samples below the level, bounded to 1.7 × each disc's radius (the pond
+brush's waterline sits at ≈ 1.43 ×; a pond on a slope cannot spill down the hill); mesh = flat quads over the filled
+samples + one cell of margin, so the ground's depth cuts the true shoreline. 0.12 ms for `g5_water`; the editor
+re-derives it when an edit touches a body's reach or the water intent changes (undo/redo). (2) *Pass*
+(`water.wgsl`): a render pass after deferred lighting, before TAA, into the HDR target + the motion target (TAA
+reprojects the surface, not the ground under it); manual depth test against the opaque depth. Refraction: this
+frame's unhazed radiance, shifted by the ripple slope (scaled by the water under the pixel, so the waterline does not
+move), Beer absorption (σ = 2.4/1.3/1.1 per m) + dark teal in-scatter lit by sky SH and the shadowed sun.
+Reflection: screen march (28 geometric steps + 4 bisections, back-face rejection) → SDF volume (banks, crowns as
+cluster spheres) → the painted sky backdrop; reflectance = mix(0.2, 1, Schlick) (stylised). GGX sun glint shadowed by
+4 compare taps on the scene cascade. Ripples: 7 directional deep-water waves (ω² = gk) + drifting value noise, each
+faded once smaller than its footprint. Faint broken foam where the water is < 3 cm deep. Then `apply_haze` — the
+haze/fog/diorama-edge code moved from lighting.wgsl into haze.wgsl so both apply it identically; `vnoise3` moved to
+common.wgsl. (3) *Ground*: `RockSample` gains `submerged` (≥ 5 cm under a reachable level) and `wet` (+ a 15 cm band
+above the waterline): wet ground darkens, the floor is olive silt, grass stays off submerged ground. Depth comes from
+the same single pass as `water_at` (a second loop cost +1 ms of sculpt CPU; merged + early-out: 7.3 → 7.55 ms).
+**Cost.** g5_pond 1080p wall p50 11.57 → 12.16 ms (pond ≈ ¼ of the frame); the pass timestamp reads 6.6 ms but
+timestamps overlap on Apple GPUs (ADR-055). `GOUACHE_WATER=0` leaves water out of CLI shots/bench.
+**Not yet.** Floating leaves, lily pads, reeds in water, ducks, rivers/flow maps, cascades, editor water-level
+handle, water visible live during a pond stroke (discs register at stroke end), the SDF march (96 steps) for every
+off-screen reflection.

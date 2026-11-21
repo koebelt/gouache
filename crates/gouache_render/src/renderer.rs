@@ -190,6 +190,8 @@ struct Pipelines {
     grass_push: wgpu::ComputePipeline,
     /// Wind lines over the tonemapped image (ADR-021).
     wind_lines: wgpu::RenderPipeline,
+    /// Water surface over the lit image (ADR-058).
+    water: wgpu::RenderPipeline,
     gi_update: wgpu::ComputePipeline,
     /// Shadow map → min-depth map (ADR-025).
     shadow_reduce: wgpu::ComputePipeline,
@@ -272,6 +274,8 @@ pub struct Renderer {
     push_time: Option<f32>,
     /// Trees (ADR-032): bark buffers + per-tree draw ranges, leaf clusters, per-tree base/scale.
     trees: Option<TreeGpu>,
+    /// Water surfaces (ADR-058): flat planes at each body's level.
+    water: Option<WaterGpu>,
     /// Baked leaf mask atlas (leaf_atlas.wgsl, ADR-039).
     leaf_atlas: wgpu::TextureView,
     /// Uniform buffer with the foliage wind and season for the canopy.
@@ -543,6 +547,13 @@ impl TreeGpu {
 }
 
 /// GPU resources of the trees (ADR-032).
+/// Water surface buffers (ADR-058).
+struct WaterGpu {
+    vbuf: wgpu::Buffer,
+    ibuf: wgpu::Buffer,
+    count: u32,
+}
+
 struct TreeGpu {
     vbuf: wgpu::Buffer,
     ibuf: wgpu::Buffer,
@@ -769,6 +780,7 @@ impl Renderer {
             push_time: None,
             impulses: Vec::new(),
             trees: None,
+            water: None,
             leaf_atlas,
             canopy_uniforms: d.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("canopy_uniforms"),
@@ -902,7 +914,8 @@ impl Renderer {
             velocity: view(&tex2d(d, "velocity", w, h, GB_MOTION, rt)),
             sun_raw: view(&tex2d(d, "sun_raw", w, h, r32, st)),
             sun: view(&tex2d(d, "sun", w, h, r32, st)),
-            hdr: view(&tex2d(d, "hdr", w, h, HDR, st)),
+            // Render attachment too: the water pass draws over the lit image (ADR-058).
+            hdr: view(&tex2d(d, "hdr", w, h, HDR, st | U::RENDER_ATTACHMENT)),
             hist: out.hist,
             ldr_view: out.ldr_view,
             ldr: out.ldr,
@@ -1276,6 +1289,44 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
+        let wm = lib.module(d, "water.wgsl")?;
+        let water = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("water"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &wm,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: 12,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+                })],
+            },
+            primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+            // Depth-tested in the shader against the opaque scene (it also reads that depth).
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &wm,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[
+                    Some(wgpu::ColorTargetState {
+                        format: HDR,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    }),
+                    Some(wgpu::ColorTargetState {
+                        format: GB_MOTION,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    }),
+                ],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
         let cm = lib.module(d, "canopy.wgsl")?;
         let canopy = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("canopy"),
@@ -1472,6 +1523,7 @@ impl Renderer {
             tuft_spawn,
             grass_push: compute(lib, "grass_push.wgsl")?,
             wind_lines,
+            water,
             flower_spawn,
             flowers,
             flower_shadow,
@@ -2126,6 +2178,26 @@ impl Renderer {
         if self.impulses.len() < MAX_PUSHERS {
             self.impulses.push([x, z, radius, kick]);
         }
+    }
+
+    /// Water surfaces (`gouache_procgen::water_mesh`); an empty mesh removes them.
+    pub fn set_water(&mut self, ctx: &GpuContext, mesh: &gouache_procgen::WaterMesh) {
+        if mesh.is_empty() {
+            self.water = None;
+            return;
+        }
+        let d = &ctx.device;
+        let vbuf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("water_vertices"),
+            contents: bytemuck::cast_slice(&mesh.positions),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let ibuf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("water_indices"),
+            contents: bytemuck::cast_slice(&mesh.indices),
+            usage: wgpu::BufferUsages::INDEX,
+        });
+        self.water = Some(WaterGpu { vbuf, ibuf, count: mesh.indices.len() as u32 });
     }
 
     /// Brush cursor ring drawn on surfaces: (world x, z, radius), or `None` to hide it.
@@ -3410,6 +3482,48 @@ impl Renderer {
             p.set_pipeline(&self.pipes.lighting);
             p.set_bind_group(0, &bg, &[]);
             p.dispatch_workgroups(groups.0, groups.1, 1);
+        }
+        // Water over the lit image (ADR-058): reads this frame's radiance and depth, writes colour + its motion.
+        if let Some(wg) = &self.water {
+            let tv = wgpu::BindingResource::TextureView;
+            let bg = self.bind(
+                d,
+                &self.pipes.water.get_bind_group_layout(0),
+                &[
+                    self.uniforms.as_entire_binding(),
+                    tv(&t.depth),
+                    tv(&t.normal),
+                    tv(&t.radiance),
+                    tv(&scene.gi.sdf_view),
+                    tv(&scene.gi.alb_view),
+                    wgpu::BindingResource::Sampler(&self.s_linear),
+                    tv(&self.shadow_view),
+                    wgpu::BindingResource::Sampler(&self.s_shadow),
+                    self.sky_buf.as_entire_binding(),
+                    scene.gi.probes.as_entire_binding(),
+                ],
+            );
+            let att = |view| {
+                Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                })
+            };
+            let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("water"),
+                timestamp_writes: self.profiler.as_ref().map(|p| p.render(slot::WATER)),
+                color_attachments: &[att(&t.hdr), att(&t.velocity)],
+                depth_stencil_attachment: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            p.set_pipeline(&self.pipes.water);
+            p.set_bind_group(0, &bg, &[]);
+            p.set_vertex_buffer(0, wg.vbuf.slice(..));
+            p.set_index_buffer(wg.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+            p.draw_indexed(0..wg.count, 0, 0..1);
         }
         // Temporal accumulation.
         let (src, dst) = ((self.frame_index as usize + 1) % 2, self.frame_index as usize % 2);

@@ -76,6 +76,24 @@ fn hash_f(v: u32) -> f32 {
     return f32(hash_u32(v) >> 8u) * (1.0 / 16777216.0);
 }
 
+// Lattice hash in [0, 1) for value noise.
+fn rhash(p: vec3<i32>) -> f32 {
+    let h = hash_u32(u32(p.x) * 73856093u ^ u32(p.y) * 19349663u ^ u32(p.z) * 83492791u);
+    return f32(h >> 8u) * (1.0 / 16777216.0);
+}
+
+// Smooth 3D value noise in [0, 1].
+fn vnoise3(p: vec3<f32>) -> f32 {
+    let i = vec3<i32>(floor(p));
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let x00 = mix(rhash(i), rhash(i + vec3(1, 0, 0)), u.x);
+    let x10 = mix(rhash(i + vec3(0, 1, 0)), rhash(i + vec3(1, 1, 0)), u.x);
+    let x01 = mix(rhash(i + vec3(0, 0, 1)), rhash(i + vec3(1, 0, 1)), u.x);
+    let x11 = mix(rhash(i + vec3(0, 1, 1)), rhash(i + vec3(1, 1, 1)), u.x);
+    return mix(mix(x00, x10, u.y), mix(x01, x11, u.y), u.z);
+}
+
 // Interleaved gradient noise (Jimenez) for spatial dithering.
 fn ign(p: vec2<f32>) -> f32 {
     return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
