@@ -178,6 +178,13 @@ impl Heightfield {
     fn grass_climate(&self, g: &GrassSpec, x: usize, z: usize, wx: f32, wz: f32) -> (f32, f32, f32) {
         let h = self.h[z * self.n + x];
         let (_, bank, _) = self.features.water_at(wx, wz, h, g.moist_reach);
+        // Fast water keeps its banks bare of reeds (plants by current, ADR-061).
+        let bank = if bank > 0.0 {
+            let cur = self.features.current_at(wx, wz);
+            bank * (1.0 - smoothstep(0.5, crate::water_body::FAST_SPEED, cur))
+        } else {
+            bank
+        };
         // Curvature at the scale of hollows and ridges (~2 m), as the terrain colouring uses.
         let r = (2.0 / self.cell).round().max(1.0) as isize;
         let curv = self.curvature_at(x as isize, z as isize, r);

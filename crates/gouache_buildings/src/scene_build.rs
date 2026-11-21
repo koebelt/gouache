@@ -117,6 +117,11 @@ pub fn build_with(doc: &SceneDoc, hf: Heightfield) -> BuiltScene {
         }
     }
     let trees = doc.trees.iter().map(|t| gouache_procgen::grow_tree(t, &|x, z| hf.sample(x, z))).collect();
+    // Lily pads and cattails by current (ADR-061).
+    let plants = gouache_procgen::water_plants::water_plants(&hf);
+    if !plants.indices.is_empty() {
+        meshes.push(plants);
+    }
     BuiltScene { heightfield: hf, meshes, trees }
 }
 

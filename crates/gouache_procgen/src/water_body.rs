@@ -1,0 +1,563 @@
+//! Water bodies (G5, ADR-061): one water tool. A water stroke is intent — the path the user drew (a click is a
+//! single point) with a radius and a depth. Everything else follows from the ground it was drawn over, by rule:
+//! - the stroke digs down: a channel (or a round pit for a click) is carved under the water, banks gentle at the rim;
+//! - the surface follows the terrain along the path, but water never climbs: it is the higher of the running minima
+//!   of the ground from each end, so water flows downhill from both ends toward the lowest point (where it pools);
+//! - the inclination sets the current: flat water is still (a pond, a canal), sloping water flows, a drop (a terrace
+//!   riser, a cliff) is a waterfall with a plunge pool at its foot;
+//! - the surface mesh is the heightfield grid over the body's footprint, each vertex at the surface height of its
+//!   nearest course point (bends, ponds and falls alike), carrying flow and foam.
+//!
+//! Deterministic: plain float ops over the path in order, dense per-rectangle maps, no hash iteration.
+
+use crate::brush::{DirtyRect, pond_bank, resample_path};
+use crate::terrain::Heightfield;
+use crate::water::WaterMesh;
+
+/// Spacing of the course samples (m).
+pub const STEP: f32 = 0.5;
+/// Largest drop between two samples that is smoothed into a slope rather than kept as a fall (m).
+const FALL_STEP: f32 = 0.25;
+/// Steepest smoothed slope (drop per metre): beyond it the water is rapids, then falls.
+const RAPID_SLOPE: f32 = 0.08;
+/// Surface below the lowest bank (× depth): banks stand above the water.
+const FREEBOARD: f32 = 0.3;
+/// Water half-width as a fraction of the carve radius (where the bank profile crosses the surface).
+pub const WATER_FRACTION: f32 = 0.64;
+/// Slope below which water is still (no current).
+const STILL_SLOPE: f32 = 0.004;
+/// Current speeds (m/s) separating still / slow / fast water (plants, ADR-061).
+pub const SLOW_SPEED: f32 = 0.05;
+/// Above this the current is fast: no plants.
+pub const FAST_SPEED: f32 = 1.2;
+/// Segments per acceleration chunk.
+const CHUNK: usize = 16;
+
+/// A water body derived from a water stroke.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WaterBody {
+    /// Course samples (x, surface y, z), `STEP` apart (one point for a pond stamped in place).
+    pub points: Vec<[f32; 3]>,
+    /// Carve radius (m) per point (wider in plunge pools).
+    pub radius: Vec<f32>,
+    /// Bed below the surface (m) per point (deeper in plunge pools).
+    pub depth: Vec<f32>,
+    /// Flow direction per point (unit xz; zero where still).
+    pub dir: Vec<[f32; 2]>,
+    /// Current speed per point (m/s).
+    pub speed: Vec<f32>,
+    /// Foam per point 0..1 (falls, decaying downstream; rapids).
+    pub foam: Vec<f32>,
+    /// Flat core of the bank profile (× radius).
+    pub hardness: f32,
+    chunks: Vec<[f32; 4]>,
+    /// Lookup grid on the heightfield's samples (`build_lookup`): terrain vertices, masks and grass query the body
+    /// at every sample; an array read instead of a segment search.
+    lookup: Option<Lookup>,
+}
+
+/// Nearest-point answers on a heightfield grid rectangle, up to `reach` beyond the carve radius.
+#[derive(Clone, Debug, PartialEq)]
+struct Lookup {
+    origin: [f32; 2],
+    cell: f32,
+    rect: DirtyRect,
+    reach: f32,
+    hits: Vec<Option<WaterHit>>,
+}
+
+/// Reach of the lookup grid beyond the carve radius (m): covers the shore band and the bank current query.
+pub const LOOKUP_REACH: f32 = 3.5;
+
+/// What a body is like at a query point.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WaterHit {
+    /// Horizontal distance to the course (m).
+    pub dist: f32,
+    /// Surface height (m).
+    pub surface: f32,
+    /// Carve radius (m).
+    pub radius: f32,
+    /// Flow direction (unit xz, zero where still).
+    pub dir: [f32; 2],
+    /// Current speed (m/s).
+    pub speed: f32,
+    /// Foam 0..1.
+    pub foam: f32,
+    /// Bed below the surface (m).
+    pub depth: f32,
+}
+
+fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn seg_dist(p: [f32; 2], a: [f32; 3], b: [f32; 3]) -> (f32, f32) {
+    let (abx, abz) = (b[0] - a[0], b[2] - a[2]);
+    let (apx, apz) = (p[0] - a[0], p[1] - a[2]);
+    let len2 = abx * abx + abz * abz;
+    let t = if len2 > 0.0 { ((apx * abx + apz * abz) / len2).clamp(0.0, 1.0) } else { 0.0 };
+    let (dx, dz) = (apx - abx * t, apz - abz * t);
+    ((dx * dx + dz * dz).sqrt(), t)
+}
+
+impl WaterBody {
+    /// Lay a body along `path` (world xz as drawn) over the current ground. A path shorter than half the radius is a
+    /// pond stamped at its centre. `None` for an empty path.
+    pub fn layout(
+        hf: &Heightfield,
+        path: &[[f32; 2]],
+        radius: f32,
+        depth: f32,
+        hardness: f32,
+    ) -> Option<Self> {
+        let first = *path.first()?;
+        let mut pts = vec![first];
+        pts.extend(resample_path(path, STEP, 0.0).0);
+        let span = pts.iter().map(|p| (p[0] - first[0]).hypot(p[1] - first[1])).fold(0.0, f32::max);
+        if span < radius * 0.5 {
+            let n = path.len() as f32;
+            let c = path.iter().fold([0.0, 0.0], |a, p| [a[0] + p[0] / n, a[1] + p[1] / n]);
+            pts = vec![c];
+        }
+        let m = pts.len();
+        let tangent = |i: usize| {
+            let a = pts[i.saturating_sub(1)];
+            let b = pts[(i + 1).min(m - 1)];
+            let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
+            let l = dx.hypot(dz);
+            if l > 1e-6 { [dx / l, dz / l] } else { [1.0, 0.0] }
+        };
+        // Lowest bank: the centre and points across the course at 0.75 R (all round for a stamped pond), so the
+        // water never stands above a low bank on a side slope.
+        let r_bank = radius * 0.75;
+        let ground: Vec<f32> = (0..m)
+            .map(|i| {
+                let p = pts[i];
+                let mut g = hf.sample(p[0], p[1]);
+                let dirs: &[[f32; 2]] = if m == 1 {
+                    &[
+                        [1.0, 0.0],
+                        [0.7, 0.7],
+                        [0.0, 1.0],
+                        [-0.7, 0.7],
+                        [-1.0, 0.0],
+                        [-0.7, -0.7],
+                        [0.0, -1.0],
+                        [0.7, -0.7],
+                    ]
+                } else {
+                    &[]
+                };
+                for d in dirs {
+                    g = g.min(hf.sample(p[0] + d[0] * r_bank, p[1] + d[1] * r_bank));
+                }
+                if m > 1 {
+                    let t = tangent(i);
+                    let (px, pz) = (-t[1] * r_bank, t[0] * r_bank);
+                    g = g.min(hf.sample(p[0] + px, p[1] + pz)).min(hf.sample(p[0] - px, p[1] - pz));
+                }
+                g
+            })
+            .collect();
+        let free = FREEBOARD * depth;
+        // Water never climbs: each point holds the higher of the running minima from the two ends — on a slope that
+        // is the ground itself, in a valley both sides descend to the bottom, over a hump the cut runs at the lower
+        // end's level.
+        let mut fwd = vec![0.0; m];
+        let mut run = f32::INFINITY;
+        for i in 0..m {
+            run = run.min(ground[i] - free);
+            fwd[i] = run;
+        }
+        let mut s = vec![0.0; m];
+        run = f32::INFINITY;
+        for i in (0..m).rev() {
+            run = run.min(ground[i] - free);
+            s[i] = run.max(fwd[i]);
+        }
+        // Small steps of the staircase spread into gentle slopes (both directions); real drops stay falls.
+        for i in (0..m.saturating_sub(1)).rev() {
+            if s[i] > s[i + 1] && s[i] - s[i + 1] <= FALL_STEP {
+                s[i] = s[i].min(s[i + 1] + RAPID_SLOPE * STEP);
+            }
+        }
+        for i in 1..m {
+            if s[i] > s[i - 1] && s[i] - s[i - 1] <= FALL_STEP {
+                s[i] = s[i].min(s[i - 1] + RAPID_SLOPE * STEP);
+            }
+        }
+        // Flow: toward the lower neighbour; speed from the slope (still below STILL_SLOPE).
+        let mut dir = vec![[0.0f32; 2]; m];
+        let mut speed = vec![0.0f32; m];
+        let mut slope = vec![0.0f32; m];
+        for i in 0..m {
+            let (a, b) = (i.saturating_sub(1), (i + 1).min(m - 1));
+            if a == b {
+                continue;
+            }
+            let ds = (s[a] - s[b]) / (STEP * (b - a) as f32);
+            slope[i] = ds.abs();
+            if slope[i] < STILL_SLOPE {
+                continue;
+            }
+            let t = tangent(i);
+            dir[i] = if ds > 0.0 { t } else { [-t[0], -t[1]] };
+            speed[i] = (5.0 * slope[i].sqrt()).min(4.0);
+        }
+        // Falls and their foam, carried downstream along the flow (forward for points flowing toward higher
+        // indices, backward otherwise); plunge pools where the surface fell over the last ~2 m.
+        let fall: Vec<f32> = slope.iter().map(|&k| smoothstep(0.35, 1.2, k)).collect();
+        let flows_fwd = |i: usize| i + 1 < m && s[i] > s[i + 1];
+        let flows_bwd = |i: usize| i > 0 && s[i] > s[i - 1];
+        let mut foam = vec![0.0f32; m];
+        // The foam mass below a fall reaches ~2.5 channel radii before breaking up into flecks.
+        let decay = (-STEP / (2.5 * radius).max(0.5)).exp();
+        let mut carry = 0.0f32;
+        for i in 0..m {
+            carry = if i > 0 && flows_fwd(i - 1) { carry * decay } else { 0.0 };
+            carry = carry.max(fall[i]);
+            foam[i] = carry;
+        }
+        carry = 0.0;
+        for i in (0..m).rev() {
+            carry = if i + 1 < m && flows_bwd(i + 1) { carry * decay } else { 0.0 };
+            carry = carry.max(fall[i]);
+            foam[i] = foam[i].max(carry).max(smoothstep(0.06, 0.25, slope[i]) * 0.5);
+        }
+        let back = (2.0 / STEP).ceil() as usize;
+        let mut rad = Vec::with_capacity(m);
+        let mut dep = Vec::with_capacity(m);
+        for i in 0..m {
+            let up = s[i.saturating_sub(back)].max(s[(i + back).min(m - 1)]);
+            let pool = smoothstep(0.6, 2.0, up - s[i]);
+            rad.push(radius * (1.0 + 0.35 * pool));
+            dep.push(depth * (1.0 + 0.6 * pool));
+        }
+        let points = pts.iter().zip(&s).map(|(p, &y)| [p[0], y, p[1]]).collect();
+        Some(Self::new(points, rad, dep, dir, speed, foam, hardness))
+    }
+
+    /// A body from its course and per-point attributes (builds the query chunks).
+    pub fn new(
+        points: Vec<[f32; 3]>,
+        radius: Vec<f32>,
+        depth: Vec<f32>,
+        dir: Vec<[f32; 2]>,
+        speed: Vec<f32>,
+        foam: Vec<f32>,
+        hardness: f32,
+    ) -> Self {
+        let mut chunks = Vec::new();
+        let last = points.len().saturating_sub(1);
+        let mut c = 0;
+        loop {
+            let end = (c + CHUNK).min(last);
+            let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+            for i in c..=end {
+                let r = radius[i];
+                b = [
+                    b[0].min(points[i][0] - r),
+                    b[1].min(points[i][2] - r),
+                    b[2].max(points[i][0] + r),
+                    b[3].max(points[i][2] + r),
+                ];
+            }
+            chunks.push(b);
+            if end >= last {
+                break;
+            }
+            c = end;
+        }
+        Self { points, radius, depth, dir, speed, foam, hardness, chunks, lookup: None }
+    }
+
+    /// Bounding box [x0, z0, x1, z1] of the carved footprint.
+    pub fn bounds(&self) -> [f32; 4] {
+        self.chunks.iter().fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |a, b| {
+            [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
+        })
+    }
+
+    /// Build the lookup grid on `hf`'s samples (after carving; the answers do not depend on the heights).
+    pub fn build_lookup(&mut self, hf: &Heightfield) {
+        self.lookup = hf.box_rect(self.bounds(), LOOKUP_REACH).map(|rect| Lookup {
+            origin: hf.origin,
+            cell: hf.cell,
+            rect,
+            reach: LOOKUP_REACH,
+            hits: self.nearest_map(hf, rect, LOOKUP_REACH),
+        });
+    }
+
+    /// The body at (x, z): nearest course point within `reach` m beyond the carve radius, or `None`. With a lookup
+    /// grid (and `reach` within it) the answer is the nearest grid sample's.
+    pub fn nearest(&self, x: f32, z: f32, reach: f32) -> Option<WaterHit> {
+        if let Some(l) = &self.lookup
+            && reach <= l.reach
+        {
+            let gx = ((x - l.origin[0]) / l.cell).round();
+            let gz = ((z - l.origin[1]) / l.cell).round();
+            if gx < l.rect.x0 as f32
+                || gz < l.rect.z0 as f32
+                || gx > l.rect.x1 as f32
+                || gz > l.rect.z1 as f32
+            {
+                return None;
+            }
+            let w = l.rect.x1 - l.rect.x0 + 1;
+            let hit = l.hits[(gz as usize - l.rect.z0) * w + (gx as usize - l.rect.x0)]?;
+            return (hit.dist <= hit.radius + reach).then_some(hit);
+        }
+        let m = self.points.len();
+        let mut best: Option<(f32, usize, f32)> = None;
+        for (k, b) in self.chunks.iter().enumerate() {
+            if x < b[0] - reach || x > b[2] + reach || z < b[1] - reach || z > b[3] + reach {
+                continue;
+            }
+            if m == 1 {
+                best = Some((seg_dist([x, z], self.points[0], self.points[0]).0, 0, 0.0));
+                break;
+            }
+            for i in k * CHUNK..((k + 1) * CHUNK).min(m - 1) {
+                let (d, t) = seg_dist([x, z], self.points[i], self.points[i + 1]);
+                if best.is_none_or(|(bd, _, _)| d < bd) {
+                    best = Some((d, i, t));
+                }
+            }
+        }
+        let (dist, i, t) = best?;
+        let hit = self.hit_at(dist, i, t);
+        (dist <= hit.radius + reach).then_some(hit)
+    }
+}
+
+impl WaterBody {
+    /// The attributes at course position (segment `i`, fraction `t`) at horizontal distance `dist`.
+    fn hit_at(&self, dist: f32, i: usize, t: f32) -> WaterHit {
+        let j = (i + 1).min(self.points.len() - 1);
+        let lerp = |a: f32, b: f32| a + (b - a) * t;
+        let (a, b) = (self.dir[i], self.dir[j]);
+        let d = [lerp(a[0], b[0]), lerp(a[1], b[1])];
+        let l = d[0].hypot(d[1]);
+        WaterHit {
+            dist,
+            surface: lerp(self.points[i][1], self.points[j][1]),
+            radius: lerp(self.radius[i], self.radius[j]),
+            dir: if l > 1e-4 { [d[0] / l, d[1] / l] } else { [0.0, 0.0] },
+            speed: lerp(self.speed[i], self.speed[j]),
+            foam: lerp(self.foam[i], self.foam[j]),
+            depth: lerp(self.depth[i], self.depth[j]),
+        }
+    }
+
+    /// The body at every grid sample of `rect` within the carve radius + `reach` (dense, row-major; `None` beyond).
+    /// Rasterised segment by segment over each segment's own box: a long diagonal stroke costs its length, not its
+    /// bounding box × its length (per-sample queries cost 43 ms/frame while dragging).
+    pub fn nearest_map(&self, hf: &Heightfield, rect: DirtyRect, reach: f32) -> Vec<Option<WaterHit>> {
+        let (w, h) = (rect.x1 - rect.x0 + 1, rect.z1 - rect.z0 + 1);
+        let mut best: Vec<(f32, u32, f32)> = vec![(f32::MAX, 0, 0.0); w * h];
+        let m = self.points.len();
+        for i in 0..m.saturating_sub(1).max(1) {
+            let (a, b) = (self.points[i], self.points[(i + 1).min(m - 1)]);
+            let r = self.radius[i].max(self.radius[(i + 1).min(m - 1)]) + reach;
+            let Some(sr) = hf.box_rect([a[0].min(b[0]), a[2].min(b[2]), a[0].max(b[0]), a[2].max(b[2])], r)
+            else {
+                continue;
+            };
+            for z in sr.z0.max(rect.z0)..=sr.z1.min(rect.z1) {
+                for x in sr.x0.max(rect.x0)..=sr.x1.min(rect.x1) {
+                    let wx = hf.origin[0] + x as f32 * hf.cell;
+                    let wz = hf.origin[1] + z as f32 * hf.cell;
+                    let (d, t) = seg_dist([wx, wz], a, b);
+                    let e = &mut best[(z - rect.z0) * w + (x - rect.x0)];
+                    if d < e.0 {
+                        *e = (d, i as u32, t);
+                    }
+                }
+            }
+        }
+        best.into_iter()
+            .map(|(d, i, t)| {
+                if d == f32::MAX {
+                    return None;
+                }
+                let hit = self.hit_at(d, i as usize, t);
+                (d <= hit.radius + reach).then_some(hit)
+            })
+            .collect()
+    }
+}
+
+impl Heightfield {
+    /// Grid rectangle (x0, z0, x1, z1) covering world box `b` grown by `grow` m, clamped; `None` off the field.
+    fn box_rect(&self, b: [f32; 4], grow: f32) -> Option<DirtyRect> {
+        let max = (self.n - 1) as f32;
+        let g = |v: f32, o: f32| (v - o) / self.cell;
+        let (x0, x1) = (g(b[0] - grow, self.origin[0]).floor(), g(b[2] + grow, self.origin[0]).ceil());
+        let (z0, z1) = (g(b[1] - grow, self.origin[1]).floor(), g(b[3] + grow, self.origin[1]).ceil());
+        if x1 < 0.0 || z1 < 0.0 || x0 > max || z0 > max {
+            return None;
+        }
+        Some(DirtyRect {
+            x0: x0.max(0.0) as usize,
+            z0: z0.max(0.0) as usize,
+            x1: x1.min(max) as usize,
+            z1: z1.min(max) as usize,
+        })
+    }
+
+    /// Carve `body` (only lowers): the ground is pulled toward the bed by the bank profile across the course.
+    pub fn carve_body(&mut self, body: &WaterBody) -> Option<DirtyRect> {
+        let rect = self.box_rect(body.bounds(), 0.0)?;
+        let map = body.nearest_map(self, rect, 0.0);
+        let (n, w) = (self.n, rect.x1 - rect.x0 + 1);
+        let mut touched = false;
+        for z in rect.z0..=rect.z1 {
+            for x in rect.x0..=rect.x1 {
+                let Some(hit) = map[(z - rect.z0) * w + (x - rect.x0)] else { continue };
+                if hit.dist >= hit.radius {
+                    continue;
+                }
+                // The bed follows the nearest point's depth (plunge pools are deeper).
+                let bed = hit.surface - hit.depth;
+                let f = pond_bank(hit.dist, hit.radius, body.hardness);
+                let k = z * n + x;
+                let target = bed + (self.h[k] - bed) * (1.0 - f);
+                if target < self.h[k] {
+                    self.h[k] = target;
+                    touched = true;
+                }
+            }
+        }
+        touched.then_some(rect)
+    }
+}
+
+/// Append `body`'s surface to `mesh`: the heightfield grid over its footprint, each vertex at the surface of its
+/// nearest course point (so ponds, bends and falls need no special case); flow and foam per vertex; normals from
+/// the grid. Cells cover 0.8 × the carve radius (the water reaches ≈ 0.64 ×); the ground's depth cuts the true
+/// waterline.
+pub fn body_mesh(hf: &Heightfield, body: &WaterBody, mesh: &mut WaterMesh) {
+    let Some(r) = hf.box_rect(body.bounds(), hf.cell) else { return };
+    let (w, h) = (r.x1 - r.x0 + 1, r.z1 - r.z0 + 1);
+    let at = |x: usize, z: usize| [hf.origin[0] + x as f32 * hf.cell, hf.origin[1] + z as f32 * hf.cell];
+    let hits = body.nearest_map(hf, r, hf.cell * 1.5);
+    // The surface spans the water width plus a margin the banks hide (not the whole carve: at a fall the sheet would
+    // stand in front of the cliff at the sides).
+    let inside = |hit: &Option<WaterHit>| hit.is_some_and(|h| h.dist <= h.radius * 0.8);
+    let mut vid = vec![u32::MAX; w * h];
+    let y = |i: usize, j: usize| hits[j * w + i].map(|h| h.surface);
+    for j in 0..h {
+        for i in 0..w {
+            let Some(hit) = hits[j * w + i] else { continue };
+            // Only vertices of cells that touch the footprint.
+            let near = (j.saturating_sub(1)..=(j + 1).min(h - 1))
+                .any(|jj| (i.saturating_sub(1)..=(i + 1).min(w - 1)).any(|ii| inside(&hits[jj * w + ii])));
+            if !near {
+                continue;
+            }
+            let s = hit.surface;
+            let sx = |ii: usize| y(ii, j).unwrap_or(s);
+            let sz = |jj: usize| y(i, jj).unwrap_or(s);
+            let dx = (sx((i + 1).min(w - 1)) - sx(i.saturating_sub(1))) / (2.0 * hf.cell);
+            let dz = (sz((j + 1).min(h - 1)) - sz(j.saturating_sub(1))) / (2.0 * hf.cell);
+            let l = (dx * dx + 1.0 + dz * dz).sqrt();
+            let [wx, wz] = at(r.x0 + i, r.z0 + j);
+            vid[j * w + i] = mesh.push(
+                [wx, s, wz],
+                [-dx / l, 1.0 / l, -dz / l],
+                [hit.dir[0] * hit.speed, hit.dir[1] * hit.speed, hit.speed, hit.foam],
+            );
+        }
+    }
+    for j in 0..h - 1 {
+        for i in 0..w - 1 {
+            let q = [vid[j * w + i], vid[j * w + i + 1], vid[(j + 1) * w + i + 1], vid[(j + 1) * w + i]];
+            if q.contains(&u32::MAX) {
+                continue;
+            }
+            let touches = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)]
+                .iter()
+                .any(|&(a, b)| inside(&hits[b * w + a]));
+            if touches {
+                mesh.indices.extend_from_slice(&[q[0], q[3], q[2], q[0], q[2], q[1]]);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn field(f: impl Fn(f32, f32) -> f32) -> Heightfield {
+        let mut hf = Heightfield::flat(161, 0.25, [-20.0, -20.0]);
+        let n = hf.n;
+        for z in 0..n {
+            for x in 0..n {
+                let (wx, wz) = (hf.origin[0] + x as f32 * hf.cell, hf.origin[1] + z as f32 * hf.cell);
+                hf.h[z * n + x] = f(wx, wz);
+            }
+        }
+        hf
+    }
+
+    /// Ground falling toward +x at 5 %, with a 3 m cliff at x = 0.
+    fn cliff() -> Heightfield {
+        field(|x, _| -0.05 * x - if x > 0.0 { 3.0 } else { 0.0 })
+    }
+
+    #[test]
+    fn water_follows_the_terrain_and_never_climbs() {
+        let hf = cliff();
+        // Drawn uphill: still flows toward +x (downhill).
+        let b = WaterBody::layout(&hf, &[[15.0, 0.0], [-15.0, 0.0]], 2.0, 0.8, 0.3).unwrap();
+        let at = |x: f32| b.nearest(x, 0.0, 0.0).unwrap();
+        assert!(at(-10.0).dir[0] > 0.9 && at(10.0).dir[0] > 0.9, "flows toward +x");
+        assert!(at(-10.0).surface > at(-5.0).surface, "follows the slope");
+        assert!(at(-1.0).surface - at(1.5).surface > 2.5, "the cliff is a fall");
+        assert!(at(1.0).foam > 0.8 && at(-10.0).foam < 0.3, "foam at the fall, calm upstream");
+        assert!(
+            at(-10.0).speed > SLOW_SPEED && at(-10.0).speed < FAST_SPEED,
+            "a 5 % slope is a slow current"
+        );
+    }
+
+    #[test]
+    fn flows_meet_and_pool_in_a_valley_and_a_click_is_a_still_pond() {
+        let valley = field(|x, _| 0.08 * x.abs());
+        let b = WaterBody::layout(&valley, &[[-15.0, 0.0], [15.0, 0.0]], 2.0, 0.8, 0.3).unwrap();
+        let at = |x: f32| b.nearest(x, 0.0, 0.0).unwrap();
+        assert!(at(-8.0).dir[0] > 0.9 && at(8.0).dir[0] < -0.9, "both sides flow to the bottom");
+        let flat = field(|_, _| 0.0);
+        let p = WaterBody::layout(&flat, &[[2.0, 3.0], [2.1, 3.0]], 4.0, 1.0, 0.3).unwrap();
+        assert_eq!(p.points.len(), 1, "a click is a pond");
+        assert_eq!(p.speed[0], 0.0, "still");
+        let mut hf = flat.clone();
+        hf.carve_body(&p).unwrap();
+        assert!(hf.sample(2.05, 3.0) < p.points[0][1] - 0.5, "dug down under the water");
+        assert_eq!(hf.sample(8.0, 3.0), 0.0, "outside untouched");
+    }
+
+    #[test]
+    fn carving_only_lowers_is_deterministic_and_the_mesh_covers_the_footprint() {
+        let make = || {
+            let mut hf = cliff();
+            let b = WaterBody::layout(&hf.clone(), &[[-15.0, 0.0], [0.0, 4.0], [15.0, 0.0]], 2.0, 0.8, 0.3)
+                .unwrap();
+            hf.carve_body(&b);
+            (hf, b)
+        };
+        let (hf, b) = make();
+        let before = cliff();
+        assert!(hf.h.iter().zip(&before.h).all(|(a, b)| a <= b));
+        assert_eq!(hf.h, make().0.h);
+        let mut m = WaterMesh::default();
+        body_mesh(&hf, &b, &mut m);
+        assert!(!m.is_empty());
+        assert!(m.normals.iter().all(|n| n[1] > 0.0));
+        assert!(m.positions.iter().all(|p| b.nearest(p[0], p[2], 1.0).is_some()));
+    }
+}

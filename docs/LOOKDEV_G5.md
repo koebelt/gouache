@@ -41,3 +41,14 @@ strands on flat water → patches there. Chevrons on the chute: noise coordinate
 steepness → two fixed-scale patterns blended. Cow-spots: a 45° chute counted as flat → strands from steep 0.1.
 Remaining: lavender cast on the foam in this evening look (ambient-lit), reeds hide the plunge pool from low views,
 no mist, river along a hillside can float on the low side.
+
+## Stage 3: one water tool, stylised water, plants by current (2026-11-21, ADR-061)
+User references: a clear turquoise stream with white rims around rocks (low view), a top-down clear pool with
+caustics, a stylised waterfall (blue sheet, white strands, foam mass at the foot). Evidence
+docs/shots/g5/stage3_one_water_tool.png (pond low | pond 45° | stream + falls | falls close).
+Iterations: the first stylised pass had a thick continuous white rim (wider noise swing → pinches out); the plateau
+chute (~45°) counted as "flat with foam" → a flat white sheet → sheets from 30°; the sheet stood in front of the
+cliff at its sides (mesh spanned the whole carve) → 0.8 R; the foam mass at the foot faded within 2 m → 2.5 radii and
+near-solid coverage at high foam.
+Remaining vs the references: foam rims are uniform width where the bank is uniform; no mist at falls; plants do not
+sway; the evening look tints whites lavender (ambient).

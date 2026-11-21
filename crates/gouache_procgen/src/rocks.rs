@@ -79,9 +79,9 @@ pub struct TerrainFeatures {
     /// Water bodies.
     #[serde(default)]
     pub water: Vec<WaterIntent>,
-    /// Rivers (ADR-060): derived from river strokes on replay, never saved.
+    /// Water bodies of the water tool (ADR-061): derived from water strokes on replay, never saved.
     #[serde(skip)]
-    pub rivers: Vec<crate::river::RiverIntent>,
+    pub bodies: Vec<crate::water_body::WaterBody>,
 }
 
 /// Mask values at one point.
@@ -147,6 +147,12 @@ impl TerrainFeatures {
         m
     }
 
+    /// Current speed (m/s) of the water body at or beside (x, z) (within 2 m of its carve radius: banks count); 0 for
+    /// still water, ponds and dry ground.
+    pub fn current_at(&self, x: f32, z: f32) -> f32 {
+        self.bodies.iter().filter_map(|b| b.nearest(x, z, 2.0)).map(|h| h.speed).fold(0.0, f32::max)
+    }
+
     /// (inside water, shore band, depth below the water level) at (x, z) for ground height `h`. The depth is that of
     /// the highest level whose fill can reach (x, z) (m; negative above it, `f32::NEG_INFINITY` with no body near;
     /// same reach as the surface fill, `water::FILL_REACH`). One pass over the bodies: this runs for every terrain
@@ -170,12 +176,12 @@ impl TerrainFeatures {
             // Outward from the edge (the inside is water), full strength at the waterline.
             shore = shore.max((1.0 - smooth(0.0, shore_width, d.max(0.0))) * near_level);
         }
-        for r in &self.rivers {
+        for r in &self.bodies {
             let Some(hit) = r.nearest(x, z, shore_width) else { continue };
             if hit.dist < hit.radius {
                 depth = depth.max(hit.surface - h);
             }
-            let d = hit.dist - hit.radius * crate::river::WATER_FRACTION;
+            let d = hit.dist - hit.radius * crate::water_body::WATER_FRACTION;
             inside = inside.max(1.0 - smooth(-0.3, 0.3, d));
             let near_level = 1.0 - smooth(0.5, 2.0, h - hit.surface);
             shore = shore.max((1.0 - smooth(0.0, shore_width, d.max(0.0))) * near_level);

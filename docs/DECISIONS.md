@@ -1070,3 +1070,34 @@ explicit (`Tool::key`).
 **Not yet.** Mist particles and plunge-pool ripple rings; a ribbon can float where one bank is lower than the
 surface (river along a side slope); tight bends self-overlap on the inner side; rivers do not merge (two strokes =
 two ribbons); river drag CPU; floating leaves, lily pads, reeds in water, ducks.
+
+## ADR-061 One water tool: dig, follow the terrain, current from the slope; plants by current; stylised water (accepted, 2026-11-21)
+**Context.** User on ADR-060: "for me there is only 1 water tool, when placing water it digs down and follows the
+shape of the terrain it draws over. The inclination of the terrain determines the current and waterfall. The current
+waterfall implementation is bugged [reference: blue sheet with white strands, white foam mass at the foot, flecks
+downstream]. No current gets lilypads and cattails, low current gets cattails, high current doesn't get foliage. For
+the water style, I want something less reflective, more stylized [references: clear turquoise shallows, deep blue,
+caustics, crisp white rims around rocks and banks, white flecks]." Supersedes the pond/river split of ADR-058/060.
+**Decision.** (1) *One tool* (`BrushKind::Water { depth }`, editor key 8 or W, "Water"): a click is a pond (a path
+shorter than half the radius collapses to one point, a round pit), a drag is water along the path. Legacy `Pond`
+strokes still replay (G2 scenes). (2) *Layout* (`gouache_procgen::water_body`): surface = the higher of the running
+minima of the lowest bank (centre and ±0.75 R; all round for a pond) from both ends, minus a freeboard — the terrain
+where it slopes, water never climbs, flows from both ends meet and pool at the bottom; small steps spread into ≤ 8 %
+both ways, drops > 0.25 m per 0.5 m stay falls; current per point from the slope (still < 0.4 %, speed 5·√slope m/s,
+slow < 1.2 m/s ≤ fast), foam from falls carried downstream ~2.5 radii, plunge pools. (3) *Surface mesh*: the
+heightfield grid over 0.8 × the carve radius, each vertex at its nearest course point's surface (ponds, bends and
+falls without special cases — the ADR-060 ribbon overlapped on bends and floated over low banks); normals from the
+grid; flow/foam per vertex. (4) *Speed*: a dense nearest map rasterised per segment (carve, mesh) and a per-body
+lookup grid on the heightfield samples (masks, grass, terrain colours query it as an array read). (5) *Plants by
+current* (`water_plants`, static scene mesh, deterministic 0.6 m jittered lattice): still water → lily pads (18 %
+flowering, pink or white) where ≥ 0.3 m deep, and cattails; slow → cattails only (shallows −0.12…0.45 m); fast or
+foamy → none; reeds on banks thin out beside fast water. (6) *Stylised shading* (water.wgsl): body colour by path
+length — clear (floor visible, turquoise tint, caustics) → shallow turquoise → deep blue, lit like an albedo; moving
+water more opaque; reflections physical Fresnel × 0.6, no floor; one crisp white (cel edge, lumpy soft shading) for
+rims (water < 6 cm, noise-broken so it pinches out), sparkle flecks (denser near rims), and whitewater: strands on
+sheets from ~30°, a solid foam mass at the foot, flecks downstream; falling sheets a lighter opaque blue.
+**Cost.** g5_pond 1080p wall p50 10.36 → 12.63 ms (water + plants filling most of the view). Editor: a large water
+drag re-lays the whole course each move; uphill drags change the flow of the whole course every move, so the whole
+body re-derives (~35 ms/frame CPU at radius 8; raise brush ~5 ms).
+**Not yet.** Mist; plant sway; ducks; merging two water strokes into one body; editor drag cost for long uphill
+strokes; the ref 02 water match.

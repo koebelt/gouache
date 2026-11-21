@@ -29,13 +29,20 @@
 @group(0) @binding(9) var<storage, read> sky: array<vec4<f32>, 10>;
 @group(0) @binding(10) var<storage, read> probes: array<Probe>;
 
-// Murky pond water: extinction per metre (red goes first) and the colour of light scattered back out of it.
-const SIGMA: vec3<f32> = vec3(2.4, 1.3, 1.1);
-const SCATTER: vec3<f32> = vec3(0.012, 0.028, 0.030);
+// Stylised water (ADR-061, user references): clear turquoise over the shallows, deepening to a saturated blue;
+// the floor shows through with caustics; crisp white foam rims where the water meets the ground; little mirror.
+// Albedo-like body colours (linear), lit by the sun and the sky like any surface.
+const SHALLOW: vec3<f32> = vec3(0.16, 0.62, 0.60);
+const DEEP: vec3<f32> = vec3(0.025, 0.12, 0.46);
+// Tint on the floor seen through clear water.
+const CLEAR_TINT: vec3<f32> = vec3(0.62, 0.95, 0.92);
+// Path through the water (m) over which it turns from clear to the deep colour.
+const CLEAR_PATH: f32 = 1.8;
+// Water depth (m) of the white rim along banks, rocks and stems.
+const RIM_DEPTH: f32 = 0.06;
 const F0: f32 = 0.02;
-// Stylised reflectance floor (Tiny Glade ponds read as mirrors from diorama heights, where physical Fresnel is
-// ~3 %): reflectance = mix(REFL_FLOOR, 1, Schlick).
-const REFL_FLOOR: f32 = 0.2;
+// Reflections are kept but toned down (stylised, not a mirror).
+const REFL_SCALE: f32 = 0.6;
 // Glint roughness (GGX alpha): a broad soft highlight on rippled water, not a pinpoint.
 const GLINT_ALPHA: f32 = 0.06;
 const SSR_STEPS: i32 = 28;
@@ -288,27 +295,35 @@ fn fs(i: VsOut) -> FsOut {
     if (refr_d > 0.0) { floor_w = world_from_depth(ruv, refr_d, frame.inv_view_proj); }
     let path = max(distance(p, floor_w), 0.0);
     let floor_rad = textureSampleLevel(t_radiance, s_lin, ruv, 0.0).rgb;
-    let trans = exp(-SIGMA * path);
-    // Light scattered back out of the water column: sky ambient from above + sun where the surface is lit.
+    // Light on the water: sky ambient from above + sun where the surface is lit (as an albedo-lit surface).
     var sh: array<vec4<f32>, 9>;
     for (var k = 0u; k < 9u; k++) { sh[k] = sky[k]; }
     let ambient = sh9_irradiance(sh, vec3(0.0, 1.0, 0.0)) * frame.params.w * frame.sun_color.w
         * frame.ambient_tint.rgb;
     let vis = surface_sun(p + vec3(0.0, 0.02, 0.0), noise);
-    let in_light = ambient + sun_rad / PI * max(sun.y, 0.0) * vis;
-    let below = floor_rad * trans + SCATTER * in_light * (1.0 - trans);
+    let in_light = ambient + sun_rad / PI * max(dot(n_geo, sun), 0.0) * vis;
+    // Vertical water depth at this pixel (the ground straight behind it): the rim and the shallows.
+    let depth_v = max(p.y - ground_w.y, 0.0) + select(4.0, 0.0, ground_ok);
 
-    // ---- Reflection.
+    // ---- Body: clear over the shallows (floor visible, tinted, with caustics), deepening to blue. Moving water is
+    // more opaque (stirred up), falls most.
+    let caus_q = floor_w.xz * 1.6;
+    let c1 = vnoise3(vec3(caus_q, t * 0.5));
+    let c2 = vnoise3(vec3(caus_q * 1.37 + vec2(3.7, 1.9), -t * 0.43));
+    let caustic = pow(1.0 - abs(c1 + c2 - 1.0), 10.0) * (1.0 - smoothstep(0.1, 1.2, path)) * vis;
+    let floor_col = floor_rad * CLEAR_TINT + sun_rad / PI * max(sun.y, 0.0) * caustic * vec3(0.55, 0.5, 0.35);
+    let body_col = mix(SHALLOW, DEEP, smoothstep(0.15, 2.2, path)) * in_light;
+    let opacity = max(smoothstep(0.0, CLEAR_PATH, path) * 0.92, smoothstep(0.3, 2.5, speed) * 0.85);
+    let below = mix(floor_col, body_col, opacity);
+
+    // ---- Reflection (toned down).
     var r = reflect(-v, n);
     r = normalize(vec3(r.x, max(r.y, 0.02), r.z));
     let refl = reflection(p + n * 0.02, r, noise, sun, sun_rad);
     let ndv = max(dot(n, v), 1e-3);
-    // The stylised floor fades in over the first 5 cm of depth: a waterline without a bright reflective halo.
-    let depth_v = max(p.y - floor_w.y, 0.0);
-    let floor_k = REFL_FLOOR * smoothstep(0.0, 0.05, depth_v);
-    let fres = mix(floor_k, 1.0, F0 + (1.0 - F0) * pow(1.0 - ndv, 5.0));
+    let fres = (F0 + (1.0 - F0) * pow(1.0 - ndv, 5.0)) * REFL_SCALE * smoothstep(0.0, 0.04, depth_v);
 
-    // ---- Sun glint (GGX, Schlick Fresnel; the sun disc is not in the reflected sky).
+    // ---- Sun glint (GGX, Schlick Fresnel).
     let h = normalize(sun + v);
     let ndh = max(dot(n, h), 0.0);
     let ndl = max(dot(n, sun), 0.0);
@@ -316,25 +331,44 @@ fn fs(i: VsOut) -> FsOut {
     let dd = ndh * ndh * (a2 - 1.0) + 1.0;
     let d_ggx = a2 / (PI * dd * dd);
     let fh = F0 + (1.0 - F0) * pow(1.0 - max(dot(h, v), 0.0), 5.0);
-    // L = D·F·G / (4 n·l n·v) · E · n·l with G ≈ 1: the n·l cancels.
-    let glint = sun_rad * d_ggx * fh / (4.0 * ndv) * step(1e-4, ndl) * vis * (1.0 - frame.night.y * 0.7);
+    let glint = sun_rad * d_ggx * fh / (4.0 * ndv) * step(1e-4, ndl) * vis * (1.0 - frame.night.y * 0.7) * 0.5;
 
     var color = below * (1.0 - fres) + refl * fres + glint;
 
-    // ---- Whitewater (ADR-060): falls and the water below them break into streaky foam, lit like a matte surface.
+    // ---- White: rims along the waterline, sparkle flecks, whitewater on falls and below them. One crisp, flat-lit
+    // white (cel edge), like the references.
+    let wrap = (dot(n_geo, sun) + 0.6) / 1.6;
+    let foam_light = sun_rad / PI * (max(wrap, 0.0) + max(-dot(n_geo, sun), 0.0) * 0.5) * vis + ambient * 1.25
+        + fill_light(frame, n_geo);
+    let white = vec3(0.92, 0.95, 0.96) * foam_light;
+    // Rim: a band of water shallower than RIM_DEPTH, its inner edge broken by drifting noise.
+    let rim_n = vnoise3(vec3(p.xz * 2.6, t * 0.35)) * 0.6 + vnoise3(vec3(p.xz * 7.0, t * 0.6)) * 0.4;
+    // Wide swings (0.1-1.3 ×) so the rim pinches out in places instead of a continuous band.
+    let rim_edge = RIM_DEPTH * max(1.6 * rim_n - 0.3, 0.0);
+    var w = 1.0 - smoothstep(rim_edge - 0.008, rim_edge + 0.008, depth_v);
+    // Flecks: sparse specks, denser near the rim.
+    let near_rim = 1.0 - smoothstep(RIM_DEPTH, RIM_DEPTH * 5.0, depth_v);
+    let fleck_n = vnoise3(vec3(p.xz * 6.5, t * 0.8));
+    let fleck_thr = mix(0.93, 0.8, near_rim);
+    w = max(w, smoothstep(fleck_thr, fleck_thr + 0.01, fleck_n) * (1.0 - smoothstep(0.08, 0.3, footprint)));
+    // Whitewater (ADR-060/061): strands on falls, a solid foam mass at their foot, flecks drifting downstream.
     let foam_amt = clamp(max(i.flow.w, smoothstep(0.35, 0.8, steep)), 0.0, 1.0);
     if (foam_amt > 0.0) {
         let st = streaks(p, i.flow.xy, speed, steep, t);
-        // Coverage grows with the foam amount but always leaves gaps between strands (water shows through).
-        let thr = mix(0.7, 0.36, foam_amt);
-        let fm = smoothstep(thr, thr + 0.22, st) * min(foam_amt * 1.5, 1.0);
-        // Aerated water scatters: lit from the front (wrapped) and glowing when the sun is behind it.
-        let wrap = (dot(n_geo, sun) + 0.5) / 1.5;
-        let back = max(-dot(n_geo, sun), 0.0) * 0.6;
-        let foam_col = vec3(0.9, 0.92, 0.9) * (sun_rad / PI * (max(wrap, 0.0) + back) * vis + ambient * 1.3
-            + fill_light(frame, n_geo));
-        color = mix(color, foam_col, fm);
+        // Falling sheet from ~30° (a chute) up; flatter water with foam is the foot or the flecks downstream.
+        let fall = smoothstep(0.1, 0.3, steep);
+        // Coverage: about half on a falling sheet (blue between the strands), almost all at the foot (foam ~1),
+        // a few flecks where the foam has decayed downstream.
+        let cover = mix(clamp(pow(foam_amt, 0.9) * 1.05, 0.0, 1.0), 0.5, fall);
+        let thr = 1.0 - cover;
+        w = max(w, smoothstep(thr, thr + 0.025, st));
+        // Falling sheets are a lighter, more opaque blue.
+        color = mix(color, mix(SHALLOW, DEEP, 0.45) * in_light * 1.3, fall * 0.9);
     }
+    // Lumpy shading on the foam (soft cel steps), so a foam mass reads as churned water, not a flat sheet.
+    let lump = vnoise3(p * 2.2 + vec3(0.0, -t * 0.8, 0.0)) * 0.6 + vnoise3(p * 5.1) * 0.4;
+    let white_lit = white * mix(0.8, 1.0, smoothstep(0.42, 0.58, lump));
+    color = mix(color, white_lit, clamp(w, 0.0, 1.0) * f32(ground_ok || foam_amt > 0.0));
 
     if (dbg == 0u || dbg == 5u) {
         color = apply_haze(color, p, sun, sun_rad);

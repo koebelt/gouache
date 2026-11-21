@@ -127,8 +127,10 @@ _Last updated: 2026-11-21 (G4 closed, ADR-057; G5 water started)._ Resume: read 
    ADR-059 (user): banks rock only where steep, gentle pond pits, non-repeating noise ripples. ADR-060: rivers +
    waterfalls — River tool (key W): runs downhill, never rises, falls where the ground drops, plunge pools, carved
    channel, flowing ripples, whitewater strands; bookmarks `g5_river`, `g5_falls`, `g5_river_top`.
-   Next: mist + plunge ripples, floating leaves + lily pads, reeds in shallow water, ducks, river drag CPU (~20 ms),
-   rivers along side slopes / tight bends, bluer sky-lit body; then the ref 02 water match. Carried from G3/G4: BotW reference frames for a match
+   ADR-061 (user): ONE water tool (key 8/W) — click = pond, drag = water that digs its bed and follows the terrain;
+   slope = current, drops = waterfalls (blue sheet, white strands, foam mass); plants by current (still: lily pads +
+   cattails, slow: cattails, fast: none); stylised water (clear turquoise → deep blue, caustics, white rims, flecks,
+   little mirror). Next: mist, plant sway, ducks, merging water strokes, uphill-drag editor cost; ref 02 match. Carried from G3/G4: BotW reference frames for a match
    pass (user), stronger mid-range waves, cloud shadows, foliage motion vectors, flower read at mid range.
 2. Perf (ADR-044 done 2026-11-21: editor render scale, shadow cache, screen-density grass, cheaper GI/AO in motion;
    Retina editor 18 → 8-9 ms/frame; ADR-045: TAA un-jitter + denoised sun visibility; ADR-046: F2 render settings screen with presets, every knob live; ADR-047: live GTAO denoise removed the crawling grain in shade; ADR-048: foliage motion vectors + temporal AO, GPU frame time in F2; ADR-049: footprint-sized PCSS, close views 15.7 → 9.9 ms; ADR-050: temporal upscaling, Balanced = 50 % TAAU; ADR-051: AO/GI pixel budget; ADR-052-055: motion vectors in the G-buffer draw, dynamic resolution, packed G-buffer, trees measured cheap). 1080p wall 8.5-11.4 ms vs ≤4 ms working budget (docs/BENCH.md). Next: tree
@@ -139,7 +141,7 @@ _Last updated: 2026-11-21 (G4 closed, ADR-057; G5 water started)._ Resume: read 
 5. G0 leftovers: CI once a remote exists. 0.4 observation still PARTIAL (terrain-brush sequence would help G2).
 
 ### Known issues
-- River ribbon can float above a low bank (river along a side slope); tight bends overlap on the inner side.
+- Editor: dragging a long water stroke uphill re-derives the whole body every move (~35 ms/frame CPU at radius 8).
 - Rock drape on near-vertical pond pit walls: jagged white teeth and smears seen from low cameras (g5_pond_low).
 - Low-sun sunlit ground too dark vs walls (needs G3 grass blades); faint warm crease lines on far terrain (SSGI).
 - Editor window colour (non-sRGB present) verified by reasoning + smoke test only, not by eye.

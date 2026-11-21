@@ -14,7 +14,7 @@
 //! season, latitude and sun compass. `GOUACHE_EDITOR_TOD=t` starts paused at time t (0-1).
 //! When the camera stops, frames accumulate (converged GI/AA) and redraws pause after `IDLE_FRAMES`.
 //! Smoke test: `GOUACHE_EDITOR_EXIT_AFTER=N` orbits, sculpts a stroke, undoes it, prints timing and exits
-//! (`GOUACHE_EDITOR_TOOL=raise|…|ramp|pond` picks the tool; `GOUACHE_EDITOR_SHOT` captures before the undo).
+//! (`GOUACHE_EDITOR_TOOL=raise|…|ramp|water` picks the tool; `GOUACHE_EDITOR_SHOT` captures before the undo).
 
 mod panel;
 mod sculpt;
@@ -823,7 +823,7 @@ impl Running {
             if self.frames >= n {
                 let strokes = self.sculptor.doc.terrain_edits.len();
                 let dabs = self.sculptor.doc.terrain_edits.last().map_or(0, |s| s.dabs.len());
-                let water = self.sculptor.hf.features.water.len();
+                let water = self.sculptor.hf.features.water.len() + self.sculptor.hf.features.bodies.len();
                 self.undo_redo(false);
                 if let Some(g) = self.gpu_frame_ms {
                     println!("GPU frame {g:.2} ms (first pass start to last pass end)");
@@ -842,7 +842,7 @@ impl Running {
                     self.t0.elapsed().as_secs_f32(),
                     self.sculpt_ms,
                     self.sculptor.doc.terrain_edits.len(),
-                    self.sculptor.hf.features.water.len()
+                    self.sculptor.hf.features.water.len() + self.sculptor.hf.features.bodies.len()
                 );
                 self.exit_after = Some(0);
                 return Ok(false);
@@ -1117,11 +1117,10 @@ impl ApplicationHandler for EditorApp {
                     KeyCode::Digit5 => r.sculptor.set_tool(Tool::Roughen),
                     KeyCode::Digit6 => r.sculptor.set_tool(Tool::Terrace),
                     KeyCode::Digit7 => r.sculptor.set_tool(Tool::Ramp),
-                    KeyCode::Digit8 => r.sculptor.set_tool(Tool::Pond),
+                    KeyCode::Digit8 | KeyCode::KeyW => r.sculptor.set_tool(Tool::Water),
                     KeyCode::Digit9 => r.sculptor.set_tool(Tool::Paint),
                     KeyCode::Digit0 => r.sculptor.set_tool(Tool::Grass),
                     KeyCode::KeyG => r.sculptor.set_tool(Tool::Tree),
-                    KeyCode::KeyW => r.sculptor.set_tool(Tool::River),
                     KeyCode::Delete | KeyCode::Backspace => r.sculptor.delete_selected(),
                     KeyCode::KeyT => r.clock.running = !r.clock.running,
                     KeyCode::F2 => r.settings_open = !r.settings_open,

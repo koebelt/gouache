@@ -119,11 +119,11 @@ fn fill_levels(hf: &Heightfield, water: &[WaterIntent]) -> Vec<(f32, Vec<bool>, 
 }
 
 /// Every water surface of `hf`'s features: the ponds (level fills, see the module docs) and the rivers
-/// (`river::river_mesh`).
+/// (`water_body::body_mesh`).
 pub fn water_mesh(hf: &Heightfield) -> WaterMesh {
     let mut mesh = pond_mesh(hf, &hf.features.water);
-    for r in &hf.features.rivers {
-        crate::river::river_mesh(r, &mut mesh);
+    for b in &hf.features.bodies {
+        crate::water_body::body_mesh(hf, b, &mut mesh);
     }
     mesh
 }
