@@ -15,7 +15,8 @@ struct GrassUniforms {
     wind3: vec4<f32>,   // wind lines: x amount 0..1, y brightness, z line count, w unused
     push: vec4<f32>,    // push field: origin x, origin z, texel (m), texels per side (0 = none)
     season: vec4<f32>,  // season weights: spring, summer, autumn, winter (ADR-031)
-    quality: vec4<f32>, // x min blade spacing (px, 0 = off), y min shadow caster share, z wind line min width (px)
+    quality: vec4<f32>, // x min blade spacing (px, 0 = off), y min shadow caster share, z wind line min width (px),
+                        // w motion vectors on this frame (ADR-052)
     wind_prev: vec4<f32>, // last frame's world wind (as `wind`): plants' previous bend for motion vectors (ADR-048)
 };
 

@@ -924,3 +924,15 @@ half_geo, ssao, ao_temporal, ssgi_trace/temporal and the lighting upsample; targ
 **Result** (3600×2260 output): g4_floor 75 % 19.4 → 15.2 ms, native 29.5 → 19.2 ms; close view 75 % 16.3 → 14.1 ms,
 native 24.3 → 16.4 ms. At ≤ 1080p internal F = 2 (unchanged). Look: ΔE 0.48 (forest floor still), 0.09 (live close
 view); docs/shots/perf/adr051_gi_budget.png (budget off | on).
+
+## ADR-052 Motion vectors written by the G-buffer draw (accepted, 2026-11-21)
+**Context.** ADR-048 redrew grass and flowers in a separate velocity pass (depth Equal); the profiler charged it
+0.7-1.4 ms.
+**Decision.** The G-buffer pass gets a third target (motion, rgba16f). Static pipelines declare it with an empty write
+mask (it keeps its clear value: camera reprojection); grass (near, far, tufts) and flowers carry their unjittered
+current and previous clip positions as varyings and write the motion in the same draw (`GrassUniforms.quality.w`
+switches it). The velocity pass, its three pipelines, the `@invariant` positions and the profiler slot are gone.
+**Result.** Identical images (still ΔE 0.002, live ΔE 0.002 vs the two-pass version). Wall time barely changes
+(close view 10.09 → 10.07 ms, g4_floor 11.71 → 11.66 ms at 3600×2260, 50 % TAAU): the separate pass overlapped other
+GPU work, so its profiled 0.7 ms was not on the critical path. Kept as a simplification. Lesson recorded for the next
+steps: judge by wall-time A/B, not by pass timestamps.

@@ -173,10 +173,6 @@ struct Pipelines {
     shadow_tree: wgpu::RenderPipeline,
     canopy_shadow: wgpu::RenderPipeline,
     flowers: wgpu::RenderPipeline,
-    /// Foliage motion vectors (ADR-048): near / far blades and flowers into the velocity target.
-    grass_vel: wgpu::RenderPipeline,
-    grass_vel_far: wgpu::RenderPipeline,
-    flower_vel: wgpu::RenderPipeline,
     flower_shadow: wgpu::RenderPipeline,
     /// Grass push field spring step (ADR-021).
     grass_push: wgpu::ComputePipeline,
@@ -300,6 +296,27 @@ fn tex2d(
 fn view(t: &wgpu::Texture) -> wgpu::TextureView {
     t.create_view(&wgpu::TextureViewDescriptor::default())
 }
+
+/// G-buffer colour targets: albedo, normal + material, motion (ADR-052). Static geometry leaves the motion target at
+/// its clear value (a = 0: camera reprojection); swaying grass and flowers write their motion in the same draw.
+const GB_STATIC: [Option<wgpu::ColorTargetState>; 3] = [
+    Some(wgpu::ColorTargetState {
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        blend: None,
+        write_mask: wgpu::ColorWrites::ALL,
+    }),
+    Some(wgpu::ColorTargetState { format: HDR, blend: None, write_mask: wgpu::ColorWrites::ALL }),
+    Some(wgpu::ColorTargetState { format: HDR, blend: None, write_mask: wgpu::ColorWrites::empty() }),
+];
+const GB_MOVING: [Option<wgpu::ColorTargetState>; 3] = [
+    Some(wgpu::ColorTargetState {
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        blend: None,
+        write_mask: wgpu::ColorWrites::ALL,
+    }),
+    Some(wgpu::ColorTargetState { format: HDR, blend: None, write_mask: wgpu::ColorWrites::ALL }),
+    Some(wgpu::ColorTargetState { format: HDR, blend: None, write_mask: wgpu::ColorWrites::ALL }),
+];
 
 /// What a cascade's cached static shadow layer depends on (ADR-044).
 #[derive(Clone, Copy, PartialEq)]
@@ -887,7 +904,7 @@ impl Renderer {
                 module: &gm,
                 entry_point: Some("fs_rock"),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::TextureFormat::Rgba8UnormSrgb.into()), Some(HDR.into())],
+                targets: &GB_STATIC,
             }),
             multiview_mask: None,
             cache: None,
@@ -914,7 +931,7 @@ impl Renderer {
                 module: &gm,
                 entry_point: Some("fs"),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::TextureFormat::Rgba8UnormSrgb.into()), Some(HDR.into())],
+                targets: &GB_STATIC,
             }),
             multiview_mask: None,
             cache: None,
@@ -941,7 +958,7 @@ impl Renderer {
                 module: &gm,
                 entry_point: Some("fs"),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::TextureFormat::Rgba8UnormSrgb.into()), Some(HDR.into())],
+                targets: &GB_STATIC,
             }),
             multiview_mask: None,
             cache: None,
@@ -1021,7 +1038,7 @@ impl Renderer {
                 module: &grm,
                 entry_point: Some("fs"),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::TextureFormat::Rgba8UnormSrgb.into()), Some(HDR.into())],
+                targets: &GB_MOVING,
             }),
             multiview_mask: None,
             cache: None,
@@ -1053,7 +1070,7 @@ impl Renderer {
                 module: &grm,
                 entry_point: Some("fs"),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::TextureFormat::Rgba8UnormSrgb.into()), Some(HDR.into())],
+                targets: &GB_MOVING,
             }),
             multiview_mask: None,
             cache: None,
@@ -1102,46 +1119,6 @@ impl Renderer {
             compilation_options: Default::default(),
             cache: None,
         });
-        // Motion vectors (ADR-048): depth read-only, Equal against the G-buffer (invariant positions).
-        let vel_pipe = |m: &wgpu::ShaderModule, label: &str, entry: &str, strip: bool| {
-            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: None,
-                vertex: wgpu::VertexState {
-                    module: m,
-                    entry_point: Some(entry),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                primitive: wgpu::PrimitiveState {
-                    topology: if strip {
-                        wgpu::PrimitiveTopology::TriangleStrip
-                    } else {
-                        wgpu::PrimitiveTopology::TriangleList
-                    },
-                    cull_mode: None,
-                    ..Default::default()
-                },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH,
-                    depth_write_enabled: Some(false),
-                    depth_compare: Some(wgpu::CompareFunction::Equal),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: m,
-                    entry_point: Some("fs_vel"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(HDR.into())],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        let grass_vel = vel_pipe(&grm, "grass_vel", "vs_vel", true);
-        let grass_vel_far = vel_pipe(&grm, "grass_vel_far", "vs_vel_far", true);
         let flowers = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("flowers"),
             layout: None,
@@ -1164,12 +1141,11 @@ impl Renderer {
                 module: &fm,
                 entry_point: Some("fs"),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::TextureFormat::Rgba8UnormSrgb.into()), Some(HDR.into())],
+                targets: &GB_MOVING,
             }),
             multiview_mask: None,
             cache: None,
         });
-        let flower_vel = vel_pipe(&fm, "flower_vel", "vs_vel", false);
         let grass_far_shadow = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("grass_far_shadow"),
             layout: None,
@@ -1271,7 +1247,7 @@ impl Renderer {
                 module: &cm,
                 entry_point: Some("fs"),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::TextureFormat::Rgba8UnormSrgb.into()), Some(HDR.into())],
+                targets: &GB_STATIC,
             }),
             multiview_mask: None,
             cache: None,
@@ -1298,7 +1274,7 @@ impl Renderer {
                 module: &cm,
                 entry_point: Some("fs"),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::TextureFormat::Rgba8UnormSrgb.into()), Some(HDR.into())],
+                targets: &GB_STATIC,
             }),
             multiview_mask: None,
             cache: None,
@@ -1325,7 +1301,7 @@ impl Renderer {
                 module: &cm,
                 entry_point: Some("fs"),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::TextureFormat::Rgba8UnormSrgb.into()), Some(HDR.into())],
+                targets: &GB_STATIC,
             }),
             multiview_mask: None,
             cache: None,
@@ -1352,7 +1328,7 @@ impl Renderer {
                 module: &cm,
                 entry_point: Some("fs"),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::TextureFormat::Rgba8UnormSrgb.into()), Some(HDR.into())],
+                targets: &GB_STATIC,
             }),
             multiview_mask: None,
             cache: None,
@@ -1379,7 +1355,7 @@ impl Renderer {
                 module: &cm,
                 entry_point: Some("fs"),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::TextureFormat::Rgba8UnormSrgb.into()), Some(HDR.into())],
+                targets: &GB_STATIC,
             }),
             multiview_mask: None,
             cache: None,
@@ -1446,9 +1422,6 @@ impl Renderer {
             wind_lines,
             flower_spawn,
             flowers,
-            grass_vel,
-            grass_vel_far,
-            flower_vel,
             flower_shadow,
             grass_spawn: compute(lib, "grass_spawn.wgsl")?,
             grass,
@@ -2494,7 +2467,7 @@ impl Renderer {
                     self.settings.quality.grass_spacing_px.max(0.0),
                     self.settings.quality.grass_shadow_share.clamp(0.05, 1.0),
                     self.settings.quality.wind_line_min_px.max(0.0),
-                    0.0,
+                    if self.settings.quality.motion_vectors && !still { 1.0 } else { 0.0 },
                 ],
                 wind_prev,
             };
@@ -2881,6 +2854,12 @@ impl Renderer {
                         resolve_target: None,
                         ops: clear,
                     }),
+                    Some(wgpu::RenderPassColorAttachment {
+                        view: &t.velocity,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: clear,
+                    }),
                 ],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &t.depth,
@@ -2933,6 +2912,12 @@ impl Renderer {
                             }),
                             Some(wgpu::RenderPassColorAttachment {
                                 view: &t.normal,
+                                depth_slice: None,
+                                resolve_target: None,
+                                ops: keep,
+                            }),
+                            Some(wgpu::RenderPassColorAttachment {
+                                view: &t.velocity,
                                 depth_slice: None,
                                 resolve_target: None,
                                 ops: keep,
@@ -3138,49 +3123,6 @@ impl Renderer {
                     p.set_pipeline(&self.pipes.canopy_litter);
                     p.set_bind_group(0, &bg, &[]);
                     p.draw(0..6, 0..tr.n_litter);
-                }
-            }
-        }
-        // Foliage motion vectors (ADR-048): moving blades and flowers again, depth Equal against the G-buffer; the
-        // target is cleared every frame (a = 0: camera reprojection) so TAA and SSGI read a valid buffer either way.
-        {
-            let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("velocity"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &t.velocity,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &t.depth,
-                    depth_ops: None,
-                    stencil_ops: None,
-                }),
-                timestamp_writes: self.profiler.as_ref().map(|p| p.render(slot::VELOCITY)),
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            if let Some(g) = &self.grass
-                && self.settings.quality.motion_vectors
-                && !still
-            {
-                for (pipe, list, args) in [
-                    (&self.pipes.grass_vel, &g.blades, &g.args),
-                    (&self.pipes.grass_vel_far, &g.blades_far, &g.args_far),
-                    (&self.pipes.flower_vel, &g.flowers, &g.fargs),
-                ] {
-                    let bg = self.bind(
-                        d,
-                        &pipe.get_bind_group_layout(0),
-                        &[ub.clone(), g.uniforms.as_entire_binding(), list.as_entire_binding()],
-                    );
-                    p.set_pipeline(pipe);
-                    p.set_bind_group(0, &bg, &[]);
-                    p.draw_indirect(args, 0);
                 }
             }
         }
@@ -3697,6 +3639,12 @@ fn gbuffer_pass<'e>(
             }),
             Some(wgpu::RenderPassColorAttachment {
                 view: &t.normal,
+                depth_slice: None,
+                resolve_target: None,
+                ops,
+            }),
+            Some(wgpu::RenderPassColorAttachment {
+                view: &t.velocity,
                 depth_slice: None,
                 resolve_target: None,
                 ops,

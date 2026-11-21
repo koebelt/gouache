@@ -10,10 +10,12 @@
 @group(0) @binding(2) var<storage, read> flowers: array<Flower>;
 
 struct VsOut {
-    // Invariant: the velocity pass redraws the flowers and depth-tests Equal against this pass (ADR-048).
-    @builtin(position) @invariant clip: vec4<f32>,
+    @builtin(position) clip: vec4<f32>,
     @location(0) normal: vec3<f32>,
     @location(1) color: vec3<f32>,
+    // Unjittered clip position now and last frame: motion vectors (ADR-048/052).
+    @location(2) cur: vec4<f32>,
+    @location(3) prev: vec4<f32>,
 };
 
 // Species (flowers v2, ref 03: broad soft cup-shaped heads in pastel pink, peach, orange, white):
@@ -294,29 +296,6 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsO
         o.clip = vec4(0.0, 0.0, -1.0, 1.0);
         return o;
     }
-    let fp = flower_point(flowers[iid], vid, false);
-    var clip = frame.view_proj * vec4(fp.p, 1.0);
-    clip = vec4(clip.xy + frame.jitter.xy * clip.w, clip.zw);
-    o.clip = clip;
-    o.normal = fp.n;
-    o.color = fp.c;
-    return o;
-}
-
-// Motion vectors (ADR-048), as grass.wgsl's.
-struct VelOut {
-    @builtin(position) @invariant clip: vec4<f32>,
-    @location(0) cur: vec4<f32>,
-    @location(1) prev: vec4<f32>,
-};
-
-@vertex
-fn vs_vel(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VelOut {
-    var o: VelOut;
-    if (iid >= u32(gu.flowers.w)) {
-        o.clip = vec4(0.0, 0.0, -1.0, 1.0);
-        return o;
-    }
     let f = flowers[iid];
     let fp = flower_point(f, vid, false);
     var clip = frame.view_proj * vec4(fp.p, 1.0);
@@ -326,12 +305,9 @@ fn vs_vel(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) ->
     var pf = f;
     pf.bend = f.prev_bend;
     o.prev = frame.prev_view_proj * vec4(flower_point(pf, vid, false).p, 1.0);
+    o.normal = fp.n;
+    o.color = fp.c;
     return o;
-}
-
-@fragment
-fn fs_vel(i: VelOut) -> @location(0) vec4<f32> {
-    return motion(i.cur, i.prev);
 }
 
 @vertex
@@ -350,6 +326,7 @@ fn vs_shadow(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32)
 struct GOut {
     @location(0) albedo: vec4<f32>,
     @location(1) normal: vec4<f32>,
+    @location(2) vel: vec4<f32>,
 };
 
 @fragment
@@ -358,5 +335,6 @@ fn fs(i: VsOut) -> GOut {
     o.albedo = vec4(clamp(i.color, vec3(0.0), vec3(1.0)), 1.0);
     // Petals are thin: strong translucency (backlit glow).
     o.normal = vec4(normalize(i.normal), 0.8);
+    o.vel = select(vec4(0.0), motion(i.cur, i.prev), gu.quality.w > 0.5);
     return o;
 }
