@@ -691,9 +691,14 @@ impl Running {
             }
         };
         let view = frame.texture.create_view(&Default::default());
+        // Each auto-layout pipeline has its own bind group layout: bind with the one that draws.
+        let blit = match self.prefs.upscale {
+            Upscale::CatmullRom => &self.blit,
+            Upscale::Bilinear => &self.blit_soft,
+        };
         let bg = self.ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("blit"),
-            layout: &self.blit.get_bind_group_layout(0),
+            layout: &blit.get_bind_group_layout(0),
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
@@ -723,10 +728,7 @@ impl Running {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            p.set_pipeline(match self.prefs.upscale {
-                Upscale::CatmullRom => &self.blit,
-                Upscale::Bilinear => &self.blit_soft,
-            });
+            p.set_pipeline(blit);
             p.set_bind_group(0, &bg, &[]);
             p.draw(0..3, 0..1);
         }
