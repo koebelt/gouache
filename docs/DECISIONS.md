@@ -977,3 +977,15 @@ g4_forest 13.09 vs 12.91, g4_floor 11.57 vs 11.41; native — 18.62 vs 19.26, 18
 **Decision.** Not worth the complexity: the canopy costs ≤ 0.2 ms at the editor's default scales (removing it can even
 cost more: the ground it hid gets shaded), 1.5 ms only for the 400-tree forest at native resolution, which dynamic
 resolution (ADR-053) absorbs. Revisit with far larger forests.
+
+## ADR-056 Zoom-LOD grass scatters over its level span (no lattice) (accepted, 2026-11-21)
+**Context.** User: "grass at a distance, when simplified, forms a grid; it kills the organic vibe" (long-standing).
+The zoom LOD (ADR-019) visits every 2^L-th cell of a fixed world grid, but each plant stayed jittered inside its own
+0.12 m cell, so at level 2 (focus ≈ 100 m, the default overview) every blade sat in one corner of a 4×4-cell block:
+visible diagonal rows of blades.
+**Decision.** `lod_span(cell)`: a cell whose index is a multiple of 2^k (kept up to level k) scatters its plant over
+2^k cells (k ≤ 7); blades and flowers. Positions still never depend on the zoom level, so nothing reshuffles while
+zooming; every level is a random scatter of the full spacing.
+**Result.** docs/shots/g3/lod_scatter_before_after.png (g2_overview at 3600×2260: rows | scatter). Near views keep
+their character (different blade instances: ΔE 2.4-3.1 from placement, not look). The scatter has natural gaps where
+the lattice was uniform, so far fields read a little patchier.

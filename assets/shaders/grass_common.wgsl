@@ -48,6 +48,15 @@ fn cast_share(base: vec3<f32>, height: f32, seed: u32) -> f32 {
 // of finer ones (no reshuffle while zooming); cells dropped by the next level fade out by `fade`.
 // Returns a growth factor 0..1: cells kept by the next level are always 1; the others shrink into the ground over a
 // window around their own hash threshold instead of popping out (a sparkle while zooming).
+// Zoom-LOD scatter span in cells (ADR-056). A cell whose index is a multiple of 2^k is kept up to level k; it scatters
+// its plant over 2^k cells (capped at 2^7). Before, every plant stayed inside its own fine cell, so a level visiting
+// every 4th cell put all blades in one corner of each 4×4 block: a lattice of rows in every zoomed-out view. Positions
+// still never depend on the level (no reshuffle while zooming).
+fn lod_span(cell: vec2<i32>) -> f32 {
+    let k = min(countTrailingZeros(bitcast<u32>(cell.x) | bitcast<u32>(cell.y)), 7u);
+    return f32(1u << k);
+}
+
 fn level_keep(cell: vec2<i32>, stride: i32, fade: f32, h: u32) -> f32 {
     let s2 = stride * 2;
     if (cell.x % s2 == 0 && cell.y % s2 == 0) { return 1.0; }

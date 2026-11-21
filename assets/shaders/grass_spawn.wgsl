@@ -163,7 +163,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let h0 = ghash2(cell, 0x9e37u);
     let grow = level_keep(cell, stride, gu.stride.z, h0);
     if (grow <= 0.0) { return; }
-    let xz = (vec2<f32>(cell) + vec2(g01(h0), g01(ghash(h0 ^ 0x51edu)))) * s;
+    let xz = (vec2<f32>(cell) + vec2(g01(h0), g01(ghash(h0 ^ 0x51edu))) * lod_span(cell)) * s;
     if (distance(xz, gu.area.xy) > gu.area.z) { return; }
     // Distance LOD from the focus: full density near, thinning to the end distance (blades widen to keep cover).
     let d = distance(xz, gu.area.xy);
@@ -299,7 +299,7 @@ fn spawn_flowers(@builtin(global_invocation_id) gid: vec3<u32>) {
     let h0 = ghash2(cell, 0xf10eu);
     let grow = level_keep(cell, stride, gu.stride.z, h0);
     if (grow <= 0.0) { return; }
-    let xz = (vec2<f32>(cell) + vec2(g01(h0), g01(ghash(h0 ^ 0x3a7u)))) * s;
+    let xz = (vec2<f32>(cell) + vec2(g01(h0), g01(ghash(h0 ^ 0x3a7u))) * lod_span(cell)) * s;
     let d = distance(xz, gu.area.xy);
     if (d > gu.area.z) { return; }
     let lod = 1.0 - smoothstep(gu.lod.x, gu.lod.y, d);
