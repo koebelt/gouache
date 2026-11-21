@@ -753,3 +753,14 @@ taps.
 **Effect.** 1080p `--steady`: g4_forest 20.7 → 16.9 ms, g4_trees_low 16.3 → 13.6, g4_trees 15.5 → 14.7. Images
 mean ΔE 0.35-0.40 (hexagons) + 0.20-0.24 (taps); `stability` g4_trees_low orbit 0.0160 (no added flicker).
 G4 performance overall: 400-tree forest 79.5 → 16.9 ms.
+
+## ADR-043 Patchy forest floor: grass stays under crowns, leaves in drifts (accepted, 2026-11-21)
+**Context.** User: "the leaf litter under the tree is too homogeneous; grass should still be there".
+**Decision.** One noise field, `tree::floor_patch` (fBm at ~2 m, smoothstep 0.42-0.6), modulates everything under a
+crown (shade × patch): leaf-mould colour, grass thinning and shortening, litter density. Grassy spots between patches
+keep full grass; patch cores have short sparse grass (density −85 %, height −82 % at full shade and patch) so the
+leaves show — 23 cm of grass at 40 % density (first try) still hid flat leaves from any oblique view. Litter is placed
+by rejection (12 % + 88 % × patch, thinning toward the crown rim) in clumps of 1-3 leaves, lifted up to 7.5 cm in
+patches (resting on short grass). New bookmark `g4_floor`.
+**Evidence.** docs/shots/g4/forest_floor_patchy.png (before: grass hides all litter | after, autumn close | summer |
+autumn overview).

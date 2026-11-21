@@ -396,6 +396,13 @@ fn hash01(x: u32) -> f32 {
     (gouache_math::hash_u32(x) >> 8) as f32 * (1.0 / 16_777_216.0)
 }
 
+/// Forest-floor patchiness 0..1 at world (x, z) (ADR-043): leaf-mould patches, litter drifts and thinner grass
+/// share it, so the ground under a crown is a mix of grassy and leafy spots instead of a uniform disc.
+pub fn floor_patch(x: f32, z: f32) -> f32 {
+    let n = crate::noise::fbm2(x * 0.55, z * 0.55, 0xf100, 3, 2.1, 0.5) * 0.5 + 0.5;
+    gouache_math::smoothstep(0.42, 0.6, n)
+}
+
 /// Approximate crown radius (m) of a tree from its intent, without growing it (canopy shade, ADR-037).
 pub fn crown_radius(t: &TreeIntent) -> f32 {
     let p = params(t.species);
@@ -765,18 +772,33 @@ pub fn grow_tree(t: &TreeIntent, ground: &dyn Fn(f32, f32) -> f32) -> TreeModel 
             seed,
         });
     }
-    // Litter: a disc under the crown, denser toward the trunk, on the actual ground (ADR-037).
+    // Litter (ADR-037, patchy since ADR-043): drifts where the floor patches are, a sprinkle elsewhere, thinning
+    // toward the crown's rim and gathering in small clumps; on the actual ground.
     let lr = crown_radius(t) * 1.05;
     let count = ((std::f32::consts::PI * lr * lr) * 16.0 * health).min(2200.0) as usize;
     let mut litter = Vec::with_capacity(count);
     let lean_off = lean * Vec3::new(0.0, h * 0.5, 0.0) - Vec3::new(0.0, h * 0.5, 0.0);
-    for _ in 0..count {
+    let mut tries = 0;
+    while litter.len() < count && tries < count * 4 {
+        tries += 1;
         let a = rng.range(0.0, std::f32::consts::TAU);
-        let r = rng.f32().powf(0.7) * lr;
-        let x = t.at[0] + lean_off.x + a.cos() * r;
-        let z = t.at[1] + lean_off.z + a.sin() * r;
-        litter.push(LitterLeaf { pos: [x, ground(x, z) + 0.025, z], species: t.species.index() });
+        let r = rng.f32().sqrt() * lr;
+        let (mut x, mut z) = (t.at[0] + lean_off.x + a.cos() * r, t.at[1] + lean_off.z + a.sin() * r);
+        let keep = (0.12 + 0.88 * floor_patch(x, z)) * (1.0 - 0.6 * (r / lr).powi(2));
+        if rng.f32() >= keep {
+            continue;
+        }
+        // Clumps: a few leaves land together.
+        let clump = 1 + (rng.f32() * 3.0) as usize;
+        for _ in 0..clump {
+            // Resting on the short grass of the leafy patches.
+            let lift = 0.025 + 0.05 * floor_patch(x, z) * rng.f32();
+            litter.push(LitterLeaf { pos: [x, ground(x, z) + lift, z], species: t.species.index() });
+            x += rng.jitter(0.12);
+            z += rng.jitter(0.12);
+        }
     }
+    litter.truncate(count);
     // Merged crown mass: the clusters' bounding ellipsoid (centre = box centre, radii include the cluster radii).
     let mut mass =
         TreeMass { base_y, species: t.species.index(), seed: t.seed ^ 0x3a55, ..TreeMass::default() };

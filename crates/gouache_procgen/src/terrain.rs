@@ -187,7 +187,9 @@ impl Heightfield {
         let mut c = terrain_color(spec, [wx, wz], slope, curv, self.h[z * self.n + x], rock, paint);
         // Forest floor under crowns (ADR-037): leaf mould, darker and browner than the meadow (rock and paths keep
         // their own colours: they are already in `c` and the mould only tints).
-        let shade = self.canopy.get(z * self.n + x).copied().unwrap_or(0.0) * (1.0 - rock.amount);
+        let shade = self.canopy.get(z * self.n + x).copied().unwrap_or(0.0)
+            * (1.0 - rock.amount)
+            * crate::tree::floor_patch(wx, wz);
         if shade > 0.0 {
             let mould = [spec.dirt[0] * 0.62, spec.dirt[1] * 0.56, spec.dirt[2] * 0.44];
             let k = 0.7 * shade;

@@ -113,8 +113,10 @@ impl Heightfield {
         let paint: f32 = self.paint.get(z * self.n + x).map_or(0.0, |p| p.iter().sum());
         let pad = pads.iter().map(|(fp, m)| fp.coverage(wx, wz, *m)).fold(0.0, f32::max);
         let [height, brushed] = self.grass.get(z * self.n + x).copied().unwrap_or([1.0, 1.0]);
-        let shade = self.canopy.get(z * self.n + x).copied().unwrap_or(0.0);
-        let height = height * (1.0 - 0.8 * shade);
+        // Under crowns the grass stays, thinner and a little shorter where the leaf-mould patches are (ADR-043).
+        let shade =
+            self.canopy.get(z * self.n + x).copied().unwrap_or(0.0) * crate::tree::floor_patch(wx, wz);
+        let height = height * (1.0 - 0.82 * shade);
         let keep = [
             1.0 - smoothstep(g.rock_fade[0], g.rock_fade[1], rock_max),
             1.0 - rock.path,
@@ -123,7 +125,7 @@ impl Heightfield {
             1.0 - paint.min(1.0),
             1.0 - pad,
             brushed,
-            1.0 - 0.9 * shade,
+            1.0 - 0.85 * shade,
         ];
         let density = keep.iter().map(|k| k.clamp(0.0, 1.0)).product();
         let c = self.vertex(spec, x, z).color;
@@ -194,8 +196,11 @@ impl Heightfield {
         let mut out = Vec::with_capacity((x1 - x0 + 1) * (z1 - z0 + 1));
         for z in z0..=z1 {
             for x in x0..=x1 {
-                let shade = self.canopy.get(z * self.n + x).copied().unwrap_or(0.0);
-                let h = self.grass.get(z * self.n + x).map_or(1.0, |g| g[0]) * (1.0 - 0.8 * shade);
+                let wx = self.origin[0] + x as f32 * self.cell;
+                let wz = self.origin[1] + z as f32 * self.cell;
+                let shade = self.canopy.get(z * self.n + x).copied().unwrap_or(0.0)
+                    * crate::tree::floor_patch(wx, wz);
+                let h = self.grass.get(z * self.n + x).map_or(1.0, |g| g[0]) * (1.0 - 0.82 * shade);
                 let wx = self.origin[0] + x as f32 * self.cell;
                 let wz = self.origin[1] + z as f32 * self.cell;
                 let (m, d, p) = self.grass_climate(&spec.grass_field, x, z, wx, wz);
