@@ -322,7 +322,7 @@ fn terrain_color(
         // Only the cracks between slabs show this: deep, shadowed stone (a lighter tone reads as grout: critic 5).
         let stone = [spec.rock[0] * 0.42, spec.rock[1] * 0.42, spec.rock[2] * 0.40];
         c = mix3(c, stone, under);
-        c = mix3(c, mud, rock.shore * 0.6);
+        c = mix3(c, mud, rock.shore * 0.35);
     } else {
         let jag = fbm2(x * 0.12, z * 0.12, spec.seed ^ 0x2b, 3, 2.0, 0.5) * 0.08;
         c = mix3(c, spec.rock, smoothstep(0.22 + jag, 0.38 + jag, slope));

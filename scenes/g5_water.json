@@ -39,7 +39,6 @@
    "edge_noise_deg": 3.0,
    "noise_freq": 0.15,
    "shore_width": 3.0,
-   "shore_amount": 1.0,
    "query_threshold": 0.3,
    "seed": 1,
    "extent": 90.0
@@ -465,7 +464,7 @@
     "floor": -1.5,
     "water": -0.5
    },
-   "radius": 5.0,
+   "radius": 7.0,
    "strength": 0.4,
    "dabs": [
     [
@@ -593,7 +592,7 @@
      9.0
     ]
    ],
-   "hardness": 0.5
+   "hardness": 0.3
   },
   {
    "brush": {
@@ -601,7 +600,7 @@
     "floor": -1.2,
     "water": -0.45
    },
-   "radius": 3.0,
+   "radius": 4.5,
    "strength": 0.4,
    "dabs": [
     [
@@ -1049,7 +1048,7 @@
      15.050391
     ]
    ],
-   "hardness": 0.5
+   "hardness": 0.15
   },
   {
    "brush": {

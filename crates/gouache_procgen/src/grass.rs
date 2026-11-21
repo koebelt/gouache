@@ -36,7 +36,7 @@ impl Default for GrassSpec {
         Self {
             enabled: true,
             rock_fade: [0.6, 0.9],
-            shore_thin: 0.7,
+            shore_thin: 0.3,
             extent: 90.0,
             moist_reach: 7.0,
             path_reach: 1.5,

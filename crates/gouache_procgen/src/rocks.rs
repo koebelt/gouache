@@ -24,10 +24,8 @@ pub struct RockSpec {
     pub edge_noise_deg: f32,
     /// Boundary noise frequency (1/m).
     pub noise_freq: f32,
-    /// Shore band width around water (m).
+    /// Shore band width around water (m): muddy, thinner grass (not rock: banks are rock only where steep, ADR-059).
     pub shore_width: f32,
-    /// Rock amount in the shore band.
-    pub shore_amount: f32,
     /// Mask amount above which a point counts as rock for placement queries.
     pub query_threshold: f32,
     /// Noise seed (rock boundary wobble).
@@ -45,7 +43,6 @@ impl Default for RockSpec {
             edge_noise_deg: 3.0,
             noise_freq: 0.15,
             shore_width: 3.0,
-            shore_amount: 1.0,
             query_threshold: 0.3,
             seed: 1,
             extent: 90.0,
@@ -203,7 +200,8 @@ impl Heightfield {
         let n = fbm2(x * spec.noise_freq, z * spec.noise_freq, spec.seed ^ 0x0c0c, 3, 2.0, 0.5);
         let a = self.slope_deg_at(x, z) + n * spec.edge_noise_deg;
         let steep = smooth(spec.rock_angle_deg - spec.edge_deg, spec.rock_angle_deg + spec.edge_deg, a);
-        let amount = steep.max(shore * spec.shore_amount).clamp(0.0, 1.0) * (1.0 - path) * (1.0 - water);
+        // Banks are rock only where they are steep, like any ground (ADR-059); the pond floor never is.
+        let amount = steep * (1.0 - path) * (1.0 - water.max(submerged));
         RockSample { amount, path, shore: shore * (1.0 - path), water, submerged, wet }
     }
 
@@ -289,11 +287,13 @@ mod tests {
     }
 
     #[test]
-    fn shore_band_is_rocky_near_level_only() {
+    fn gentle_banks_are_not_rock() {
         let mut hf = Heightfield::flat(81, 0.5, [-20.0, -20.0]);
         hf.features.water.push(WaterIntent { center: [0.0, 0.0], radius: 5.0, level: 0.2 });
         let spec = RockSpec { edge_noise_deg: 0.0, ..Default::default() };
-        assert!(hf.rock_at(&spec, 5.5, 0.0).amount > 0.5, "bank");
+        let bank = hf.rock_at(&spec, 5.5, 0.0);
+        assert_eq!(bank.amount, 0.0, "a flat bank is mud, not rock");
+        assert!(bank.shore > 0.5);
         assert_eq!(hf.rock_at(&spec, 0.0, 0.0).amount, 0.0, "inside water");
         assert_eq!(hf.rock_at(&spec, 12.0, 0.0).amount, 0.0, "far from water");
     }

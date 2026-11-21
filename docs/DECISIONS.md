@@ -1024,3 +1024,20 @@ timestamps overlap on Apple GPUs (ADR-055). `GOUACHE_WATER=0` leaves water out o
 **Not yet.** Floating leaves, lily pads, reeds in water, ducks, rivers/flow maps, cascades, editor water-level
 handle, water visible live during a pond stroke (discs register at stroke end), the SDF march (96 steps) for every
 off-screen reflection.
+
+## ADR-059 Banks are rock only where steep; pond pits with gentle banks; non-repeating ripples (accepted, 2026-11-21)
+**Context.** User on stage 1: "a pond shouldn't be forcefully surrounded by rocks"; "water shouldn't be limited to
+ponds, the goal is rivers and waterfalls"; "the water surface has repeating patterns".
+**Decision.** (1) The shore band no longer adds rock (`RockSpec::shore_amount` removed, also from the scene files):
+banks follow the same rule as all ground — rock only past 35° — and the band only muddies them (mud 0.6 → 0.35,
+grass thinning 0.7 → 0.3). Submerged ground never carries rock slabs. (2) Pond pits use `pond_bank` (t² from the
+rim to the flat core) instead of smootherstep: gentle at the rim where the waterline falls, steep under water. The
+editor's default pond (8 m, 1.5 m deep, core 0.5) keeps its bank under ~24°; narrow deep ponds still get rock walls
+by the slope rule. Replays of existing pond strokes change shape (test content only; `g5_water` strokes widened to
+natural proportions). (3) Ripples: a sum of 7 sine trains tiled visibly → 4 octaves of drifting, evolving value
+noise, each rotated by the golden angle and scaled ×2.13 (no lattice alignment, no period), slopes by central
+differences. Waterline foam removed (it read as a bright rim; foam returns with fast water) and the stylised
+reflectance floor fades in over the first 5 cm of depth. (4) Still frames hold the shader clock like the foliage wind:
+shots show one crisp moment of the ripples instead of 1.6 s averaged.
+**Evidence.** docs/shots/g5/stage1b_banks_ripples.png (g5_pond | g5_pond_low).
+**Next.** Rivers and waterfalls (ADR-060).

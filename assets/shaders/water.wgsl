@@ -71,32 +71,35 @@ fn project(p: vec3<f32>, vp: mat4x4<f32>) -> vec3<f32> {
     return vec3(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5, c.w);
 }
 
-// Ripple slope (d height / dx, d height / dz) at `xz`, waves narrower than ~3 footprints faded out.
-fn ripple_slope(xz: vec2<f32>, t: f32, footprint: f32) -> vec2<f32> {
-    var s = vec2(0.0);
-    // Wavelengths 1.6 m → 0.12 m; directions fan around a slow prevailing breeze.
-    for (var i = 0u; i < 7u; i++) {
+// Ripple height (m) at `xz`: four octaves of drifting, slowly evolving value noise, each octave rotated by an
+// irrational angle and scaled by a non-integer factor, so neither the lattice nor any wave train repeats (a sum of
+// sines tiled visibly, ADR-059). Octaves smaller than ~3 footprints fade out (no shimmer at distance).
+fn ripple_height(xz: vec2<f32>, t: f32, footprint: f32) -> f32 {
+    var h = 0.0;
+    var freq = 0.9;
+    var amp = 0.016;
+    for (var i = 0u; i < 4u; i++) {
         let fi = f32(i);
-        let lambda = 1.6 * pow(0.65, fi);
-        let k = 2.0 * PI / lambda;
-        let ang = 0.6 + fi * 2.39996 + 0.35 * sin(fi * 1.7);
-        let d = vec2(cos(ang), sin(ang));
-        let omega = sqrt(9.81 * k);
-        // Steepness (amplitude × k) ~0.018 per wave: a calm pond that still mirrors the bank (ref 02).
-        let steep = 0.018 * mix(0.6, 1.0, min(fi / 2.0, 1.0));
-        let fade = 1.0 - smoothstep(lambda * 0.12, lambda * 0.35, footprint);
-        let ph = k * dot(d, xz) - omega * t + hash_f(i * 7919u) * 6.28318;
-        s += d * (steep * cos(ph) * fade);
+        let ang = 0.7 + fi * 2.39996;
+        let c = cos(ang);
+        let sn = sin(ang);
+        let q = vec2(c * xz.x - sn * xz.y, sn * xz.x + c * xz.y) * freq;
+        // Each octave drifts along its own direction and evolves in place (third noise axis).
+        let drift = vec2(0.35, 0.12) * t * (0.6 + 0.25 * fi);
+        let fade = 1.0 - smoothstep(0.12, 0.35, footprint * freq);
+        h += (vnoise3(vec3(q + drift, t * (0.25 + 0.1 * fi) + fi * 17.3)) - 0.5) * amp * fade;
+        freq *= 2.13;
+        amp *= 0.5;
     }
-    // Fine wind ripples: two value-noise octaves drifting downwind.
-    let q = xz * 5.0 + vec2(t * 0.35, t * 0.2);
-    let e = 0.05;
-    let n0 = vnoise3(vec3(q, t * 0.6));
-    let nx = vnoise3(vec3(q + vec2(e, 0.0), t * 0.6));
-    let nz = vnoise3(vec3(q + vec2(0.0, e), t * 0.6));
-    let fine = 1.0 - smoothstep(0.03, 0.08, footprint);
-    s += vec2(nx - n0, nz - n0) / e * 0.004 * fine;
-    return s;
+    return h;
+}
+
+// Ripple slope (d height / dx, d height / dz) by central differences.
+fn ripple_slope(xz: vec2<f32>, t: f32, footprint: f32) -> vec2<f32> {
+    let e = 0.02;
+    let hx = ripple_height(xz + vec2(e, 0.0), t, footprint) - ripple_height(xz - vec2(e, 0.0), t, footprint);
+    let hz = ripple_height(xz + vec2(0.0, e), t, footprint) - ripple_height(xz - vec2(0.0, e), t, footprint);
+    return vec2(hx, hz) / (2.0 * e);
 }
 
 // Sun visibility at the surface: four compare taps on the scene cascade (soft enough for a glint and the water's
@@ -248,7 +251,10 @@ fn fs(i: VsOut) -> FsOut {
     r = normalize(vec3(r.x, max(r.y, 0.02), r.z));
     let refl = reflection(p + n * 0.02, r, noise, sun, sun_rad);
     let ndv = max(dot(n, v), 1e-3);
-    let fres = mix(REFL_FLOOR, 1.0, F0 + (1.0 - F0) * pow(1.0 - ndv, 5.0));
+    // The stylised floor fades in over the first 5 cm of depth: a waterline without a bright reflective halo.
+    let depth_v = max(p.y - floor_w.y, 0.0);
+    let floor_k = REFL_FLOOR * smoothstep(0.0, 0.05, depth_v);
+    let fres = mix(floor_k, 1.0, F0 + (1.0 - F0) * pow(1.0 - ndv, 5.0));
 
     // ---- Sun glint (GGX, Schlick Fresnel; the sun disc is not in the reflected sky).
     let h = normalize(sun + v);
@@ -261,13 +267,7 @@ fn fs(i: VsOut) -> FsOut {
     // L = D·F·G / (4 n·l n·v) · E · n·l with G ≈ 1: the n·l cancels.
     let glint = sun_rad * d_ggx * fh / (4.0 * ndv) * step(1e-4, ndl) * vis * (1.0 - frame.night.y * 0.7);
 
-    // ---- Waterline: a faint broken foam line where the water is only centimetres deep.
-    let depth_v = max(p.y - floor_w.y, 0.0);
-    let foam_n = vnoise3(vec3(p.xz * 3.0, t * 0.3));
-    let foam = (1.0 - smoothstep(0.0, 0.03, depth_v)) * smoothstep(0.45, 0.8, foam_n) * 0.15;
-
     var color = below * (1.0 - fres) + refl * fres + glint;
-    color = mix(color, vec3(0.8) * in_light * 0.9, foam * f32(ground_ok));
 
     if (dbg == 0u || dbg == 5u) {
         color = apply_haze(color, p, sun, sun_rad);

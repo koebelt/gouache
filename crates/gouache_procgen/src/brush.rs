@@ -179,6 +179,15 @@ pub fn falloff_hard(d: f32, radius: f32, hardness: f32) -> f32 {
     t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
 }
 
+/// Pond pit profile (ADR-059): flat floor within `hardness * radius`, then a bank that is gentle at the rim and
+/// steepens toward the floor (t², t linear from rim to core). The waterline (≈ 35 % of the depth down) falls on the
+/// gentle part, so a default pond has a muddy bank, not a rock wall; the steep part is under water.
+pub fn pond_bank(d: f32, radius: f32, hardness: f32) -> f32 {
+    let inner = radius * hardness.clamp(0.0, 0.95);
+    let t = (1.0 - (d - inner) / (radius - inner).max(1e-4)).clamp(0.0, 1.0);
+    t * t
+}
+
 /// Resample a polyline at a fixed arc-length `spacing`, carrying `carry` (distance already travelled since the
 /// last emitted dab) across calls so an interactive stroke built from many short mouse moves produces exactly the
 /// same dabs as one long path. Returns the new dabs and the updated carry.
@@ -281,7 +290,10 @@ impl Heightfield {
                 let wx = self.origin[0] + x as f32 * self.cell;
                 let wz = self.origin[1] + z as f32 * self.cell;
                 let d = ((wx - c[0]).powi(2) + (wz - c[1]).powi(2)).sqrt();
-                let f = falloff_hard(d, r, stroke.hardness);
+                let f = match stroke.brush {
+                    BrushKind::Pond { .. } => pond_bank(d, r, stroke.hardness),
+                    _ => falloff_hard(d, r, stroke.hardness),
+                };
                 if f <= 0.0 {
                     continue;
                 }

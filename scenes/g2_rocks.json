@@ -34,7 +34,6 @@
       "edge_noise_deg": 3.0,
       "noise_freq": 0.15,
       "shore_width": 3.0,
-      "shore_amount": 1.0,
       "query_threshold": 0.3,
       "seed": 1,
       "extent": 90.0

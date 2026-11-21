@@ -2353,7 +2353,14 @@ impl Renderer {
             resolution: [w as f32, h as f32, 1.0 / w as f32, 1.0 / h as f32],
             jitter: [j[0], j[1], self.frame_index as f32, hyst],
             params: [look.exposure, look.gi_strength, look.ao_strength, look.sky_intensity],
-            params2: [look.bloom, look.contrast, look.saturation, time_s],
+            // Still frames hold the clock like the foliage wind (a crisp moment of the water ripples, not 1.6 s of them
+            // averaged); moving frames run it.
+            params2: [
+                look.bloom,
+                look.contrast,
+                look.saturation,
+                if still { self.wind_time } else { time_s },
+            ],
             gi_origin: v4(scene.gi.probe_origin, self.settings.probe_spacing),
             gi_dims: [scene.gi.probe_dims[0], scene.gi.probe_dims[1], scene.gi.probe_dims[2], self.gi_cursor],
             vol_origin: v4(scene.gi.vol_origin, scene.gi.vol_voxel),
