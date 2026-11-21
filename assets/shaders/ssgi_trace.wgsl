@@ -46,7 +46,7 @@ fn sky_radiance_dir(d: vec3<f32>) -> vec3<f32> {
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let half = vec2<u32>(textureDimensions(out_raw));
     var hp = gid.xy;
-    if (frame.debug.z != 1u) {
+    if (frame.post.z > 0.5) {
         hp.x = gid.x * 2u + ((gid.y + u32(frame.jitter.z)) & 1u);
     }
     if (any(hp >= half)) { return; }

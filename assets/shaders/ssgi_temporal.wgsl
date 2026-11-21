@@ -22,7 +22,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let px = min(hp * 2, res - 1);
     let depth = textureLoad(t_depth, px, 0);
     var raw = textureLoad(t_raw, hp, 0).rgb;
-    let skipped = frame.debug.z != 1u && ((u32(hp.x + hp.y) + u32(frame.jitter.z)) & 1u) == 1u;
+    let skipped = frame.post.z > 0.5 && ((u32(hp.x + hp.y) + u32(frame.jitter.z)) & 1u) == 1u;
     if (depth <= 0.0) {
         textureStore(out_hist, hp, vec4(0.0));
         textureStore(out_depth, hp, vec4(0.0));

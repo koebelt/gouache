@@ -52,7 +52,7 @@ crates/gouache_render    wgpu renderer: context, shader lib (#import + hot reloa
                          voxeliser), renderer (frame graph), frame (uniforms/camera), profiler (timestamps)
 crates/gouache_editor    winit window + bevy_ecs schedule (orbit camera), blit present (ADR-001 fallback)
 crates/gouache_cli       shot / contact / match (metrics.rs, matcher.rs) / golden / hash / bench / stability
-assets/shaders/          WGSL: common, atmosphere (sky gradient), sky_sh, shadow, gbuffer, half_geo,
+assets/shaders/          WGSL: common, atmosphere (sky gradient), sky_sh, shadow, gbuffer, half_geo, sun_shadow + shadow_filter (PCSS mask),
                          gi_common, sdf_common, gi_update (probes), ssao (GTAO), ssgi_trace/temporal/filter,
                          lighting, accumulate (TAA), exposure_reduce, bloom_down/up, tonemap (AgX), blit
                          grass_common/grass_spawn/grass/flowers, grass_push (push spring), wind_lines (post),

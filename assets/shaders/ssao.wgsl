@@ -53,7 +53,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let noise = ign(vec2<f32>(gid2) + frame.jitter.z * 5.588238);
     let jit = hash_f(gid2.x * 73856093u ^ gid2.y * 19349663u ^ u32(frame.jitter.z) * 83492791u);
 
-    let slices = select(MOVING_SLICES, SLICES, frame.debug.z == 1u);
+    let slices = select(SLICES, MOVING_SLICES, frame.post.z > 0.5);
     var vis = 0.0;
     var bent = vec3(0.0);
     for (var s = 0u; s < slices; s++) {

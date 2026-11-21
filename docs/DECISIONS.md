@@ -805,3 +805,23 @@ docs/shots/perf/adr044_motion_before_after.png (last orbit frame of `stability`,
 **Not yet.** Trees are now the largest cost (forest 1080p: canopy G-buffer 2.3 ms, canopy shadows 1.3 + 1.3 ms);
 the per-frame shadow copy (~0.3 ms per 4096² cascade) makes the cache a small loss on light scenes (G1 +0.2 ms);
 temporal upscaling (TAAU) instead of the spatial upscale; sculpting is CPU-bound at ~5 ms/frame.
+
+## ADR-045 Live-frame image stability: TAA un-jitter, denoised sun visibility (accepted, 2026-11-21)
+**Context.** User, after ADR-044: "the image is very grainy and even shaking a bit". Isolated with the `stability`
+static-camera run (live frames) and editor captures: none of ADR-044's renderer changes altered temporal noise
+(0.0090-0.0091 with each toggled off); both artefacts predate it and the 0.5 render scale doubled them on screen.
+1. *Shake*: the TAA reconstructs the sample's world position with the jittered inverse but reprojects with the
+   unjittered previous matrix, so even a still camera re-sampled its history at this frame's sub-pixel jitter: the
+   image random-walked by up to ~½ pixel.
+2. *Grain*: a regular screen-door pattern, gone only when the PCSS rotation noise is frozen (GTAO and SSGI noise
+   frozen: no change). 8+8 taps (4+4 on canopy) rotated by interleaved-gradient noise rely on TAA, which keeps only a
+   10 % live window: the pattern survived at a few % luminance. Still shots accumulate fully, so look-dev never saw it.
+**Decision.** (1) accumulate.wgsl shifts the history lookup back by the jitter. (2) PCSS moves out of lighting into
+`sun_shadow.wgsl` (r32float visibility per pixel); `shadow_filter.wgsl` denoises it on live frames with a 3×3 tent
+weighted by relative view depth (wider when grazing), normal similarity and material tag — IGN spreads the rotations
+evenly over any 3×3 — and passes still frames through, so shots are unchanged (ΔE ≤ 0.002). Lighting reads the result.
+`GOUACHE_MOVING_LITE=0` keeps still-frame GI/AO quality on live frames (ADR-044 A/B).
+**Result.** Live static-camera noise (1280×720): meadow 0.0091 → 0.0033, forest 0.0057 → 0.0017; orbit 0.0296 →
+0.0284; motion sharpness 0.92-0.94 → 0.90 (shadow blur). Lighting slot +0.5 ms (forest 2.1 ms), wall p50 unchanged.
+**Not yet.** A faint residue remains at render scale 0.5 (upscaled); temporal upsampling (TAAU) would resolve
+noise at window resolution.

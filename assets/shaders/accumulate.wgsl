@@ -56,7 +56,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let depth = textureLoad(t_depth, px, 0);
     let world = world_from_depth(uv, max(depth, 1e-7), frame.inv_view_proj);
     let pc = frame.prev_view_proj * vec4(world, 1.0);
-    let puv = vec2(pc.x / pc.w * 0.5 + 0.5, 0.5 - pc.y / pc.w * 0.5);
+    // `world` is this frame's jittered sample, whose unjittered screen position is the pixel centre minus the jitter;
+    // the history is unjittered (Halton offsets average out), so shift the lookup back by the jitter. Without this
+    // the history was re-sampled at a different sub-pixel offset every frame and the image wandered (ADR-045).
+    let puv = vec2(pc.x / pc.w * 0.5 + 0.5, 0.5 - pc.y / pc.w * 0.5) + vec2(frame.jitter.x, -frame.jitter.y) * 0.5;
     let still_cam = frame.debug.z == 1u;
     // Still camera: no reprojection (re-sampling every frame would blur cumulatively).
     let hist = select(sample_catmull_rom(puv), textureLoad(t_hist, px, 0).rgb, still_cam);

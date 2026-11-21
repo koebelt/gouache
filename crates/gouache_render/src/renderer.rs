@@ -37,6 +37,8 @@ pub struct RenderSettings {
     pub gi_mode: GiMode,
     /// Cache static shadow casters between frames (ADR-044); off re-renders every cascade every frame (A/B).
     pub shadow_cache: bool,
+    /// Cheaper GI/AO on live frames (ADR-044); off keeps still-frame quality always (`GOUACHE_MOVING_LITE=0`).
+    pub moving_lite: bool,
     /// Record per-pass GPU timestamps (read with `Renderer::gpu_timings`; reading stalls).
     pub profile: bool,
 }
@@ -74,6 +76,7 @@ impl Default for RenderSettings {
             gi_mode: GiMode::default(),
             profile: false,
             shadow_cache: std::env::var("GOUACHE_SHADOW_CACHE").map_or(true, |v| v != "0"),
+            moving_lite: std::env::var("GOUACHE_MOVING_LITE").map_or(true, |v| v != "0"),
         }
     }
 }
@@ -83,6 +86,9 @@ struct Targets {
     albedo: wgpu::TextureView,
     normal: wgpu::TextureView,
     ao: wgpu::TextureView,
+    /// Sun visibility: raw PCSS and denoised (ADR-045).
+    sun_raw: wgpu::TextureView,
+    sun: wgpu::TextureView,
     hdr: wgpu::TextureView,
     hist: [wgpu::TextureView; 2],
     /// Lit surface radiance of the last frame (screen-space GI hit source).
@@ -168,6 +174,9 @@ struct Pipelines {
     shadow_reduce: wgpu::ComputePipeline,
     shadow_halve: wgpu::ComputePipeline,
     ssao: wgpu::ComputePipeline,
+    /// Sun visibility (PCSS) and its live-frame denoise (ADR-045).
+    sun_shadow: wgpu::ComputePipeline,
+    shadow_filter: wgpu::ComputePipeline,
     lighting: wgpu::ComputePipeline,
     accumulate: wgpu::ComputePipeline,
     tonemap: wgpu::ComputePipeline,
@@ -773,6 +782,8 @@ impl Renderer {
             albedo: view(&tex2d(d, "albedo", w, h, wgpu::TextureFormat::Rgba8UnormSrgb, rt)),
             normal: view(&tex2d(d, "normal", w, h, HDR, rt)),
             ao: half("ao", HDR),
+            sun_raw: view(&tex2d(d, "sun_raw", w, h, r32, st)),
+            sun: view(&tex2d(d, "sun", w, h, r32, st)),
             hdr: view(&tex2d(d, "hdr", w, h, HDR, st)),
             hist: [view(&tex2d(d, "hist0", w, h, HDR, st)), view(&tex2d(d, "hist1", w, h, HDR, st))],
             ldr_view: view(&ldr),
@@ -1366,6 +1377,8 @@ impl Renderer {
             shadow_reduce: compute(lib, "shadow_reduce.wgsl")?,
             shadow_halve: compute(lib, "shadow_halve.wgsl")?,
             ssao: compute(lib, "ssao.wgsl")?,
+            sun_shadow: compute(lib, "sun_shadow.wgsl")?,
+            shadow_filter: compute(lib, "shadow_filter.wgsl")?,
             lighting: compute(lib, "lighting.wgsl")?,
             accumulate: compute(lib, "accumulate.wgsl")?,
             tonemap: compute(lib, "tonemap.wgsl")?,
@@ -2049,6 +2062,7 @@ impl Renderer {
         } else {
             self.settings.gi_hysteresis
         };
+        let lite = !still && self.settings.moving_lite;
         let u = FrameUniforms {
             view_proj: vp.to_cols_array_2d(),
             inv_view_proj: inv.to_cols_array_2d(),
@@ -2080,7 +2094,8 @@ impl Renderer {
             post: [
                 look.sunlit_exposure_stops,
                 Vec3::from(cam.eye).distance(Vec3::from(cam.target)),
-                0.0,
+                // Cheaper GTAO / checkerboard SSGI on live frames (ADR-044).
+                if lite { 1.0 } else { 0.0 },
                 0.0,
             ],
             brush: self.brush.map_or([0.0; 4], |b| [b[0], b[1], b[2], 1.0]),
@@ -3043,7 +3058,7 @@ impl Renderer {
             p.set_pipeline(&self.pipes.ssgi_trace);
             p.set_bind_group(0, &trace, &[]);
             // Moving: a checkerboard half of the pixels, packed two per row pair (ssgi_trace.wgsl, ADR-044).
-            let trace_x = if still { half_groups.0 } else { w.div_ceil(2).div_ceil(2).div_ceil(8) };
+            let trace_x = if !lite { half_groups.0 } else { w.div_ceil(2).div_ceil(2).div_ceil(8) };
             p.dispatch_workgroups(trace_x, half_groups.1, 1);
             p.set_pipeline(&self.pipes.ssgi_temporal);
             p.set_bind_group(0, &temporal, &[]);
@@ -3054,34 +3069,57 @@ impl Renderer {
                 p.dispatch_workgroups(half_groups.0, half_groups.1, 1);
             }
         }
-        // Lighting.
+        // Sun visibility (PCSS) → live-frame denoise → lighting (ADR-045); timed together in the lighting slot.
         {
+            let tv = wgpu::BindingResource::TextureView;
+            let sbg = self.bind(
+                d,
+                &self.pipes.sun_shadow.get_bind_group_layout(0),
+                &[
+                    ub.clone(),
+                    tv(&t.depth),
+                    tv(&t.normal),
+                    tv(&self.shadow_view),
+                    wgpu::BindingResource::Sampler(&self.s_shadow),
+                    tv(&self.shadow_near_view),
+                    tv(self.shadow_min_view[0].last().expect("chain")),
+                    tv(self.shadow_min_view[1].last().expect("chain")),
+                    tv(&t.sun_raw),
+                ],
+            );
+            let fbg = self.bind(
+                d,
+                &self.pipes.shadow_filter.get_bind_group_layout(0),
+                &[ub.clone(), tv(&t.sun_raw), tv(&t.depth), tv(&t.normal), tv(&t.sun)],
+            );
             let bg = self.bind(
                 d,
                 &self.pipes.lighting.get_bind_group_layout(0),
                 &[
                     ub.clone(),
-                    wgpu::BindingResource::TextureView(&t.depth),
-                    wgpu::BindingResource::TextureView(&t.albedo),
-                    wgpu::BindingResource::TextureView(&t.normal),
-                    wgpu::BindingResource::TextureView(&self.shadow_view),
-                    wgpu::BindingResource::Sampler(&self.s_shadow),
-                    wgpu::BindingResource::TextureView(&t.ao),
+                    tv(&t.depth),
+                    tv(&t.albedo),
+                    tv(&t.normal),
+                    tv(&t.sun),
+                    tv(&t.ao),
                     self.sky_buf.as_entire_binding(),
                     scene.gi.probes.as_entire_binding(),
-                    wgpu::BindingResource::TextureView(&t.hdr),
-                    wgpu::BindingResource::TextureView(&t.gi_filt[1]),
-                    wgpu::BindingResource::TextureView(&t.radiance),
-                    wgpu::BindingResource::TextureView(&t.gi_geo),
-                    wgpu::BindingResource::TextureView(&self.shadow_near_view),
-                    wgpu::BindingResource::TextureView(self.shadow_min_view[0].last().expect("chain")),
-                    wgpu::BindingResource::TextureView(self.shadow_min_view[1].last().expect("chain")),
+                    tv(&t.hdr),
+                    tv(&t.gi_filt[1]),
+                    tv(&t.radiance),
+                    tv(&t.gi_geo),
                 ],
             );
             let mut p = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("lighting"),
                 timestamp_writes: self.profiler.as_ref().map(|p| p.compute(slot::LIGHTING)),
             });
+            p.set_pipeline(&self.pipes.sun_shadow);
+            p.set_bind_group(0, &sbg, &[]);
+            p.dispatch_workgroups(groups.0, groups.1, 1);
+            p.set_pipeline(&self.pipes.shadow_filter);
+            p.set_bind_group(0, &fbg, &[]);
+            p.dispatch_workgroups(groups.0, groups.1, 1);
             p.set_pipeline(&self.pipes.lighting);
             p.set_bind_group(0, &bg, &[]);
             p.dispatch_workgroups(groups.0, groups.1, 1);
