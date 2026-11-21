@@ -33,6 +33,8 @@ struct Frame {
     night: vec4<f32>,           // x star visibility, y 1 = moon is the primary light, z scotopic shift
     ground_fog: vec4<f32>,      // x density at reference height (1/m), y reference world y (m), z falloff (1/m)
     fog_tint: vec4<f32>,        // rgb linear tint on haze and the near-horizon backdrop
+    quality: vec4<f32>,         // x shadow denoise (0/1), y PCSS blocker taps, z PCSS filter taps, w GTAO slices (ADR-046)
+    quality2: vec4<f32>,        // x GTAO steps, y TAA live blend, z TAA live clamp (sigma), w TAA un-jitter (0/1)
 };
 
 // Two unshadowed art-directed fill lights (irradiance / pi, like the other diffuse terms).

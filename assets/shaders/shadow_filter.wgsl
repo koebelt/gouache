@@ -18,7 +18,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (any(px >= res)) { return; }
     let c = textureLoad(t_raw, px, 0).r;
     let depth = textureLoad(t_depth, px, 0);
-    if (frame.debug.z == 1u || depth <= 0.0) { textureStore(out_sun, px, vec4(c)); return; }
+    if (frame.quality.x < 0.5 || depth <= 0.0) { textureStore(out_sun, px, vec4(c)); return; }
     let zc = frame.camera_pos.w / depth;
     let nt = textureLoad(t_normal, px, 0);
     let n = normalize(nt.xyz);

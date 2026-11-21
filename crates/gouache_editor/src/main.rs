@@ -7,6 +7,9 @@
 //! · 0 grass height/density · [ ] or Shift+wheel: radius
 //! A "Terrain" panel (top-left) shows the same tools, sliders, undo/redo/save and frame time.
 //! Cmd/Ctrl+Z undo · Cmd/Ctrl+Shift+Z redo · Cmd/Ctrl+S save the scene · R reload shaders · T pause/resume the day.
+//! F2: render settings (presets, resolution, every quality trade-off, debug views, GPU timings; ADR-046), saved to
+//! `~/.config/gouache/editor_render.json`. `GOUACHE_RENDER_SCALE` / `GOUACHE_EDITOR_VSYNC=0` override them for a run;
+//! `GOUACHE_EDITOR_SETTINGS=1` opens the window at start.
 //! The time of day runs continuously (ADR-020); the "Time of day" panel section sets the hour, presets, day length,
 //! season, latitude and sun compass. `GOUACHE_EDITOR_TOD=t` starts paused at time t (0-1).
 //! When the camera stops, frames accumulate (converged GI/AA) and redraws pause after `IDLE_FRAMES`.
@@ -15,6 +18,7 @@
 
 mod panel;
 mod sculpt;
+mod settings;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -23,10 +27,11 @@ use std::time::Instant;
 use anyhow::{Context, Result};
 use bevy::ecs::prelude::{ResMut, Resource, Schedule, World};
 use glam::{Vec2, Vec3};
-use gouache_render::{GpuContext, RenderSettings, Renderer, ShaderLibrary};
+use gouache_render::{GpuContext, RenderSettings, Renderer, ShaderLibrary, ViewMode};
 use gouache_world::{Bookmark, CameraSpec, DayClock, Look, SceneDoc, TimeOfDay, load_json};
-use panel::{Action, Panel, Stats};
+use panel::{Action, Panel, RenderUi, Stats};
 use sculpt::{Sculptor, Tool, TreeMode};
+use settings::{RenderPrefs, Upscale};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, Modifiers, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -130,9 +135,19 @@ struct Running {
     config: wgpu::SurfaceConfiguration,
     ctx: GpuContext,
     renderer: Renderer,
-    /// Internal resolution / window resolution (ADR-044): the scene renders smaller and the present pass upscales.
-    render_scale: f32,
+    /// Render settings (ADR-046): scale, upscale, vsync, quality; saved when changed.
+    prefs: RenderPrefs,
+    /// Settings changed since the last save.
+    prefs_dirty: bool,
+    /// Render settings window shown (F2).
+    settings_open: bool,
+    /// Debug view and GPU pass timings (session only).
+    view: ViewMode,
+    profiling: bool,
+    gpu_timings: Vec<(&'static str, f64)>,
+    /// Present pipelines: sharp (Catmull-Rom) and soft (bilinear) upscale.
     blit: wgpu::RenderPipeline,
+    blit_soft: wgpu::RenderPipeline,
     /// Bilinear sampler for the upscaling present pass.
     blit_sampler: wgpu::Sampler,
     shaders: ShaderLibrary,
@@ -168,6 +183,11 @@ struct EditorApp {
     error: Option<anyhow::Error>,
 }
 
+/// Present mode for the vsync setting.
+fn present_mode(vsync: bool) -> wgpu::PresentMode {
+    if vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync }
+}
+
 /// Lowest render scale (panel slider and GOUACHE_RENDER_SCALE).
 const MIN_RENDER_SCALE: f32 = 0.25;
 
@@ -180,6 +200,7 @@ fn build_blit(
     device: &wgpu::Device,
     lib: &mut ShaderLibrary,
     format: wgpu::TextureFormat,
+    entry: &str,
 ) -> Result<wgpu::RenderPipeline> {
     let m = lib.module(device, "blit.wgsl")?;
     Ok(device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -196,7 +217,7 @@ fn build_blit(
         multisample: Default::default(),
         fragment: Some(wgpu::FragmentState {
             module: &m,
-            entry_point: Some("fs"),
+            entry_point: Some(entry),
             compilation_options: Default::default(),
             targets: &[Some(format.into())],
         }),
@@ -248,6 +269,15 @@ impl EditorApp {
             Box::new(window.clone()),
         ));
         let surface = instance.create_surface(window.clone()).context("creating surface")?;
+        // Render settings (ADR-046), with this run's environment overrides (not saved unless edited).
+        let mut prefs = RenderPrefs::load();
+        if let Some(s) = std::env::var("GOUACHE_RENDER_SCALE").ok().and_then(|v| v.parse::<f32>().ok()) {
+            prefs.render_scale = s;
+        }
+        if std::env::var("GOUACHE_EDITOR_VSYNC").is_ok_and(|v| v == "0") {
+            prefs.vsync = false;
+        }
+        prefs.render_scale = prefs.render_scale.clamp(MIN_RENDER_SCALE, 1.0);
         let ctx = GpuContext::from_instance(instance, Some(&surface))?;
         let size = window.inner_size();
         let (w, h) = (size.width.max(1), size.height.max(1));
@@ -261,13 +291,7 @@ impl EditorApp {
             format,
             width: w,
             height: h,
-            // GOUACHE_EDITOR_VSYNC=0 presents without waiting for vsync (measuring: frame times are not quantised to
-            // the display's refresh).
-            present_mode: if std::env::var("GOUACHE_EDITOR_VSYNC").is_ok_and(|v| v == "0") {
-                wgpu::PresentMode::AutoNoVsync
-            } else {
-                wgpu::PresentMode::AutoVsync
-            },
+            present_mode: present_mode(prefs.vsync),
             desired_maximum_frame_latency: 2,
             alpha_mode: caps.alpha_modes[0],
             view_formats: vec![],
@@ -279,16 +303,12 @@ impl EditorApp {
         let built = gouache_buildings::scene_build::build_with(&doc, hf.clone());
         let vol =
             gouache_render::volume::build_volume(Some(&built.heightfield), &built.volume_meshes(), 0.5, 384);
-        // Render scale (ADR-044): GOUACHE_RENDER_SCALE, else the window's logical resolution (half the pixels each way
-        // on a Retina display, full size on a 1× display); the present pass upscales.
-        let render_scale = std::env::var("GOUACHE_RENDER_SCALE")
-            .ok()
-            .and_then(|v| v.parse::<f32>().ok())
-            .unwrap_or(1.0 / window.scale_factor() as f32)
-            .clamp(MIN_RENDER_SCALE, 1.0);
-        let (rw, rh) = scaled(w, h, render_scale);
-        let mut renderer =
-            Renderer::new(&ctx, RenderSettings { width: rw, height: rh, ..Default::default() })?;
+        // Render scale (ADR-044): the scene renders at window × scale and the present pass upscales.
+        let (rw, rh) = scaled(w, h, prefs.render_scale);
+        let mut renderer = Renderer::new(
+            &ctx,
+            RenderSettings { width: rw, height: rh, quality: prefs.quality, ..Default::default() },
+        )?;
         renderer.set_scene(&ctx, &built.meshes, &vol);
         renderer.set_trees(&ctx, &built.trees);
         if let Some(rect) = gouache_buildings::scene_build::rock_rect(&doc, &hf) {
@@ -306,7 +326,8 @@ impl EditorApp {
             );
         }
         let mut shaders = ShaderLibrary::new(ShaderLibrary::default_root());
-        let blit = build_blit(&ctx.device, &mut shaders, format)?;
+        let blit = build_blit(&ctx.device, &mut shaders, format, "fs")?;
+        let blit_soft = build_blit(&ctx.device, &mut shaders, format, "fs_soft")?;
         let blit_sampler = ctx.device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("blit"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -329,8 +350,14 @@ impl EditorApp {
             config,
             ctx,
             renderer,
-            render_scale,
+            prefs,
+            prefs_dirty: false,
+            settings_open: std::env::var("GOUACHE_EDITOR_SETTINGS").is_ok_and(|v| v == "1"),
+            view: ViewMode::Lit,
+            profiling: false,
+            gpu_timings: Vec::new(),
             blit,
+            blit_soft,
             blit_sampler,
             shaders,
             world,
@@ -567,8 +594,8 @@ impl Running {
         let moved = self.world.resource::<CameraMoved>().0;
         let cam = self.world.resource::<OrbitCamera>().spec();
         let stats = Stats {
-            render_scale: self.render_scale,
             render_size: self.renderer.size(),
+            window_size: (self.config.width, self.config.height),
             frame_ms: self.cpu_ms,
             sculpt_ms: self.sculpt_ms,
             state: self.state_label,
@@ -583,6 +610,13 @@ impl Running {
             &mut self.look.wind,
             (time, &mut self.clock),
             &stats,
+            RenderUi {
+                prefs: &mut self.prefs,
+                open: &mut self.settings_open,
+                view: &mut self.view,
+                profiling: &mut self.profiling,
+                timings: &self.gpu_timings,
+            },
         );
         // Selected tree's settings edited in the panel apply live; the undo step lands when the slider is let go.
         let busy = self.panel.pointer_busy();
@@ -606,7 +640,7 @@ impl Running {
                         eprintln!("{e:#}");
                     }
                 }
-                Action::RenderScale(pct) => self.set_render_scale(pct as f32 / 100.0),
+                Action::RenderChanged => self.apply_render_prefs(),
             }
         }
         // Animated undo/redo: ease the changed heights in (rock inputs follow through `take_rock_rect`).
@@ -689,7 +723,10 @@ impl Running {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            p.set_pipeline(&self.blit);
+            p.set_pipeline(match self.prefs.upscale {
+                Upscale::CatmullRom => &self.blit,
+                Upscale::Bilinear => &self.blit_soft,
+            });
             p.set_bind_group(0, &bg, &[]);
             p.draw(0..3, 0..1);
         }
@@ -708,6 +745,17 @@ impl Running {
         }
         self.window.pre_present_notify();
         self.ctx.queue.present(frame);
+        // GPU pass timings for the settings screen (reading stalls: a few times a second only).
+        if self.profiling && self.frames.is_multiple_of(15) {
+            self.gpu_timings = self.renderer.gpu_timings(&self.ctx);
+        }
+        // Save edited render settings once no slider is held (not from smoke tests).
+        if self.prefs_dirty && !self.panel.pointer_busy() && self.exit_after.is_none() {
+            self.prefs_dirty = false;
+            if let Err(e) = self.prefs.save() {
+                eprintln!("{e:#}");
+            }
+        }
 
         let now = Instant::now();
         self.dt = (now - self.last_frame).as_secs_f32();
@@ -819,19 +867,34 @@ impl Running {
         self.config.width = w;
         self.config.height = h;
         self.surface.configure(&self.ctx.device, &self.config);
-        let (rw, rh) = scaled(w, h, self.render_scale);
+        let (rw, rh) = scaled(w, h, self.prefs.render_scale);
         self.renderer.resize(&self.ctx, rw, rh);
         self.wake();
     }
 
-    /// Change the render scale (panel slider): new internal targets, history restarts.
-    fn set_render_scale(&mut self, scale: f32) {
-        self.render_scale = scale.clamp(MIN_RENDER_SCALE, 1.0);
-        let (rw, rh) = scaled(self.config.width, self.config.height, self.render_scale);
+    /// Apply the render settings screen (ADR-046): scale (new targets, history restarts), vsync, quality, debug view,
+    /// GPU timings. Saving waits until no slider is held.
+    fn apply_render_prefs(&mut self) {
+        self.prefs.render_scale = self.prefs.render_scale.clamp(MIN_RENDER_SCALE, 1.0);
+        let (rw, rh) = scaled(self.config.width, self.config.height, self.prefs.render_scale);
         if (rw, rh) != self.renderer.size() {
             self.renderer.resize(&self.ctx, rw, rh);
             self.renderer.reset_history();
         }
+        let mode = present_mode(self.prefs.vsync);
+        if self.config.present_mode != mode {
+            self.config.present_mode = mode;
+            self.surface.configure(&self.ctx.device, &self.config);
+        }
+        self.renderer.set_quality(self.prefs.quality);
+        self.renderer.set_view(self.view);
+        if !self.renderer.set_profiling(&self.ctx, self.profiling) {
+            self.profiling = false;
+        }
+        if !self.profiling {
+            self.gpu_timings.clear();
+        }
+        self.prefs_dirty = true;
         self.wake();
     }
 }
@@ -939,13 +1002,18 @@ impl ApplicationHandler for EditorApp {
                     KeyCode::KeyG => r.sculptor.set_tool(Tool::Tree),
                     KeyCode::Delete | KeyCode::Backspace => r.sculptor.delete_selected(),
                     KeyCode::KeyT => r.clock.running = !r.clock.running,
+                    KeyCode::F2 => r.settings_open = !r.settings_open,
                     KeyCode::BracketLeft => r.sculptor.radius = (r.sculptor.radius / 1.15).max(1.0),
                     KeyCode::BracketRight => r.sculptor.radius = (r.sculptor.radius * 1.15).min(40.0),
                     KeyCode::KeyR => {
                         r.shaders.reset();
-                        match build_blit(&r.ctx.device, &mut r.shaders, r.config.format) {
-                            Ok(b) => r.blit = b,
-                            Err(e) => eprintln!("blit reload failed: {e:#}"),
+                        let fmt = r.config.format;
+                        match (
+                            build_blit(&r.ctx.device, &mut r.shaders, fmt, "fs"),
+                            build_blit(&r.ctx.device, &mut r.shaders, fmt, "fs_soft"),
+                        ) {
+                            (Ok(a), Ok(b)) => (r.blit, r.blit_soft) = (a, b),
+                            (Err(e), _) | (_, Err(e)) => eprintln!("blit reload failed: {e:#}"),
                         }
                     }
                     _ => {}

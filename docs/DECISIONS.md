@@ -825,3 +825,19 @@ evenly over any 3×3 — and passes still frames through, so shots are unchanged
 0.0284; motion sharpness 0.92-0.94 → 0.90 (shadow blur). Lighting slot +0.5 ms (forest 2.1 ms), wall p50 unchanged.
 **Not yet.** A faint residue remains at render scale 0.5 (upscaled); temporal upsampling (TAAU) would resolve
 noise at window resolution.
+
+## ADR-046 Render settings screen: presets + every speed/quality trade-off live (accepted, 2026-11-21)
+**Context.** User, after ADR-045: "I don't see any changes to the grain. Build a settings screen with presets and full
+control over what you're changing." The ADR-044/045 trade-offs were shader constants and env switches.
+**Decision.** `gouache_render::Quality` (serde) holds every knob: shadow cache, live shadow denoise, PCSS blocker /
+filter taps, GTAO slices while moving and steps, SSGI checkerboard, TAA live blend / clamp / jitter compensation,
+grass thinning spacing (0 = off), grass shadow caster share, wind line min width. They reach the shaders as uniforms
+(`Frame.quality`, `quality2`; `GrassUniforms.quality`); `Renderer::set_quality`, `set_view`, `set_profiling` change
+them at runtime. The editor's "Render settings" window (F2, or `GOUACHE_EDITOR_SETTINGS=1`) adds render scale,
+upscale filter (sharp Catmull-Rom / soft bilinear), vsync, debug views and live per-pass GPU timings, each with a
+tooltip saying what it costs and buys. Presets: Performance (50 %, 6+6 taps, thin at 6 px), **Balanced (default:
+75 %)**, Quality (100 %, full GI/AO live, thin at 3 px), Original (the engine before ADR-044/045 incl. the TAA wander,
+for A/B); any edit shows "Custom". Saved to `~/.config/gouache/editor_render.json` (`GOUACHE_EDITOR_PREFS`
+overrides; smoke tests never save). `Quality::default()` reproduces ADR-045 exactly (stills ΔE ≤ 0.002, live noise
+identical). The default render scale moves from 1 / scale_factor (50 % on Retina) to 75 %: at 50 % every noise and
+aliasing pixel is a 2×2 block on screen.

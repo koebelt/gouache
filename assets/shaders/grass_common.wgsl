@@ -15,13 +15,13 @@ struct GrassUniforms {
     wind3: vec4<f32>,   // wind lines: x amount 0..1, y brightness, z line count, w unused
     push: vec4<f32>,    // push field: origin x, origin z, texel (m), texels per side (0 = none)
     season: vec4<f32>,  // season weights: spring, summer, autumn, winter (ADR-031)
+    quality: vec4<f32>, // x min blade spacing (px, 0 = off), y min shadow caster share, z wind line min width (px)
 };
 
 // Shadow casting thins with on-screen size (ADR-044): every plant taller than CAST_PX_FULL px casts; smaller ones
-// cast with probability ∝ their size (at least CAST_MIN) and the caller widens the survivors by 1/p, so the shadowed
-// share of the field (the depth of a far meadow) stays while far fewer blades are drawn into the map.
+// cast with probability ∝ their size (at least gu.quality.y, ADR-046) and the caller widens the survivors by 1/p, so
+// the shadowed share of the field (the depth of a far meadow) stays while far fewer blades are drawn into the map.
 const CAST_PX_FULL: f32 = 40.0;
-const CAST_MIN: f32 = 0.25;
 
 // Cast probability of a plant (0 = skip it: its hash fell outside), else the kept share p in [CAST_MIN, 1].
 fn cast_share(base: vec3<f32>, height: f32, seed: u32) -> f32 {
@@ -29,7 +29,7 @@ fn cast_share(base: vec3<f32>, height: f32, seed: u32) -> f32 {
     let pt = frame.view_proj * vec4(base + vec3(0.0, height, 0.0), 1.0);
     if (pb.w <= 0.0 || pt.w <= 0.0) { return 1.0; }
     let px = abs(pt.y / pt.w - pb.y / pb.w) * frame.resolution.y * 0.5;
-    let p = clamp(px / CAST_PX_FULL, CAST_MIN, 1.0);
+    let p = clamp(px / CAST_PX_FULL, gu.quality.y, 1.0);
     return select(0.0, p, g01(ghash(seed ^ 0xca57u)) < p);
 }
 

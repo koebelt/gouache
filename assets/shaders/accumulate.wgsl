@@ -59,7 +59,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     // `world` is this frame's jittered sample, whose unjittered screen position is the pixel centre minus the jitter;
     // the history is unjittered (Halton offsets average out), so shift the lookup back by the jitter. Without this
     // the history was re-sampled at a different sub-pixel offset every frame and the image wandered (ADR-045).
-    let puv = vec2(pc.x / pc.w * 0.5 + 0.5, 0.5 - pc.y / pc.w * 0.5) + vec2(frame.jitter.x, -frame.jitter.y) * 0.5;
+    let puv = vec2(pc.x / pc.w * 0.5 + 0.5, 0.5 - pc.y / pc.w * 0.5)
+        + vec2(frame.jitter.x, -frame.jitter.y) * 0.5 * frame.quality2.w;
     let still_cam = frame.debug.z == 1u;
     // Still camera: no reprojection (re-sampling every frame would blur cumulatively).
     let hist = select(sample_catmull_rom(puv), textureLoad(t_hist, px, 0).rgb, still_cam);
@@ -79,10 +80,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let sigma = sqrt(max(m2 / 9.0 - m1 * m1, vec3(0.0)));
     // Still camera accumulates freely (true average); moving camera clamps tightly.
     let still = still_cam;
-    let k = select(1.25, 64.0, still);
+    let k = select(frame.quality2.z, 64.0, still);
     let hc = clamp(to_ycocg(hist), m1 - k * sigma, m1 + k * sigma);
     let off = !still && (any(puv < vec2(0.0)) || any(puv > vec2(1.0)));
-    var alpha = select(0.1, 1.0 / f32(n + 1u), still);
+    var alpha = select(frame.quality2.y, 1.0 / f32(n + 1u), still);
     if (off) { alpha = 1.0; }
     let outc = mix(from_ycocg(hc), cur, alpha);
     textureStore(out_hist, px, vec4(outc, 1.0));

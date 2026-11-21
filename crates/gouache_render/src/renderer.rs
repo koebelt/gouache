@@ -9,6 +9,7 @@ use wgpu::util::DeviceExt;
 
 use crate::frame::{FrameUniforms, ViewMode, camera_view_proj, jitter, sun_view_proj_dir, v4};
 use crate::profiler::{GpuProfiler, slot};
+use crate::quality::Quality;
 use crate::volume::{SceneVolume, f32_to_f16};
 use crate::{GpuContext, RenderError, ShaderLibrary};
 
@@ -35,10 +36,8 @@ pub struct RenderSettings {
     pub view: ViewMode,
     /// Primary diffuse GI technique.
     pub gi_mode: GiMode,
-    /// Cache static shadow casters between frames (ADR-044); off re-renders every cascade every frame (A/B).
-    pub shadow_cache: bool,
-    /// Cheaper GI/AO on live frames (ADR-044); off keeps still-frame quality always (`GOUACHE_MOVING_LITE=0`).
-    pub moving_lite: bool,
+    /// Quality trade-offs (ADR-046); change at runtime with `Renderer::set_quality`.
+    pub quality: Quality,
     /// Record per-pass GPU timestamps (read with `Renderer::gpu_timings`; reading stalls).
     pub profile: bool,
 }
@@ -75,8 +74,7 @@ impl Default for RenderSettings {
             view: ViewMode::Lit,
             gi_mode: GiMode::default(),
             profile: false,
-            shadow_cache: std::env::var("GOUACHE_SHADOW_CACHE").map_or(true, |v| v != "0"),
-            moving_lite: std::env::var("GOUACHE_MOVING_LITE").map_or(true, |v| v != "0"),
+            quality: Quality::from_env(),
         }
     }
 }
@@ -372,6 +370,8 @@ struct GrassUniforms {
     wind3: [f32; 4],
     push: [f32; 4],
     season: [f32; 4],
+    /// Quality (ADR-046): x min blade spacing (px, 0 = off), y min shadow caster share, z wind line min width (px).
+    quality: [f32; 4],
 }
 
 /// Push field uniforms (must match `PushUniforms` in grass_push.wgsl).
@@ -1404,6 +1404,35 @@ impl Renderer {
         Ok(true)
     }
 
+    /// Current quality settings.
+    pub fn quality(&self) -> Quality {
+        self.settings.quality
+    }
+
+    /// Change the quality settings (takes effect next frame; temporal history keeps running).
+    pub fn set_quality(&mut self, q: Quality) {
+        self.settings.quality = q;
+    }
+
+    /// Debug view.
+    pub fn set_view(&mut self, view: ViewMode) {
+        if self.settings.view != view {
+            self.settings.view = view;
+            self.accum = 0;
+        }
+    }
+
+    /// Turn per-pass GPU timestamps on or off (read with `gpu_timings`; reading stalls, and profiling splits foliage
+    /// and trees into extra passes). Returns false when the device has no timestamp queries.
+    pub fn set_profiling(&mut self, ctx: &GpuContext, on: bool) -> bool {
+        if on && self.profiler.is_none() {
+            self.profiler = GpuProfiler::new(&ctx.device, &ctx.queue);
+        } else if !on {
+            self.profiler = None;
+        }
+        self.profiler.is_some() == on
+    }
+
     /// Output size.
     pub fn size(&self) -> (u32, u32) {
         (self.settings.width, self.settings.height)
@@ -2062,7 +2091,9 @@ impl Renderer {
         } else {
             self.settings.gi_hysteresis
         };
-        let lite = !still && self.settings.moving_lite;
+        let q = &self.settings.quality;
+        // Checkerboard SSGI on live frames only (ADR-044).
+        let lite = !still && q.ssgi_checkerboard;
         let u = FrameUniforms {
             view_proj: vp.to_cols_array_2d(),
             inv_view_proj: inv.to_cols_array_2d(),
@@ -2109,6 +2140,18 @@ impl Renderer {
                 0.0,
             ],
             fog_tint: v4(srgb_to_linear(look.fog_tint), 0.0),
+            quality: [
+                if !still && q.shadow_denoise { 1.0 } else { 0.0 },
+                q.pcss_blocker_taps.clamp(1, 32) as f32,
+                q.pcss_filter_taps.clamp(1, 32) as f32,
+                if still { 3.0 } else { q.gtao_slices_moving.clamp(1, 4) as f32 },
+            ],
+            quality2: [
+                q.gtao_steps.clamp(2, 16) as f32,
+                q.taa_blend.clamp(0.02, 0.5),
+                q.taa_clamp.clamp(0.5, 4.0),
+                if q.taa_unjitter { 1.0 } else { 0.0 },
+            ],
         };
         ctx.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&u));
         // The near cascade renders with the same shaders through a copy of the frame uniforms.
@@ -2295,6 +2338,12 @@ impl Renderer {
                 lod: [gl.lod_full * zoom, gl.lod_end * zoom, side as f32, GRASS_CAP as f32],
                 flowers: [gl.flower_spacing, gl.flowers, gl.flower_size * zoom.sqrt(), FLOWER_CAP as f32],
                 fsize: [gl.flower_stem[0], gl.flower_stem[1], fside as f32, px_per_m],
+                quality: [
+                    self.settings.quality.grass_spacing_px.max(0.0),
+                    self.settings.quality.grass_shadow_share.clamp(0.05, 1.0),
+                    self.settings.quality.wind_line_min_px.max(0.0),
+                    0.0,
+                ],
             };
             ctx.queue.write_buffer(&g.uniforms, 0, bytemuck::bytes_of(&u));
             // Indirect args: 9 strip vertices per near blade, 5 per far blade, 138 per flower (flowers.wgsl); the spawn
@@ -2448,7 +2497,7 @@ impl Renderer {
                 layered,
             };
             let ub = fbuf.as_entire_binding();
-            if self.shadow_key[cascade] != Some(key) || !self.settings.shadow_cache {
+            if self.shadow_key[cascade] != Some(key) || !self.settings.quality.shadow_cache {
                 self.shadow_key[cascade] = Some(key);
                 *refreshed = true;
                 let target = if layered { &self.shadow_static[cascade] } else { live };

@@ -15,10 +15,8 @@
 @group(0) @binding(7) var t_shadow_near_min: texture_2d<f32>;
 @group(0) @binding(8) var out_sun: texture_storage_2d<r32float, write>;
 
-// PCSS taps per frame. Taps rotate every frame and TAA accumulates them (TG also accumulates its screen
-// shadows temporally), so a few per frame suffice; 12 + 16 cost ~2.2 ms at 1080p on an M5 Pro.
-const PCSS_BLOCKER_TAPS: u32 = 8u;
-const PCSS_FILTER_TAPS: u32 = 8u;
+// PCSS taps per frame (frame.quality.yz, ADR-046; default 8 + 8). Taps rotate every frame and TAA accumulates them,
+// so a few per frame suffice; 12 + 16 cost ~2.2 ms at 1080p on an M5 Pro.
 
 fn vogel(i: u32, n: u32, rot: f32) -> vec2<f32> {
     let r = sqrt((f32(i) + 0.5) / f32(n));
@@ -53,8 +51,10 @@ fn pcss(tex: texture_depth_2d, tmin: texture_2d<f32>, vp: mat4x4<f32>, size: f32
     var blockers = 0.0;
     var bsum = 0.0;
     // Canopy pixels (soft, lifted self-shadow, ADR-040) take half the taps: low-frequency, TAA averages (ADR-042).
-    let nb = select(PCSS_BLOCKER_TAPS, PCSS_BLOCKER_TAPS / 2u, canopy_soft);
-    let nf = select(PCSS_FILTER_TAPS, PCSS_FILTER_TAPS / 2u, canopy_soft);
+    let bt = u32(frame.quality.y);
+    let ft = u32(frame.quality.z);
+    let nb = select(bt, max(bt / 2u, 1u), canopy_soft);
+    let nf = select(ft, max(ft / 2u, 1u), canopy_soft);
     for (var i = 0u; i < nb; i++) {
         let o = vogel(i, nb, rot) * search_uv;
         let c = clamp(vec2<i32>((uv + o) * mdims), vec2(0), vec2<i32>(mdims) - 1);

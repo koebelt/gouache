@@ -5,7 +5,9 @@ use egui_wgpu::{Renderer, RendererOptions, ScreenDescriptor};
 use winit::window::Window;
 
 use crate::sculpt::{Sculptor, Tool, TreeMode};
+use crate::settings::{Preset, RenderPrefs, Upscale};
 use gouache_procgen::PaintMaterial;
+use gouache_render::ViewMode;
 use gouache_world::{DayClock, TimeOfDay, WindLook};
 
 /// What the user asked for this frame.
@@ -17,16 +19,16 @@ pub enum Action {
     Redo,
     /// Save the scene.
     Save,
-    /// Set the render scale (percent of the window resolution, ADR-044).
-    RenderScale(u32),
+    /// The render settings screen changed something (ADR-046).
+    RenderChanged,
 }
 
 /// Numbers shown in the panel.
 pub struct Stats {
-    /// Internal render resolution / window resolution.
-    pub render_scale: f32,
     /// Internal render size (px).
     pub render_size: (u32, u32),
+    /// Window size (px).
+    pub window_size: (u32, u32),
     /// Smoothed frame time (ms).
     pub frame_ms: f32,
     /// Sculpt CPU time per frame (ms).
@@ -87,6 +89,7 @@ impl Panel {
         wind: &mut WindLook,
         time: (&mut TimeOfDay, &mut DayClock),
         stats: &Stats,
+        mut render: RenderUi<'_>,
     ) -> Vec<Action> {
         let mut actions = Vec::new();
         let input = self.state.take_egui_input(window);
@@ -101,6 +104,7 @@ impl Panel {
                     time_ui(ui, time.0, time.1);
                     wind_ui(ui, wind);
                 });
+            render_ui(ctx, &mut render, stats, &mut actions);
         });
         self.state.handle_platform_output(window, out.platform_output);
         let prims = self.ctx.tessellate(out.shapes, out.pixels_per_point);
@@ -259,19 +263,210 @@ fn brush_ui(ui: &mut egui::Ui, s: &mut Sculptor, stats: &Stats, actions: &mut Ve
     });
     ui.small(format!("{} strokes · {}", s.stroke_count(), stats.scene));
     ui.small(format!("{:.1} ms/frame ({}) · sculpt {:.2} ms", stats.frame_ms, stats.state, stats.sculpt_ms));
-    let mut pct = (stats.render_scale * 100.0).round() as u32;
-    let slider = egui::Slider::new(&mut pct, 25..=100).text("Render scale").suffix(" %");
-    if ui.add(slider).changed() {
-        actions.push(Action::RenderScale(pct));
-    }
-    ui.small(format!("rendering {}×{}, upscaled to the window", stats.render_size.0, stats.render_size.1));
+    ui.small(format!(
+        "rendering {}×{} of {}×{}",
+        stats.render_size.0, stats.render_size.1, stats.window_size.0, stats.window_size.1
+    ));
     ui.collapsing("Controls", |ui| {
         ui.small("Left drag: sculpt · Shift: invert raise/lower");
         ui.small("Right drag or Alt+left: orbit · Middle drag: pan");
         ui.small("Wheel: zoom · Shift+wheel or [ ]: radius");
         ui.small("Cmd/Ctrl+Z undo · +Shift redo · Cmd/Ctrl+S save");
         ui.small("T: pause/resume the time of day");
+        ui.small("F2: render settings");
     });
+}
+
+/// What the render settings screen edits: the saved prefs plus session-only debug state.
+pub struct RenderUi<'a> {
+    /// Saved settings (presets, scale, quality).
+    pub prefs: &'a mut RenderPrefs,
+    /// Whether the window is shown (F2).
+    pub open: &'a mut bool,
+    /// Debug view.
+    pub view: &'a mut ViewMode,
+    /// Per-pass GPU timings on.
+    pub profiling: &'a mut bool,
+    /// Last per-pass GPU timings (ms).
+    pub timings: &'a [(&'static str, f64)],
+}
+
+/// Render settings screen (ADR-046): presets and every speed/quality trade-off, with what each costs or buys.
+fn render_ui(ctx: &egui::Context, r: &mut RenderUi<'_>, stats: &Stats, actions: &mut Vec<Action>) {
+    let before = (r.prefs.clone(), *r.view, *r.profiling);
+    let (prefs, open, view, profiling) = (&mut *r.prefs, &mut *r.open, &mut *r.view, &mut *r.profiling);
+    let timings = r.timings;
+    let mut shown = *open;
+    egui::Window::new("Render settings")
+        .open(&mut shown)
+        .anchor(egui::Align2::RIGHT_TOP, [-12.0, 12.0])
+        .resizable(false)
+        .default_width(330.0)
+        .show(ctx, |ui| {
+            egui::ScrollArea::vertical().max_height(ctx.content_rect().height() - 80.0).show(ui, |ui| {
+                settings_body(ui, prefs, view, profiling, timings, stats);
+            });
+        });
+    *open = shown;
+    if (prefs.clone(), *view, *profiling) != before {
+        actions.push(Action::RenderChanged);
+    }
+}
+
+fn settings_body(
+    ui: &mut egui::Ui,
+    p: &mut RenderPrefs,
+    view: &mut ViewMode,
+    profiling: &mut bool,
+    timings: &[(&'static str, f64)],
+    stats: &Stats,
+) {
+    let fps = 1000.0 / stats.frame_ms.max(0.1);
+    ui.label(format!(
+        "{:.1} ms/frame · {fps:.0} fps{} · rendering {}×{} of {}×{}",
+        stats.frame_ms,
+        if p.vsync { " (vsync cap)" } else { "" },
+        stats.render_size.0,
+        stats.render_size.1,
+        stats.window_size.0,
+        stats.window_size.1
+    ));
+    ui.separator();
+    let current = p.preset();
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Preset");
+        for preset in Preset::ALL {
+            if ui
+                .selectable_label(current == Some(preset), preset.label())
+                .on_hover_text(preset.hint())
+                .clicked()
+            {
+                *p = preset.prefs();
+            }
+        }
+        if current.is_none() {
+            ui.weak("Custom");
+        }
+    });
+    if let Some(c) = current {
+        ui.small(c.hint());
+    }
+    let q = &mut p.quality;
+
+    egui::CollapsingHeader::new("Resolution").default_open(true).show(ui, |ui| {
+        let mut pct = (p.render_scale * 100.0).round() as u32;
+        if ui
+            .add(egui::Slider::new(&mut pct, 25..=100).text("Render scale").suffix(" %"))
+            .on_hover_text(
+                "Internal resolution as a share of the window. Cost scales with the pixel count \
+                (50 % = a quarter of the pixels); below 100 % every pixel of noise or aliasing is magnified.",
+            )
+            .changed()
+        {
+            p.render_scale = pct as f32 / 100.0;
+        }
+        ui.horizontal(|ui| {
+            ui.label("Upscale");
+            ui.radio_value(&mut p.upscale, Upscale::CatmullRom, "Sharp")
+                .on_hover_text("Catmull-Rom: crisp edges, but also sharpens grain.");
+            ui.radio_value(&mut p.upscale, Upscale::Bilinear, "Soft")
+                .on_hover_text("Bilinear: softer image, hides grain at reduced scales.");
+        });
+        ui.checkbox(&mut p.vsync, "VSync")
+            .on_hover_text("Wait for the display refresh. Off shows the real frame time (may tear).");
+    });
+
+    egui::CollapsingHeader::new("Sun shadows").default_open(true).show(ui, |ui| {
+        ui.checkbox(&mut q.shadow_denoise, "Denoise while moving").on_hover_text(
+            "3×3 depth/normal-aware blur of the soft-shadow mask on live frames. Off: the PCSS noise pattern shows \
+             as a screen-door grain. ~0.5 ms at 1080p.",
+        );
+        ui.add(egui::Slider::new(&mut q.pcss_blocker_taps, 1..=32).text("Blocker taps"))
+            .on_hover_text("Samples finding what casts the shadow (penumbra size). More = less noise, slower.");
+        ui.add(egui::Slider::new(&mut q.pcss_filter_taps, 1..=32).text("Filter taps"))
+            .on_hover_text("Samples averaging the soft edge. More = smoother shadow edges, slower.");
+        ui.checkbox(&mut q.shadow_cache, "Cache static casters").on_hover_text(
+            "Terrain, rocks and trunks render into the shadow map only when they or the sun change. Same image; \
+             saves ~2 ms in heavy scenes, costs ~0.3 ms per cascade in light ones.",
+        );
+    });
+
+    egui::CollapsingHeader::new("Ambient occlusion & indirect light").default_open(true).show(ui, |ui| {
+        ui.add(egui::Slider::new(&mut q.gtao_slices_moving, 1..=4).text("AO directions while moving"))
+            .on_hover_text(
+                "GTAO slice directions on live frames (still frames use 3). Fewer = noisier contact shade.",
+            );
+        ui.add(egui::Slider::new(&mut q.gtao_steps, 2..=16).text("AO steps"))
+            .on_hover_text("Horizon samples per direction. More = smoother, slower.");
+        ui.checkbox(&mut q.ssgi_checkerboard, "Half GI rays while moving").on_hover_text(
+            "Screen-space GI traces a checkerboard (alternating) on live frames. ~0.5 ms saved; bounce light \
+             converges a little slower.",
+        );
+    });
+
+    egui::CollapsingHeader::new("Anti-aliasing (TAA)").default_open(true).show(ui, |ui| {
+        ui.add(egui::Slider::new(&mut q.taa_blend, 0.02..=0.5).logarithmic(true).text("New-frame weight"))
+            .on_hover_text(
+                "Share of each new frame in the history while moving. Lower = calmer image and less \
+                grain, but trails behind moving grass.",
+            );
+        ui.add(egui::Slider::new(&mut q.taa_clamp, 0.5..=4.0).text("History clamp (σ)")).on_hover_text(
+            "How far the history may differ from the current frame. Higher = less flicker and \
+                grain, more ghosting.",
+        );
+        ui.checkbox(&mut q.taa_unjitter, "Jitter compensation").on_hover_text(
+            "Reproject the history without the sub-pixel jitter. Off = the old behaviour: the image wanders \
+             by up to half a pixel (visible shaking at reduced scales).",
+        );
+    });
+
+    egui::CollapsingHeader::new("Grass").default_open(true).show(ui, |ui| {
+        ui.add(
+            egui::Slider::new(&mut q.grass_spacing_px, 0.0..=12.0).text("Thin far grass below").suffix(" px"),
+        )
+        .on_hover_text(
+            "Far blades thin out (and widen) once neighbours come closer than this on screen. \
+                0 = never thin (most blades, slowest).",
+        );
+        ui.add(egui::Slider::new(&mut q.grass_shadow_share, 0.05..=1.0).text("Min shadow casters"))
+            .on_hover_text(
+                "Plants small on screen cast shadows with this share at least (widened to keep the \
+                shadowed area). 1 = every plant casts.",
+            );
+        ui.add(
+            egui::Slider::new(&mut q.wind_line_min_px, 0.0..=4.0).text("Wind line min width").suffix(" px"),
+        )
+        .on_hover_text(
+            "Thin wind lines are drawn this wide with lower opacity (no broken dashes). 0 = old \
+                1.3 px strokes.",
+        );
+    });
+
+    egui::CollapsingHeader::new("Debug").default_open(false).show(ui, |ui| {
+        egui::ComboBox::from_label("View").selected_text(view.label()).show_ui(ui, |ui| {
+            for m in ViewMode::ALL {
+                ui.selectable_value(view, m, m.label());
+            }
+        });
+        ui.checkbox(profiling, "GPU pass timings").on_hover_text(
+            "Per-pass GPU time (reading it stalls the GPU a little, and foliage draws in extra passes).",
+        );
+        if *profiling {
+            let total: f64 = timings.iter().map(|(_, ms)| ms).sum();
+            egui::Grid::new("gpu_timings").striped(true).show(ui, |ui| {
+                for (name, ms) in timings.iter().filter(|(_, ms)| *ms > 0.005) {
+                    ui.label(*name);
+                    ui.label(format!("{ms:.2} ms"));
+                    ui.end_row();
+                }
+                ui.strong("sum (passes overlap)");
+                ui.strong(format!("{total:.2} ms"));
+                ui.end_row();
+            });
+        }
+    });
+    ui.separator();
+    ui.small("Saved automatically to ~/.config/gouache/editor_render.json.");
 }
 
 /// Presets on the keyframe axis (sunrise 0.25, sunset 0.75), so each lands on the same light in any season.

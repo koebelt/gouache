@@ -7,12 +7,14 @@
 pub mod context;
 pub mod frame;
 pub mod profiler;
+pub mod quality;
 pub mod renderer;
 pub mod shader;
 pub mod volume;
 
 pub use context::{BackendInfo, GpuContext};
 pub use frame::ViewMode;
+pub use quality::Quality;
 pub use renderer::{GiMode, RenderSettings, Renderer};
 pub use shader::ShaderLibrary;
 

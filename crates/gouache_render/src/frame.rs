@@ -49,6 +49,10 @@ pub struct FrameUniforms {
     pub(crate) ground_fog: [f32; 4],
     /// Haze / horizon tint (linear rgb), w unused.
     pub(crate) fog_tint: [f32; 4],
+    /// Quality (ADR-046): x shadow denoise this frame (0/1), y PCSS blocker taps, z PCSS filter taps, w GTAO slices.
+    pub(crate) quality: [f32; 4],
+    /// Quality: x GTAO steps, y TAA live blend, z TAA live clamp (σ), w TAA un-jitter (0/1).
+    pub(crate) quality2: [f32; 4],
 }
 
 /// Debug visualisation modes (lighting.wgsl).
@@ -70,6 +74,22 @@ pub enum ViewMode {
 }
 
 impl ViewMode {
+    /// All modes, in UI order.
+    pub const ALL: [Self; 6] =
+        [Self::Lit, Self::Indirect, Self::Occlusion, Self::Shadow, Self::Normals, Self::Clay];
+
+    /// Display name.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Lit => "Lit (final)",
+            Self::Indirect => "Indirect light",
+            Self::Occlusion => "Ambient occlusion",
+            Self::Shadow => "Sun shadow",
+            Self::Normals => "Normals",
+            Self::Clay => "Clay",
+        }
+    }
+
     /// Parse a CLI name.
     pub fn parse(s: &str) -> Option<Self> {
         Some(match s {

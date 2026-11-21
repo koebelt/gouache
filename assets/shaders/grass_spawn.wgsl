@@ -32,9 +32,6 @@ struct Args {
 const GRASS_HEIGHT_MAX: f32 = 2.5; // gouache_procgen::GRASS_HEIGHT_MAX
 // Blades shorter than this on screen (px) use the 2-segment far list.
 const FAR_PX: f32 = 24.0;
-// Screen-density cap (ADR-044): where neighbouring cells come closer than this on screen, a share ∝ spacing² of the
-// blades stays (blades per pixel constant) and the survivors widen; overdraw no longer grows with distance.
-const MIN_SPACING_PX: f32 = 5.0;
 // Rock cover (mm above the ground per terrain sample, from the rock drape; ADR-023).
 @group(0) @binding(10) var<storage, read> rock_cover: array<u32>;
 
@@ -173,7 +170,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let lod = 1.0 - smoothstep(gu.lod.x, gu.lod.y, d);
     let y = height_at(xz);
     let sp = s * f32(stride) * gu.fsize.w / max(distance(vec3(xz.x, y, xz.y), frame.camera_pos.xyz), 1e-3);
-    let keep_screen = min(sp * sp / (MIN_SPACING_PX * MIN_SPACING_PX), 1.0);
+    // Screen-density cap (ADR-044/046): where neighbouring cells come closer than gu.quality.x px on screen, a share
+    // ∝ spacing² of the blades stays (blades per pixel constant) and the survivors widen; 0 = never thin.
+    let min_sp = gu.quality.x;
+    let keep_screen = select(1.0, min(sp * sp / max(min_sp * min_sp, 1e-6), 1.0), min_sp > 0.0);
     let keep_dist = max(lod, 0.0) * (0.85 + 0.15 * lod);
     let keep_lod = keep_dist * keep_screen;
     let f = field_at(xz);

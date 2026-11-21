@@ -1,6 +1,7 @@
 // Present: the renderer's display-encoded LDR output to the swapchain (non-sRGB view) with a fullscreen triangle.
 // The scene may render below the window resolution (render scale, ADR-044): Catmull-Rom upscale from 5 bilinear taps
-// (sharper than bilinear, no extra pass). At scale 1 every sample lands on a texel centre and this is an exact copy.
+// (sharper than bilinear, no extra pass), or bilinear (`fs_soft`, ADR-046: softer, hides grain). At scale 1 every
+// sample lands on a texel centre and both are an exact copy.
 @group(0) @binding(0) var t_src: texture_2d<f32>;
 @group(0) @binding(1) var s_lin: sampler;
 
@@ -40,4 +41,9 @@ fn fs(i: VsOut) -> @location(0) vec4<f32> {
     let rgb = tap(vec2(t12.x, t0.y)) * k[0] + tap(vec2(t0.x, t12.y)) * k[1] + tap(t12) * k[2]
         + tap(vec2(t3.x, t12.y)) * k[3] + tap(vec2(t12.x, t3.y)) * k[4];
     return vec4(max(rgb / (k[0] + k[1] + k[2] + k[3] + k[4]), vec3(0.0)), 1.0);
+}
+
+@fragment
+fn fs_soft(i: VsOut) -> @location(0) vec4<f32> {
+    return vec4(tap(i.uv), 1.0);
 }

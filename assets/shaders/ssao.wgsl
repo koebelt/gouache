@@ -1,9 +1,9 @@
 // Ground-truth-based ambient occlusion (GTAO, Jimenez et al. 2016) + bent normal, in world space with
-// screen-space slices. Per pixel: SLICES slice directions (rotated per frame, accumulated by TAA), STEPS
+// screen-space slices. Per pixel: slice directions (rotated per frame, accumulated by TAA), steps
 // samples per side finding the maximum horizon within a world radius, then the analytic cosine-weighted
 // visibility of the slice against the projected normal. Half resolution. Output: r = AO, gba = bent normal.
-// While the camera or the light moves (not still) it takes MOVING_SLICES: TAA averages the rotating slices anyway
-// (ADR-044).
+// While the camera or the light moves (not still) it takes fewer slices (frame.quality.w, ADR-044/046): TAA averages
+// the rotating slices anyway.
 #import "common.wgsl"
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -11,9 +11,8 @@
 @group(0) @binding(2) var t_normal: texture_2d<f32>;
 @group(0) @binding(3) var out_ao: texture_storage_2d<rgba16float, write>;
 
-const SLICES: u32 = 3u;
-const MOVING_SLICES: u32 = 2u;
-const STEPS: u32 = 8u;
+// Slices and steps come from frame.quality.w / quality2.x (ADR-046): 3 slices on still frames, the live setting
+// (default 2) otherwise; 8 steps by default.
 
 fn project_uv(p: vec3<f32>) -> vec2<f32> {
     let c = frame.view_proj * vec4(p, 1.0);
@@ -53,7 +52,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let noise = ign(vec2<f32>(gid2) + frame.jitter.z * 5.588238);
     let jit = hash_f(gid2.x * 73856093u ^ gid2.y * 19349663u ^ u32(frame.jitter.z) * 83492791u);
 
-    let slices = select(SLICES, MOVING_SLICES, frame.post.z > 0.5);
+    let slices = u32(frame.quality.w);
+    let steps = u32(frame.quality2.x);
     var vis = 0.0;
     var bent = vec3(0.0);
     for (var s = 0u; s < slices; s++) {
@@ -75,8 +75,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         var best = array<f32, 2>(-1.0, -1.0);
         for (var side = 0u; side < 2u; side++) {
             let sgn = select(-1.0, 1.0, side == 1u);
-            for (var k = 0u; k < STEPS; k++) {
-                let f = (f32(k) + jit) / f32(STEPS);
+            for (var k = 0u; k < steps; k++) {
+                let f = (f32(k) + jit) / f32(steps);
                 let suv = uv + d2 * sgn * r_uv * max(f * f, 1.5 / max(r_uv * frame.resolution.y, 1.0));
                 if (any(suv < vec2(0.0)) || any(suv > vec2(1.0))) { break; }
                 let sw = world_at(suv);
