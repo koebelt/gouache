@@ -65,7 +65,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     var puv = vec2(pc.x / pc.w * 0.5 + 0.5, 0.5 - pc.y / pc.w * 0.5) + jit_uv * frame.quality2.w;
     // Swaying grass and flowers carry their own motion (wind), which the camera reprojection does not know.
     let mv = textureLoad(t_vel, px, 0);
-    if (mv.a > 0.5) { puv = uv + mv.xy + jit_uv * (frame.quality2.w - 1.0); }
+    if (has_motion(mv)) { puv = uv + mv.xy + jit_uv * (frame.quality2.w - 1.0); }
     let still_cam = frame.debug.z == 1u;
     // Still camera: no reprojection (re-sampling every frame would blur cumulatively).
     let hist = select(sample_catmull_rom(puv), textureLoad(t_hist, px, 0).rgb, still_cam);
@@ -174,7 +174,7 @@ fn main_up(@builtin(global_invocation_id) gid: vec3<u32>) {
         let j_uv = vec2(frame.jitter.x, -frame.jitter.y) * 0.5;
         var mv = vec2(pc.x / pc.w * 0.5 + 0.5, 0.5 - pc.y / pc.w * 0.5) - (uvq - j_uv);
         let vel = textureLoad(t_vel, best_q, 0);
-        if (vel.a > 0.5) { mv = vel.xy; }
+        if (has_motion(vel)) { mv = vel.xy; }
         let huv = uv_o + mv;
         mv_out = mv * frame.out_res.xy;
         off = any(huv < vec2(0.0)) || any(huv > vec2(1.0));

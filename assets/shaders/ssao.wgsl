@@ -42,7 +42,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (depth <= 0.0) { textureStore(out_ao, hp, vec4(1.0, 0.0, 1.0, 0.0)); return; }
     let uv = (vec2<f32>(px) + 0.5) * frame.resolution.zw;
     let p = world_from_depth(uv, depth, frame.inv_view_proj);
-    let n = normalize(textureLoad(t_normal, px, 0).xyz);
+    let n = normalize(gb_unpack(textureLoad(t_normal, px, 0)).xyz);
     let gid2 = vec2<u32>(px);
     let to_cam = frame.camera_pos.xyz - p;
     let dist = length(to_cam);

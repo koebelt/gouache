@@ -168,7 +168,7 @@ fn fs(i: VsOut) -> GOut {
     var o: GOut;
     // Albedo is linear here (the field texture decodes sRGB); baked AO darkens toward the root.
     o.albedo = vec4(clamp(i.color, vec3(0.0), vec3(1.0)), mix(0.75, 1.0, i.t));
-    o.normal = vec4(normalize(i.normal), 0.6);
-    o.vel = select(vec4(0.0), motion(i.cur, i.prev), gu.quality.w > 0.5);
+    o.normal = gb_pack(normalize(i.normal), 0.6);
+    o.vel = select(vec4(MOTION_NONE, MOTION_NONE, 0.0, 0.0), motion(i.cur, i.prev), gu.quality.w > 0.5);
     return o;
 }

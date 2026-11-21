@@ -115,7 +115,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     let world = world_from_depth(uv, depth, frame.inv_view_proj);
     let a = textureLoad(t_albedo, px, 0);
-    let nt = textureLoad(t_normal, px, 0);
+    let nt = gb_unpack(textureLoad(t_normal, px, 0));
     let n = normalize(nt.xyz);
     let view_z = frame.camera_pos.w / depth;
     let grazing = 1.0 / max(dot(n, normalize(frame.camera_pos.xyz - world)), 0.12);

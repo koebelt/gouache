@@ -145,7 +145,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (depth <= 0.0) { textureStore(out_sun, px, vec4(1.0)); return; }
     let uv = (vec2<f32>(gid.xy) + 0.5) * frame.resolution.zw;
     let world = world_from_depth(uv, depth, frame.inv_view_proj);
-    let nt = textureLoad(t_normal, px, 0);
+    let nt = gb_unpack(textureLoad(t_normal, px, 0));
     let noise = fract(ign(vec2<f32>(gid.xy)) + frame.jitter.z * 0.618034);
     canopy_soft = is_canopy(nt.a);
     textureStore(out_sun, px, vec4(sun_shadow(world, normalize(nt.xyz), noise, nt.a > 0.5)));

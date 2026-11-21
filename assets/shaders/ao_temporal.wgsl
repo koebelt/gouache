@@ -42,7 +42,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     var puv = vec2(pc.x / pc.w * 0.5 + 0.5, 0.5 - pc.y / pc.w * 0.5);
     var expect_w = pc.w;
     let mv = textureLoad(t_vel, px, 0);
-    if (mv.a > 0.5) { puv = uv + mv.xy; expect_w = mv.z; }
+    if (has_motion(mv)) { puv = uv + mv.xy; expect_w = cur_w; }
     var hist = raw;
     var n_hist = 0.0;
     let php = vec2<i32>(floor(puv * vec2<f32>(half)));

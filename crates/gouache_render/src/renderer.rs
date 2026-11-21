@@ -309,6 +309,12 @@ fn view(t: &wgpu::Texture) -> wgpu::TextureView {
     t.create_view(&wgpu::TextureViewDescriptor::default())
 }
 
+/// Packed G-buffer normal + material tag (octahedral 12+12 bits in rgb, tag in a; common.wgsl `gb_pack`, ADR-054).
+const GB_NORMAL: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+/// Motion target: previous − current uv; cleared to MOTION_NONE (common.wgsl) = camera reprojection (ADR-054).
+const GB_MOTION: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
+const MOTION_NONE: f64 = 1000.0;
+
 /// G-buffer colour targets: albedo, normal + material, motion (ADR-052). Static geometry leaves the motion target at
 /// its clear value (a = 0: camera reprojection); swaying grass and flowers write their motion in the same draw.
 const GB_STATIC: [Option<wgpu::ColorTargetState>; 3] = [
@@ -317,8 +323,8 @@ const GB_STATIC: [Option<wgpu::ColorTargetState>; 3] = [
         blend: None,
         write_mask: wgpu::ColorWrites::ALL,
     }),
-    Some(wgpu::ColorTargetState { format: HDR, blend: None, write_mask: wgpu::ColorWrites::ALL }),
-    Some(wgpu::ColorTargetState { format: HDR, blend: None, write_mask: wgpu::ColorWrites::empty() }),
+    Some(wgpu::ColorTargetState { format: GB_NORMAL, blend: None, write_mask: wgpu::ColorWrites::ALL }),
+    Some(wgpu::ColorTargetState { format: GB_MOTION, blend: None, write_mask: wgpu::ColorWrites::empty() }),
 ];
 const GB_MOVING: [Option<wgpu::ColorTargetState>; 3] = [
     Some(wgpu::ColorTargetState {
@@ -326,8 +332,8 @@ const GB_MOVING: [Option<wgpu::ColorTargetState>; 3] = [
         blend: None,
         write_mask: wgpu::ColorWrites::ALL,
     }),
-    Some(wgpu::ColorTargetState { format: HDR, blend: None, write_mask: wgpu::ColorWrites::ALL }),
-    Some(wgpu::ColorTargetState { format: HDR, blend: None, write_mask: wgpu::ColorWrites::ALL }),
+    Some(wgpu::ColorTargetState { format: GB_NORMAL, blend: None, write_mask: wgpu::ColorWrites::ALL }),
+    Some(wgpu::ColorTargetState { format: GB_MOTION, blend: None, write_mask: wgpu::ColorWrites::ALL }),
 ];
 
 /// What a cascade's cached static shadow layer depends on (ADR-044).
@@ -885,7 +891,7 @@ impl Renderer {
             gi_geo: half("gi_geo", HDR),
             depth: view(&tex2d(d, "depth", w, h, DEPTH, rt)),
             albedo: view(&tex2d(d, "albedo", w, h, wgpu::TextureFormat::Rgba8UnormSrgb, rt)),
-            normal: view(&tex2d(d, "normal", w, h, HDR, rt)),
+            normal: view(&tex2d(d, "normal", w, h, GB_NORMAL, rt)),
             ao: half("ao", HDR),
             ao_filt: half("ao_filt", HDR),
             ao_acc: [half("ao_acc0", HDR), half("ao_acc1", HDR)],
@@ -893,7 +899,7 @@ impl Renderer {
                 half("ao_hd0", wgpu::TextureFormat::Rg32Float),
                 half("ao_hd1", wgpu::TextureFormat::Rg32Float),
             ],
-            velocity: view(&tex2d(d, "velocity", w, h, HDR, rt)),
+            velocity: view(&tex2d(d, "velocity", w, h, GB_MOTION, rt)),
             sun_raw: view(&tex2d(d, "sun_raw", w, h, r32, st)),
             sun: view(&tex2d(d, "sun", w, h, r32, st)),
             hdr: view(&tex2d(d, "hdr", w, h, HDR, st)),
@@ -2914,7 +2920,7 @@ impl Renderer {
                         view: &t.velocity,
                         depth_slice: None,
                         resolve_target: None,
-                        ops: clear,
+                        ops: wgpu::Operations { load: motion_clear(), store: wgpu::StoreOp::Store },
                     }),
                 ],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
@@ -3651,6 +3657,11 @@ fn lowres_dims(s: &RenderSettings) -> ((u32, u32), f32) {
     (((w as f32 / f).ceil() as u32, (h as f32 / f).ceil() as u32), f)
 }
 
+/// Clear value of the motion target: "no motion vector" (camera reprojection), ADR-054.
+fn motion_clear() -> wgpu::LoadOp<wgpu::Color> {
+    wgpu::LoadOp::Clear(wgpu::Color { r: MOTION_NONE, g: MOTION_NONE, b: 0.0, a: 0.0 })
+}
+
 /// Depth-only render pass into a shadow map.
 fn depth_pass<'e>(
     enc: &'e mut wgpu::CommandEncoder,
@@ -3703,7 +3714,14 @@ fn gbuffer_pass<'e>(
                 view: &t.velocity,
                 depth_slice: None,
                 resolve_target: None,
-                ops,
+                ops: wgpu::Operations {
+                    load: if matches!(load, wgpu::LoadOp::Clear(())) {
+                        motion_clear()
+                    } else {
+                        wgpu::LoadOp::Load
+                    },
+                    store: wgpu::StoreOp::Store,
+                },
             }),
         ],
         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {

@@ -59,7 +59,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let uv = (vec2<f32>(px) + 0.5) * frame.resolution.zw;
     let world = world_from_depth(uv, depth, frame.inv_view_proj);
-    let n = normalize(textureLoad(t_normal, px, 0).xyz);
+    let n = normalize(gb_unpack(textureLoad(t_normal, px, 0)).xyz);
     let cam_dist = distance(world, frame.camera_pos.xyz);
 
     // Per-pixel, per-frame decorrelated direction (R2 sequence offset by a pixel hash).
@@ -87,7 +87,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             let thickness = 0.25 + t * 0.08;
             if (ray > surf && ray - surf < thickness) {
                 // Reject hits on surfaces facing away from the ray (back side seen through a gap).
-                let sn = textureLoad(t_normal, spx, 0).xyz;
+                let sn = gb_unpack(textureLoad(t_normal, spx, 0)).xyz;
                 if (dot(sn, dir) < 0.2) {
                     let sw = world_from_depth((vec2<f32>(spx) + 0.5) * frame.resolution.zw, sd, frame.inv_view_proj);
                     let ps = project(sw, frame.prev_view_proj);

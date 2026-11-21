@@ -41,7 +41,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         var puv = vec2(pc.x / pc.w * 0.5 + 0.5, 0.5 - pc.y / pc.w * 0.5);
         var prev_w_expected = pc.w;
         let mv = textureLoad(t_vel, px, 0);
-        if (mv.a > 0.5) { puv = uv + mv.xy; prev_w_expected = mv.z; }
+        if (has_motion(mv)) { puv = uv + mv.xy; prev_w_expected = cur_w; }
         // Nearest half-res history texel (history is smooth; bilinear would mix across edges).
         let php = vec2<i32>(floor(puv * vec2<f32>(half)));
         if (all(php >= vec2(0)) && all(php < half)) {

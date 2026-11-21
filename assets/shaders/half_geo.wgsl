@@ -15,6 +15,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let px = lowres_px(vec2<i32>(gid.xy), frame.lowres.x, frame.resolution.xy);
     let d = textureLoad(t_depth, px, 0);
     if (d <= 0.0) { textureStore(out_geo, vec2<i32>(gid.xy), vec4(0.0)); return; }
-    let n = normalize(textureLoad(t_normal, px, 0).xyz);
+    let n = normalize(gb_unpack(textureLoad(t_normal, px, 0)).xyz);
     textureStore(out_geo, vec2<i32>(gid.xy), vec4(n, frame.camera_pos.w / d));
 }

@@ -951,3 +951,19 @@ size is unchanged, so a scale step does not flash; internal targets and AO/GI hi
 60 fps 50-100 %, Original off. F2 shows the current scale.
 **Result.** 2560×1440 window, vsync on, idle camera, 600 frames: g4_floor settles at 50 % (1280×720) at 8.34 ms/frame
 (the 120 Hz tick; a fixed 75 % ran at ~11 ms = 60-90 fps); g1_ref01 at 52.5 %.
+
+## ADR-054 Packed G-buffer normal, 2-channel motion target (accepted, 2026-11-21)
+**Context.** User asked for smaller intermediate formats. Wall-time A/B at 3600×2260 output, 50 % TAAU (stub one pass,
+measure the frame): AO 1.8 / 1.5 ms (GTAO trace 1.55, history 0.3, blur 0.46), TAAU 1.6 / 0.8, shadow mask 1.4 / 1.2
+(PCSS 0.93, blur 0.55), GI history + blurs 1.1 / 0.9, GI trace 1.0 / 0.6, bloom / tonemap / lighting 0.25-0.5 each
+(g4_floor / close grass view).
+**Decision.** The G-buffer normal (read by most screen passes, nine times per pixel in the shadow blur) becomes
+rgba8unorm: octahedral normal at 12 + 12 bits over rgb (~0.05° error), the 8-bit material tag in a (`gb_pack` /
+`gb_unpack`, common.wgsl); half of rgba16f. The motion target becomes rg16float, cleared to a sentinel (MOTION_NONE)
+meaning "camera reprojection"; history depth tests on moving foliage use the current view depth (wind motion is
+sideways). Images: stills ΔE 0.005-0.04, live 0.007; stability metrics unchanged (native 0.0085 / 0.895, 50 % TAAU
+0.0110 / 0.871).
+**Result.** Small: 11.66 → 11.55 ms (g4_floor), 10.07 → 9.97 ms (close view). The screen passes are latency/ALU-bound,
+not bandwidth-bound: reading GTAO's horizon taps from the 4× smaller AO-resolution depth instead of full-res depth
+(tried, reverted) changed nothing either. Further gains there need fewer or cheaper taps (e.g. GTAO steps, shadow
+blur kernel), which trade image quality — left to the F2 sliders.

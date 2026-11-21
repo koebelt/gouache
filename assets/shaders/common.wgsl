@@ -135,3 +135,34 @@ fn sh9_irradiance(sh: array<vec4<f32>, 9>, n: vec3<f32>) -> vec3<f32> {
 fn lowres_px(lp: vec2<i32>, f: f32, res: vec2<f32>) -> vec2<i32> {
     return min(vec2<i32>(floor(vec2<f32>(lp) * f)), vec2<i32>(res) - 1);
 }
+
+// G-buffer normal + material tag in an rgba8unorm target (ADR-054): the octahedral normal at 12 + 12 bits spread over
+// rgb (direction error ~0.05°), the tag (translucency / material, 8-bit) in a. Half the bytes of rgba16f for a target
+// most screen passes read (several times per pixel in the denoisers). Exact texel loads only (no filtering).
+fn oct_wrap(v: vec2<f32>) -> vec2<f32> {
+    return (1.0 - abs(v.yx)) * select(vec2(-1.0), vec2(1.0), v >= vec2(0.0));
+}
+
+fn gb_pack(n: vec3<f32>, tag: f32) -> vec4<f32> {
+    var p = n.xy / (abs(n.x) + abs(n.y) + abs(n.z));
+    if (n.z < 0.0) { p = oct_wrap(p); }
+    let q = vec2<u32>(round(clamp(p * 0.5 + 0.5, vec2(0.0), vec2(1.0)) * 4095.0));
+    let c = vec3<u32>(q.x >> 4u, ((q.x & 15u) << 4u) | (q.y >> 8u), q.y & 255u);
+    return vec4(vec3<f32>(c) / 255.0, tag);
+}
+
+fn gb_unpack(t: vec4<f32>) -> vec4<f32> {
+    let c = vec3<u32>(round(t.rgb * 255.0));
+    let q = vec2<f32>(f32((c.x << 4u) | (c.y >> 4u)), f32(((c.y & 15u) << 8u) | c.z)) / 4095.0 * 2.0 - 1.0;
+    var n = vec3(q, 1.0 - abs(q.x) - abs(q.y));
+    if (n.z < 0.0) { n = vec3(oct_wrap(n.xy), n.z); }
+    return vec4(normalize(n), t.a);
+}
+
+// Motion target (ADR-054): rg16float, previous minus current uv for moving foliage; static pixels keep the clear value
+// (MOTION_NONE) and use camera reprojection.
+const MOTION_NONE: f32 = 1000.0;
+
+fn has_motion(m: vec4<f32>) -> bool {
+    return m.x < 100.0;
+}

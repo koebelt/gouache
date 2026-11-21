@@ -70,7 +70,7 @@ fn fs(i: VsOut, @builtin(front_facing) ff: bool) -> GOut {
         o.albedo = vec4(o.albedo.rgb * mix(1.08, 0.38, crack) * mix(0.9, 1.08, grain), o.albedo.a * mix(1.0, 0.75, crack));
         n = normalize(n + vec3(f - 0.5, 0.0, grain - 0.5) * 0.35);
     }
-    o.normal = vec4(n, i.params.y);
+    o.normal = gb_pack(n, i.params.y);
     return o;
 }
 
@@ -119,6 +119,6 @@ fn fs_rock(i: VsOut) -> GOut {
     albedo *= select(1.0 - 0.18 * accent, 1.0 + 0.07 * accent, top);
     var o: GOut;
     o.albedo = vec4(clamp(albedo, vec3(0.0), vec3(1.0)), i.color.a);
-    o.normal = vec4(n, 0.0);
+    o.normal = gb_pack(n, 0.0);
     return o;
 }

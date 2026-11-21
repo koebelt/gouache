@@ -21,11 +21,12 @@ struct GrassUniforms {
 };
 
 // Screen motion (uv, previous minus current, unjittered) of a moving plant's fragment from its clip positions now and
-// last frame; z = previous clip w (view depth) for history depth tests, a = 1 marks a valid vector (ADR-048).
+// last frame (ADR-048; rg16f target, ADR-054). Grass and flowers sway sideways, so history depth tests use the current
+// view depth.
 fn motion(cur: vec4<f32>, prev: vec4<f32>) -> vec4<f32> {
     let cu = vec2(cur.x / cur.w * 0.5 + 0.5, 0.5 - cur.y / cur.w * 0.5);
     let pu = vec2(prev.x / prev.w * 0.5 + 0.5, 0.5 - prev.y / prev.w * 0.5);
-    return vec4(pu - cu, prev.w, 1.0);
+    return vec4(pu - cu, 0.0, 0.0);
 }
 
 // Shadow casting thins with on-screen size (ADR-044): every plant taller than CAST_PX_FULL px casts; smaller ones

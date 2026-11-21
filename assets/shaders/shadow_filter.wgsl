@@ -20,7 +20,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let depth = textureLoad(t_depth, px, 0);
     if (frame.quality.x < 0.5 || depth <= 0.0) { textureStore(out_sun, px, vec4(c)); return; }
     let zc = frame.camera_pos.w / depth;
-    let nt = textureLoad(t_normal, px, 0);
+    let nt = gb_unpack(textureLoad(t_normal, px, 0));
     let n = normalize(nt.xyz);
     let uv = (vec2<f32>(px) + 0.5) * frame.resolution.zw;
     let v = normalize(frame.camera_pos.xyz - world_from_depth(uv, depth, frame.inv_view_proj));
@@ -32,7 +32,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             let q = clamp(px + vec2(x, y), vec2(0), res - 1);
             let dq = textureLoad(t_depth, q, 0);
             if (dq <= 0.0) { continue; }
-            let nq = textureLoad(t_normal, q, 0);
+            let nq = gb_unpack(textureLoad(t_normal, q, 0));
             let k = f32((2 - abs(x)) * (2 - abs(y)));
             let same = select(0.0, 1.0, abs(nq.a - nt.a) < 0.05);
             let w = k * same * exp(-abs(frame.camera_pos.w / dq - zc) / tol)

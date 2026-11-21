@@ -334,7 +334,7 @@ fn fs(i: VsOut) -> GOut {
     var o: GOut;
     o.albedo = vec4(clamp(i.color, vec3(0.0), vec3(1.0)), 1.0);
     // Petals are thin: strong translucency (backlit glow).
-    o.normal = vec4(normalize(i.normal), 0.8);
-    o.vel = select(vec4(0.0), motion(i.cur, i.prev), gu.quality.w > 0.5);
+    o.normal = gb_pack(normalize(i.normal), 0.8);
+    o.vel = select(vec4(MOTION_NONE, MOTION_NONE, 0.0, 0.0), motion(i.cur, i.prev), gu.quality.w > 0.5);
     return o;
 }
