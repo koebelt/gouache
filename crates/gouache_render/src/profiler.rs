@@ -3,7 +3,7 @@
 //! only at pass boundaries (portable to Metal), so while profiling the renderer splits foliage into its own passes.
 
 /// Fixed pass slots, in frame order. Each slot owns a begin and an end query.
-pub const PASSES: [&str; 20] = [
+pub const PASSES: [&str; 23] = [
     "sky_sh",
     "shadow",
     "gbuffer",
@@ -24,6 +24,9 @@ pub const PASSES: [&str; 20] = [
     "grass_shadow_near",
     "wind_lines",
     "shadow_reduce",
+    "trees_gbuffer",
+    "trees_shadow",
+    "trees_shadow_near",
 ];
 
 /// Pass slot indices (into [`PASSES`]).
@@ -49,6 +52,9 @@ pub mod slot {
     pub const GRASS_SHADOW_NEAR: u32 = 17;
     pub const WIND_LINES: u32 = 18;
     pub const SHADOW_REDUCE: u32 = 19;
+    pub const TREES_GBUFFER: u32 = 20;
+    pub const TREES_SHADOW: u32 = 21;
+    pub const TREES_SHADOW_NEAR: u32 = 22;
 }
 
 const QUERIES: u32 = PASSES.len() as u32 * 2;

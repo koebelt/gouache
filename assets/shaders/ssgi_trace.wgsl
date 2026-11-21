@@ -6,7 +6,9 @@
 //      irradiance + fill lights;
 //   3. misses take the art-directed sky radiance in the ray direction.
 // Output rgb = incoming radiance along the ray (its average over cosine samples is irradiance / pi),
-// a = hit distance (m), or -1 for sky.
+// a = hit distance (m), or -1 for sky. While not still, only a checkerboard (alternating each frame) traces, from a
+// dispatch half as wide (no idle lanes); the temporal pass keeps the other pixels' history or borrows traced
+// neighbours (ADR-044).
 #import "common.wgsl"
 #import "atmosphere.wgsl"
 #import "gi_common.wgsl"
@@ -43,12 +45,16 @@ fn sky_radiance_dir(d: vec3<f32>) -> vec3<f32> {
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let half = vec2<u32>(textureDimensions(out_raw));
-    if (any(gid.xy >= half)) { return; }
+    var hp = gid.xy;
+    if (frame.debug.z != 1u) {
+        hp.x = gid.x * 2u + ((gid.y + u32(frame.jitter.z)) & 1u);
+    }
+    if (any(hp >= half)) { return; }
     let res = vec2<i32>(frame.resolution.xy);
-    let px = min(vec2<i32>(gid.xy) * 2, res - 1);
+    let px = min(vec2<i32>(hp) * 2, res - 1);
     let depth = textureLoad(t_depth, px, 0);
     if (depth <= 0.0) {
-        textureStore(out_raw, vec2<i32>(gid.xy), vec4(0.0, 0.0, 0.0, -1.0));
+        textureStore(out_raw, vec2<i32>(hp), vec4(0.0, 0.0, 0.0, -1.0));
         return;
     }
     let uv = (vec2<f32>(px) + 0.5) * frame.resolution.zw;
@@ -58,7 +64,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     // Per-pixel, per-frame decorrelated direction (R2 sequence offset by a pixel hash).
     let fi = u32(frame.jitter.z);
-    let seed = hash_u32(gid.x * 1973u + gid.y * 9277u);
+    let seed = hash_u32(hp.x * 1973u + hp.y * 9277u);
     let u = fract(r2(fi) + vec2(hash_f(seed), hash_f(seed ^ 0x9e3779b9u)));
     let dir = cosine_dir(n, u);
     let origin = world + n * (0.03 + cam_dist * 0.002);
@@ -124,5 +130,5 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             radiance = sky_radiance_dir(dir);
         }
     }
-    textureStore(out_raw, vec2<i32>(gid.xy), vec4(radiance, hit_t));
+    textureStore(out_raw, vec2<i32>(hp), vec4(radiance, hit_t));
 }

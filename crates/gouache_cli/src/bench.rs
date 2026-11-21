@@ -30,9 +30,11 @@ pub fn run(bookmark: &Path, frames: u32, w: u32, h: u32, steady: bool, out: Opti
         Ok(v) => GiMode::parse(&v).with_context(|| format!("GOUACHE_GI must be probes|screen, got {v}"))?,
         Err(_) => GiMode::default(),
     };
+    // GOUACHE_BENCH_WALL=1: no timestamp queries (profiling splits foliage into extra passes), wall time only.
+    let wall_only = std::env::var_os("GOUACHE_BENCH_WALL").is_some();
     let mut r = Renderer::new(
         &ctx,
-        RenderSettings { width: w, height: h, gi_mode, profile: true, ..Default::default() },
+        RenderSettings { width: w, height: h, gi_mode, profile: !wall_only, ..Default::default() },
     )?;
     r.set_scene(&ctx, &built.meshes, &vol);
     r.set_trees(&ctx, &built.trees);
@@ -40,6 +42,10 @@ pub fn run(bookmark: &Path, frames: u32, w: u32, h: u32, steady: bool, out: Opti
     let warmup = 16;
     let mut per_pass = vec![Vec::new(); PASSES.len()];
     let mut totals = Vec::new();
+    // Wall time per frame (encode + GPU, the timestamp readback waits for the GPU): includes work outside the timed
+    // passes (copies, pass gaps).
+    let mut walls = Vec::new();
+    let mut cpus = Vec::new();
     for i in 0..frames + warmup {
         let target = Vec3::from(bm.camera.target);
         let eye = Quat::from_rotation_y((0.1 * i as f32).to_radians()) * (Vec3::from(bm.camera.eye) - target)
@@ -48,13 +54,21 @@ pub fn run(bookmark: &Path, frames: u32, w: u32, h: u32, steady: bool, out: Opti
         if !steady {
             r.touch_rocks();
         }
+        let t0 = std::time::Instant::now();
         r.render(&ctx, &cam, &look, false, i as f32 / 60.0);
+        let cpu = t0.elapsed().as_secs_f64() * 1e3;
+        if wall_only {
+            ctx.wait_idle();
+        }
         let t = r.gpu_timings(&ctx);
-        if t.is_empty() {
+        let wall = t0.elapsed().as_secs_f64() * 1e3;
+        if t.is_empty() && !wall_only {
             bail!("timestamp queries unsupported on {} ({})", info.name, info.backend);
         }
         if i >= warmup {
             totals.push(t.iter().map(|(_, ms)| ms).sum::<f64>());
+            walls.push(wall);
+            cpus.push(cpu);
             for (k, (_, ms)) in t.iter().enumerate() {
                 per_pass[k].push(*ms);
             }
@@ -62,9 +76,12 @@ pub fn run(bookmark: &Path, frames: u32, w: u32, h: u32, steady: bool, out: Opti
     }
     let mut sorted = totals.clone();
     sorted.sort_by(f64::total_cmp);
+    walls.sort_by(f64::total_cmp);
+    cpus.sort_by(f64::total_cmp);
     let mut rep = format!(
         "# GPU bench: {} ({}) — {}x{}, {frames} frames, GI {gi_mode:?}, scene {}\n\n\
-         GPU frame time: p50 {:.2} ms, p95 {:.2} ms, p99 {:.2} ms ({})\n\n| pass | mean ms |\n|---|---|\n",
+         GPU frame time: p50 {:.2} ms, p95 {:.2} ms, p99 {:.2} ms ({}); wall p50 {:.2} ms (CPU encode p50 {:.2} ms)\n\n\
+         | pass | mean ms |\n|---|---|\n",
         info.name,
         info.backend,
         w,
@@ -73,10 +90,17 @@ pub fn run(bookmark: &Path, frames: u32, w: u32, h: u32, steady: bool, out: Opti
         pct(&sorted, 0.5),
         pct(&sorted, 0.95),
         pct(&sorted, 0.99),
-        if steady { "steady: rocks draped once" } else { "worst case: rocks re-draped every frame" }
+        if steady { "steady: rocks draped once" } else { "worst case: rocks re-draped every frame" },
+        pct(&walls, 0.5),
+        pct(&cpus, 0.5)
     );
     for (name, v) in PASSES.iter().zip(&per_pass) {
         rep += &format!("| {name} | {:.3} |\n", v.iter().sum::<f64>() / v.len().max(1) as f64);
+    }
+    if let Some([near, far, tufts, flowers]) = r.grass_counts(&ctx) {
+        rep += &format!(
+            "\nFoliage instances (last frame): {near} near blades, {far} far blades, {tufts} tufts, {flowers} flowers\n"
+        );
     }
     print!("{rep}");
     if let Some(p) = out {

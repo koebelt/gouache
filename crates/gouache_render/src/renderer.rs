@@ -7,7 +7,7 @@ use gouache_math::mesh::{MeshData, Vertex};
 use gouache_world::{CameraSpec, Look};
 use wgpu::util::DeviceExt;
 
-use crate::frame::{FrameUniforms, ViewMode, camera_view_proj, jitter, sun_view_proj, v4};
+use crate::frame::{FrameUniforms, ViewMode, camera_view_proj, jitter, sun_view_proj_dir, v4};
 use crate::profiler::{GpuProfiler, slot};
 use crate::volume::{SceneVolume, f32_to_f16};
 use crate::{GpuContext, RenderError, ShaderLibrary};
@@ -35,6 +35,8 @@ pub struct RenderSettings {
     pub view: ViewMode,
     /// Primary diffuse GI technique.
     pub gi_mode: GiMode,
+    /// Cache static shadow casters between frames (ADR-044); off re-renders every cascade every frame (A/B).
+    pub shadow_cache: bool,
     /// Record per-pass GPU timestamps (read with `Renderer::gpu_timings`; reading stalls).
     pub profile: bool,
 }
@@ -71,6 +73,7 @@ impl Default for RenderSettings {
             view: ViewMode::Lit,
             gi_mode: GiMode::default(),
             profile: false,
+            shadow_cache: std::env::var("GOUACHE_SHADOW_CACHE").map_or(true, |v| v != "0"),
         }
     }
 }
@@ -133,9 +136,9 @@ struct Pipelines {
     grass_spawn: wgpu::ComputePipeline,
     grass: wgpu::RenderPipeline,
     grass_shadow: wgpu::RenderPipeline,
+    grass_far_shadow: wgpu::RenderPipeline,
     /// Vertex LOD: far blades (2 segments) from their own list.
     grass_far: wgpu::RenderPipeline,
-    grass_far_shadow: wgpu::RenderPipeline,
     flower_spawn: wgpu::ComputePipeline,
     /// Far grass tufts, 50-400 m (ADR-028).
     tuft_spawn: wgpu::ComputePipeline,
@@ -192,6 +195,19 @@ pub struct Renderer {
     shadow_near_view: wgpu::TextureView,
     /// Min-depth maps of the two cascades (4×4 blocks) for the PCSS blocker search (ADR-025).
     shadow_min_view: [Vec<wgpu::TextureView>; 2],
+    /// Shadow cache (ADR-044): per cascade, the static casters (terrain, rocks, bark) rendered once per key and
+    /// copied into the live map each frame under the animated casters (grass, canopy).
+    shadow_static: [wgpu::TextureView; 2],
+    /// Textures behind `shadow_static` and the live maps (scene, near), for the per-frame copy.
+    shadow_static_tex: [wgpu::Texture; 2],
+    shadow_tex: [wgpu::Texture; 2],
+    /// Key each cascade's static layer was rendered with.
+    shadow_key: [Option<ShadowKey>; 2],
+    /// Direction toward the sun each cascade renders with: it follows the real sun in steps of ~half a texel of
+    /// shadow motion for an 8 m caster, so a running day does not re-render every frame.
+    shadow_sun: [Option<Vec3>; 2],
+    /// Bumped whenever static shadow casters change (meshes, rock drape, trees, shaders).
+    static_gen: u64,
     /// Point sampler for gathering depth (a depth texture cannot take the filtering sampler).
     s_point: wgpu::Sampler,
     /// Frame uniforms with the near cascade as `sun_view_proj` (the shadow shaders render it unchanged).
@@ -252,6 +268,19 @@ fn tex2d(
 
 fn view(t: &wgpu::Texture) -> wgpu::TextureView {
     t.create_view(&wgpu::TextureViewDescriptor::default())
+}
+
+/// What a cascade's cached static shadow layer depends on (ADR-044).
+#[derive(Clone, Copy, PartialEq)]
+struct ShadowKey {
+    /// Cascade view-projection (sun direction, centre, extent).
+    view_proj: [f32; 16],
+    /// `Renderer::static_gen` when rendered.
+    generation: u64,
+    /// Bark LOD of every tree (the camera picks it).
+    bark: u64,
+    /// Whether animated casters draw on top: the layer then lives in the static texture, else in the live map.
+    layered: bool,
 }
 
 /// Rock grid vertices per terrain cell edge: steep faces stretch one XZ step over a lot of surface, and the
@@ -549,7 +578,9 @@ impl Renderer {
             SHADOW_RES,
             SHADOW_RES,
             DEPTH,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST,
         );
         let shadow_near = tex2d(
             d,
@@ -557,8 +588,22 @@ impl Renderer {
             SHADOW_RES,
             SHADOW_RES,
             DEPTH,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST,
         );
+        let shadow_static_tex = ["shadow_static", "shadow_static_near"].map(|label| {
+            tex2d(
+                d,
+                label,
+                SHADOW_RES,
+                SHADOW_RES,
+                DEPTH,
+                wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC,
+            )
+        });
         let uniforms_near = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("frame_near"),
             size: std::mem::size_of::<FrameUniforms>() as u64,
@@ -654,6 +699,12 @@ impl Renderer {
             exposure_buf,
             shadow_view: view(&shadow),
             shadow_near_view: view(&shadow_near),
+            shadow_static: shadow_static_tex.each_ref().map(view),
+            shadow_static_tex,
+            shadow_tex: [shadow, shadow_near],
+            shadow_key: [None, None],
+            shadow_sun: [None, None],
+            static_gen: 0,
             s_point: d.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("point"),
                 address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -972,32 +1023,6 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
-        let grass_far_shadow = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("grass_far_shadow"),
-            layout: None,
-            vertex: wgpu::VertexState {
-                module: &grm,
-                entry_point: Some("vs_shadow_far"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleStrip,
-                cull_mode: None,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: Default::default(),
-                bias: wgpu::DepthBiasState { constant: 2, slope_scale: 2.0, clamp: 0.0 },
-            }),
-            multisample: Default::default(),
-            fragment: None,
-            multiview_mask: None,
-            cache: None,
-        });
         let fm = lib.module(d, "flowers.wgsl")?;
         let gsm = lib.module(d, "grass_spawn.wgsl")?;
         let flower_spawn = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -1040,6 +1065,32 @@ impl Renderer {
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::TextureFormat::Rgba8UnormSrgb.into()), Some(HDR.into())],
             }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let grass_far_shadow = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("grass_far_shadow"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &grm,
+                entry_point: Some("vs_shadow_far"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleStrip,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: wgpu::DepthBiasState { constant: 2, slope_scale: 2.0, clamp: 0.0 },
+            }),
+            multisample: Default::default(),
+            fragment: None,
             multiview_mask: None,
             cache: None,
         });
@@ -1303,8 +1354,8 @@ impl Renderer {
             grass_spawn: compute(lib, "grass_spawn.wgsl")?,
             grass,
             grass_shadow,
-            grass_far,
             grass_far_shadow,
+            grass_far,
             sky_sh: compute(lib, "sky_sh.wgsl")?,
             shadow,
             gbuffer,
@@ -1335,6 +1386,7 @@ impl Renderer {
         }
         let p = Self::build_pipelines(&ctx.device, &mut self.shaders)?;
         self.pipes = p;
+        self.static_gen += 1;
         self.accum = 0;
         Ok(true)
     }
@@ -1437,6 +1489,7 @@ impl Renderer {
     /// passed to `set_scene` starts at 0). Does not reset history: render the edit frames with `still = false`
     /// (TAA clamps the change) and call `reset_history` once the edit ends.
     pub fn update_vertices(&mut self, ctx: &GpuContext, first: u32, vertices: &[Vertex]) {
+        self.static_gen += 1;
         if let Some(scene) = &self.scene {
             let offset = u64::from(first) * std::mem::size_of::<Vertex>() as u64;
             ctx.queue.write_buffer(&scene.vbuf, offset, bytemuck::cast_slice(vertices));
@@ -1588,7 +1641,10 @@ impl Renderer {
         let args = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("grass_args"),
             size: 16,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::INDIRECT
+                | wgpu::BufferUsages::COPY_DST
+                | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
         let flowers = d.create_buffer(&wgpu::BufferDescriptor {
@@ -1606,7 +1662,10 @@ impl Renderer {
         let args_far = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("grass_args_far"),
             size: 16,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::INDIRECT
+                | wgpu::BufferUsages::COPY_DST
+                | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
         let tufts = d.create_buffer(&wgpu::BufferDescriptor {
@@ -1618,13 +1677,19 @@ impl Renderer {
         let args_tuft = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("grass_args_tuft"),
             size: 16,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::INDIRECT
+                | wgpu::BufferUsages::COPY_DST
+                | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
         let fargs = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("flower_args"),
             size: 16,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::INDIRECT
+                | wgpu::BufferUsages::COPY_DST
+                | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
         let uniforms = d.create_buffer(&wgpu::BufferDescriptor {
@@ -1746,6 +1811,7 @@ impl Renderer {
     /// Install the trees (ADR-032): bark meshes (drawn per tree) and leaf clusters; every tree at full scale.
     /// Empty removes them.
     pub fn set_trees(&mut self, ctx: &GpuContext, trees: &[gouache_procgen::TreeModel]) {
+        self.static_gen += 1;
         if trees.is_empty() {
             self.trees = None;
             return;
@@ -1829,6 +1895,7 @@ impl Renderer {
 
     /// Per-tree scale about its base (spring growth animation; 1 = grown, 0 = hidden), in `set_trees` order.
     pub fn set_tree_scales(&mut self, ctx: &GpuContext, scales: &[f32]) {
+        self.static_gen += 1;
         let Some(t) = &mut self.trees else { return };
         for (a, s) in t.bases.iter_mut().zip(scales) {
             a[3] = *s;
@@ -1852,6 +1919,7 @@ impl Renderer {
 
     /// Upload scene meshes and the GI volume.
     pub fn set_scene(&mut self, ctx: &GpuContext, meshes: &[MeshData], vol: &SceneVolume) {
+        self.static_gen += 1;
         let d = &ctx.device;
         let mut all = MeshData::default();
         for m in meshes {
@@ -1934,7 +2002,18 @@ impl Renderer {
         let j = jitter(self.frame_index, w, h);
         let jmat = Mat4::from_translation(Vec3::new(j[0], j[1], 0.0));
         let inv = (jmat * vp).inverse();
-        let (svp, sext, srange) = sun_view_proj(look, scene.center, scene.radius);
+        // Shadow cache (ADR-044): each cascade renders with its own copy of the sun direction, moved on to the real sun
+        // once the change would shift an 8 m caster's shadow by half a texel (a running day then refreshes the scene
+        // cascade a few times a second instead of every frame). Lighting samples each map with its own matrix.
+        let sun_now = Vec3::from(look.sun_dir());
+        let follow_sun = |held: &mut Option<Vec3>, texel: f32| {
+            if still || held.is_none_or(|s| s.cross(sun_now).length() > 0.5 * texel / 8.0) {
+                *held = Some(sun_now);
+            }
+            held.unwrap_or(sun_now)
+        };
+        let sun_scene = follow_sun(&mut self.shadow_sun[0], 2.0 * scene.radius / SHADOW_RES as f32);
+        let (svp, sext, srange) = sun_view_proj_dir(sun_scene, scene.center, scene.radius);
         // Near cascade: a tight box around the focus, its centre snapped to whole shadow texels in light space so the
         // map does not crawl as the camera moves.
         let focus = Vec3::from(cam.eye).distance(Vec3::from(cam.target));
@@ -1942,14 +2021,15 @@ impl Renderer {
         let near_r = (8.0 * 2f32.powf(((focus * 0.75 / 8.0).max(1.0).log2() * 2.0).ceil() * 0.5))
             .clamp(8.0, 45.0)
             .min(scene.radius);
+        let sun_near = follow_sun(&mut self.shadow_sun[1], 2.0 * near_r / SHADOW_RES as f32);
         let (nvp, next, nrange) = {
-            let (vp0, _, _) = sun_view_proj(look, Vec3::ZERO, near_r);
+            let (vp0, _, _) = sun_view_proj_dir(sun_near, Vec3::ZERO, near_r);
             let texel = 2.0 * near_r / SHADOW_RES as f32;
             let c = vp0.project_point3(Vec3::from(cam.target));
             // NDC → texels → snapped → NDC; the inverse maps the snapped point back to the world.
             let snap = |v: f32| (v * near_r / texel).round() * texel / near_r;
             let snapped = vp0.inverse().project_point3(Vec3::new(snap(c.x), snap(c.y), c.z));
-            sun_view_proj(look, snapped, near_r)
+            sun_view_proj_dir(sun_near, snapped, near_r)
         };
         let sun = Vec3::from(look.sun_dir());
         let probe_count = scene.gi.probe_dims[0] * scene.gi.probe_dims[1] * scene.gi.probe_dims[2];
@@ -2120,6 +2200,8 @@ impl Renderer {
             let fside = (2.0 * radius / (gl.flower_spacing * stride)).ceil() as u32 + 1;
             let wl = &look.wind;
             let wind = gouache_world::WindState::at(wl, self.wind_time);
+            // Screen pixels per metre at 1 m (screen-density cap and shadow casting, ADR-044).
+            let px_per_m = h as f32 * 0.5 / (cam.fov_y_deg.to_radians() * 0.5).tan();
             // Push field: a window of whole texels centred on the focus; the spring steps with real time, still
             // frames (shots) jump to the settled state.
             let origin = [
@@ -2197,7 +2279,7 @@ impl Renderer {
                 stride: [stride, stride, fade, TUFT_CAP as f32],
                 lod: [gl.lod_full * zoom, gl.lod_end * zoom, side as f32, GRASS_CAP as f32],
                 flowers: [gl.flower_spacing, gl.flowers, gl.flower_size * zoom.sqrt(), FLOWER_CAP as f32],
-                fsize: [gl.flower_stem[0], gl.flower_stem[1], fside as f32, 0.0],
+                fsize: [gl.flower_stem[0], gl.flower_stem[1], fside as f32, px_per_m],
             };
             ctx.queue.write_buffer(&g.uniforms, 0, bytemuck::bytes_of(&u));
             // Indirect args: 9 strip vertices per near blade, 5 per far blade, 138 per flower (flowers.wgsl); the spawn
@@ -2322,49 +2404,93 @@ impl Renderer {
                 p.dispatch_workgroups(tr.n_clusters.div_ceil(64), 1, 1);
             }
         }
-        // Shadow maps: the whole scene, then the near cascade around the focus (ADR-019).
-        for (cascade, (target, fbuf)) in
-            [(&self.shadow_view, &self.uniforms), (&self.shadow_near_view, &self.uniforms_near)]
-                .into_iter()
+        // Shadow maps: the whole scene, then the near cascade around the focus (ADR-019). The static casters (terrain,
+        // rocks, bark) render into a cached layer only when the cascade's key changes; each frame the animated casters
+        // (grass in the near cascade, canopies in both) draw over a copy of it (ADR-044). Without animated casters the
+        // static layer is the live map itself.
+        let bark_lod: Vec<std::ops::Range<u32>> = self.trees.as_ref().map_or_else(Vec::new, |tr| {
+            tr.draws
+                .iter()
                 .enumerate()
-        {
+                .map(|(i, (range, _))| tr.bark_range(i, range, cam_pos, px_per_rad))
+                .collect()
+        });
+        let bark_sig = bark_lod.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, r| {
+            (h ^ (u64::from(r.start) << 32 | u64::from(r.end))).wrapping_mul(0x100_0000_01b3)
+        });
+        let mut refreshed = [false; 2];
+        for (cascade, refreshed) in refreshed.iter_mut().enumerate() {
+            let (live, fbuf, cvp) = if cascade == 0 {
+                (&self.shadow_view, &self.uniforms, svp)
+            } else {
+                (&self.shadow_near_view, &self.uniforms_near, nvp)
+            };
+            let layered = self.trees.is_some() || (cascade == 1 && self.grass.is_some());
+            let key = ShadowKey {
+                view_proj: cvp.to_cols_array(),
+                generation: self.static_gen,
+                bark: bark_sig,
+                layered,
+            };
             let ub = fbuf.as_entire_binding();
-            let bg = self.bind(d, &self.pipes.shadow.get_bind_group_layout(0), std::slice::from_ref(&ub));
-            let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("shadow"),
-                color_attachments: &[],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: target,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: self
-                    .profiler
-                    .as_ref()
-                    .map(|p| p.render(if cascade == 0 { slot::SHADOW } else { slot::SHADOW_NEAR })),
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            p.set_pipeline(&self.pipes.shadow);
-            p.set_bind_group(0, &bg, &[]);
-            p.set_vertex_buffer(0, scene.vbuf.slice(..));
-            p.set_index_buffer(scene.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-            p.draw_indexed(0..scene.index_count, 0, 0..1);
-            if let Some(r) = &self.rocks {
-                p.set_vertex_buffer(0, r.out.slice(..));
-                p.set_index_buffer(r.index.slice(..), wgpu::IndexFormat::Uint32);
-                for k in 0..r.active.len() as i32 {
-                    let i0 = k as u32 * r.index_count;
-                    p.draw_indexed(
-                        i0..i0 + r.index_count,
-                        k * (ROCK_TILE_STRIDE * ROCK_TILE_STRIDE) as i32,
-                        0..1,
+            if self.shadow_key[cascade] != Some(key) || !self.settings.shadow_cache {
+                self.shadow_key[cascade] = Some(key);
+                *refreshed = true;
+                let target = if layered { &self.shadow_static[cascade] } else { live };
+                let bg = self.bind(d, &self.pipes.shadow.get_bind_group_layout(0), std::slice::from_ref(&ub));
+                let mut p = depth_pass(
+                    &mut enc,
+                    target,
+                    wgpu::LoadOp::Clear(1.0),
+                    self.profiler
+                        .as_ref()
+                        .map(|p| p.render(if cascade == 0 { slot::SHADOW } else { slot::SHADOW_NEAR })),
+                );
+                p.set_pipeline(&self.pipes.shadow);
+                p.set_bind_group(0, &bg, &[]);
+                p.set_vertex_buffer(0, scene.vbuf.slice(..));
+                p.set_index_buffer(scene.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                p.draw_indexed(0..scene.index_count, 0, 0..1);
+                if let Some(r) = &self.rocks {
+                    p.set_vertex_buffer(0, r.out.slice(..));
+                    p.set_index_buffer(r.index.slice(..), wgpu::IndexFormat::Uint32);
+                    for k in 0..r.active.len() as i32 {
+                        let i0 = k as u32 * r.index_count;
+                        p.draw_indexed(
+                            i0..i0 + r.index_count,
+                            k * (ROCK_TILE_STRIDE * ROCK_TILE_STRIDE) as i32,
+                            0..1,
+                        );
+                    }
+                }
+                // Bark: static apart from the growth animation (set_tree_scales bumps the generation).
+                if let Some(tr) = &self.trees {
+                    let bg = self.bind(
+                        d,
+                        &self.pipes.shadow_tree.get_bind_group_layout(0),
+                        &[ub.clone(), tr.anim.as_entire_binding()],
                     );
+                    p.set_pipeline(&self.pipes.shadow_tree);
+                    p.set_bind_group(0, &bg, &[]);
+                    p.set_vertex_buffer(0, tr.vbuf.slice(..));
+                    p.set_index_buffer(tr.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                    for (i, (lod, (_, base))) in bark_lod.iter().zip(&tr.draws).enumerate() {
+                        p.draw_indexed(lod.clone(), *base, i as u32..i as u32 + 1);
+                    }
                 }
             }
+            if !layered {
+                continue;
+            }
+            *refreshed = true;
+            // A texture copy (a fullscreen pass writing frag_depth cost 0.8-1.1 ms per 4096² cascade on Apple GPUs:
+            // depth output defeats their hidden-surface removal).
+            enc.copy_texture_to_texture(
+                self.shadow_static_tex[cascade].as_image_copy(),
+                self.shadow_tex[cascade].as_image_copy(),
+                wgpu::Extent3d { width: SHADOW_RES, height: SHADOW_RES, depth_or_array_layers: 1 },
+            );
+            let mut p = depth_pass(&mut enc, live, wgpu::LoadOp::Load, None);
             // Grass casts too (same blades as the camera pass, from the sun), into the near cascade only: in the
             // scene-wide map a texel (~5 cm) is wider than a blade seen from the sun, so it bought little shading for
             // 0.6-1.3 ms (docs/BENCH.md). While profiling it gets its own pass (timestamps only at pass boundaries).
@@ -2377,7 +2503,7 @@ impl Renderer {
                         label: Some("grass_shadow"),
                         color_attachments: &[],
                         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                            view: target,
+                            view: live,
                             depth_ops: Some(wgpu::Operations {
                                 load: wgpu::LoadOp::Load,
                                 store: wgpu::StoreOp::Store,
@@ -2401,6 +2527,8 @@ impl Renderer {
                 p.set_pipeline(&self.pipes.grass_shadow);
                 p.set_bind_group(0, &gbg, &[]);
                 p.draw_indirect(&g.args, 0);
+                // Blades and flowers small on screen cast thinned and widened (cast_share in grass_common.wgsl); far
+                // tufts (beyond the near cascade) do not cast (ADR-044).
                 let gbg = self.bind(
                     d,
                     &self.pipes.grass_far_shadow.get_bind_group_layout(0),
@@ -2409,14 +2537,6 @@ impl Renderer {
                 p.set_pipeline(&self.pipes.grass_far_shadow);
                 p.set_bind_group(0, &gbg, &[]);
                 p.draw_indirect(&g.args_far, 0);
-                let gbg = self.bind(
-                    d,
-                    &self.pipes.grass_far_shadow.get_bind_group_layout(0),
-                    &[ub.clone(), g.uniforms.as_entire_binding(), g.tufts.as_entire_binding()],
-                );
-                p.set_pipeline(&self.pipes.grass_far_shadow);
-                p.set_bind_group(0, &gbg, &[]);
-                p.draw_indirect(&g.args_tuft, 0);
                 let fbg = self.bind(
                     d,
                     &self.pipes.flower_shadow.get_bind_group_layout(0),
@@ -2427,22 +2547,19 @@ impl Renderer {
                 p.draw_indirect(&g.fargs, 0);
             }
             // Tree canopies cast (after the opaque casters: alpha-tested draws disable hidden-surface removal on
-            // tile-based GPUs for whatever follows them), into both cascades (big masses; alpha-tested leaf cards).
+            // tile-based GPUs for whatever follows them), into both cascades.
             if let Some(tr) = &self.trees {
-                let bg = self.bind(
-                    d,
-                    &self.pipes.shadow_tree.get_bind_group_layout(0),
-                    &[ub.clone(), tr.anim.as_entire_binding()],
-                );
-                p.set_pipeline(&self.pipes.shadow_tree);
-                p.set_bind_group(0, &bg, &[]);
-                p.set_vertex_buffer(0, tr.vbuf.slice(..));
-                p.set_index_buffer(tr.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-                for (i, (range, base)) in tr.draws.iter().enumerate() {
-                    p.draw_indexed(
-                        tr.bark_range(i, range, cam_pos, px_per_rad),
-                        *base,
-                        i as u32..i as u32 + 1,
+                if let Some(prof) = &self.profiler {
+                    drop(p);
+                    p = depth_pass(
+                        &mut enc,
+                        live,
+                        wgpu::LoadOp::Load,
+                        Some(prof.render(if cascade == 0 {
+                            slot::TREES_SHADOW
+                        } else {
+                            slot::TREES_SHADOW_NEAR
+                        })),
                     );
                 }
                 // Explicit binding numbers: canopy.wgsl uses 0-3 and 5 here (4 is the litter's).
@@ -2493,7 +2610,11 @@ impl Renderer {
             for (src, chain) in [
                 (&self.shadow_view, &self.shadow_min_view[0]),
                 (&self.shadow_near_view, &self.shadow_min_view[1]),
-            ] {
+            ]
+            .into_iter()
+            .zip(refreshed)
+            .filter_map(|(c, r)| r.then_some(c))
+            {
                 let bg = self.bind(
                     d,
                     &self.pipes.shadow_reduce.get_bind_group_layout(0),
@@ -2649,6 +2770,10 @@ impl Renderer {
             // Tree canopies last: alpha-tested (discard) draws disable hidden-surface removal on tile-based GPUs for
             // whatever follows them, so all opaque geometry goes first.
             if let Some(tr) = &self.trees {
+                if let Some(prof) = &self.profiler {
+                    drop(p);
+                    p = gbuffer_pass(&mut enc, t, wgpu::LoadOp::Load, Some(prof.render(slot::TREES_GBUFFER)));
+                }
                 // Bark is opaque: before the canopy cards.
                 let bg = self.bind(
                     d,
@@ -2917,7 +3042,9 @@ impl Renderer {
             });
             p.set_pipeline(&self.pipes.ssgi_trace);
             p.set_bind_group(0, &trace, &[]);
-            p.dispatch_workgroups(half_groups.0, half_groups.1, 1);
+            // Moving: a checkerboard half of the pixels, packed two per row pair (ssgi_trace.wgsl, ADR-044).
+            let trace_x = if still { half_groups.0 } else { w.div_ceil(2).div_ceil(2).div_ceil(8) };
+            p.dispatch_workgroups(trace_x, half_groups.1, 1);
             p.set_pipeline(&self.pipes.ssgi_temporal);
             p.set_bind_group(0, &temporal, &[]);
             p.dispatch_workgroups(half_groups.0, half_groups.1, 1);
@@ -3108,6 +3235,29 @@ impl Renderer {
         self.profiler.as_ref().map(|p| p.read(&ctx.device)).unwrap_or_default()
     }
 
+    /// Instances drawn last frame: [near blades, far blades, far tufts, flowers] (benchmarks; stalls). `None`
+    /// without grass.
+    pub fn grass_counts(&self, ctx: &GpuContext) -> Option<[u32; 4]> {
+        let g = self.grass.as_ref()?;
+        let buf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("grass_counts"),
+            size: 16,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut enc = ctx.device.create_command_encoder(&Default::default());
+        for (k, a) in [&g.args, &g.args_far, &g.args_tuft, &g.fargs].into_iter().enumerate() {
+            enc.copy_buffer_to_buffer(a, 4, &buf, k as u64 * 4, 4);
+        }
+        ctx.queue.submit([enc.finish()]);
+        let slice = buf.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        ctx.wait_idle();
+        let data = slice.get_mapped_range().ok()?;
+        let v: &[u32] = bytemuck::cast_slice(&data);
+        Some([v[0], v[1], v[2], v[3]])
+    }
+
     /// Copy the LDR output to CPU memory as tightly packed RGBA8.
     pub fn read_output(&self, ctx: &GpuContext) -> Vec<u8> {
         let (w, h) = self.size();
@@ -3143,6 +3293,66 @@ impl Renderer {
         }
         out
     }
+}
+
+/// Depth-only render pass into a shadow map.
+fn depth_pass<'e>(
+    enc: &'e mut wgpu::CommandEncoder,
+    target: &wgpu::TextureView,
+    load: wgpu::LoadOp<f32>,
+    timestamps: Option<wgpu::RenderPassTimestampWrites<'_>>,
+) -> wgpu::RenderPass<'e> {
+    enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("shadow"),
+        color_attachments: &[],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: target,
+            depth_ops: Some(wgpu::Operations { load, store: wgpu::StoreOp::Store }),
+            stencil_ops: None,
+        }),
+        timestamp_writes: timestamps,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    })
+}
+
+/// G-buffer render pass (albedo, normal, depth); `load` applies to all three (`Clear` clears to empty sky).
+fn gbuffer_pass<'e>(
+    enc: &'e mut wgpu::CommandEncoder,
+    t: &Targets,
+    load: wgpu::LoadOp<()>,
+    timestamps: Option<wgpu::RenderPassTimestampWrites<'_>>,
+) -> wgpu::RenderPass<'e> {
+    let (color, depth) = match load {
+        wgpu::LoadOp::Clear(()) => (wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), wgpu::LoadOp::Clear(0.0)),
+        _ => (wgpu::LoadOp::Load, wgpu::LoadOp::Load),
+    };
+    let ops = wgpu::Operations { load: color, store: wgpu::StoreOp::Store };
+    enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("gbuffer"),
+        color_attachments: &[
+            Some(wgpu::RenderPassColorAttachment {
+                view: &t.albedo,
+                depth_slice: None,
+                resolve_target: None,
+                ops,
+            }),
+            Some(wgpu::RenderPassColorAttachment {
+                view: &t.normal,
+                depth_slice: None,
+                resolve_target: None,
+                ops,
+            }),
+        ],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: &t.depth,
+            depth_ops: Some(wgpu::Operations { load: depth, store: wgpu::StoreOp::Store }),
+            stencil_ops: None,
+        }),
+        timestamp_writes: timestamps,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    })
 }
 
 /// sRGB-encoded colour to linear (look colours are authored in sRGB).

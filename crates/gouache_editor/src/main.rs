@@ -130,7 +130,11 @@ struct Running {
     config: wgpu::SurfaceConfiguration,
     ctx: GpuContext,
     renderer: Renderer,
+    /// Internal resolution / window resolution (ADR-044): the scene renders smaller and the present pass upscales.
+    render_scale: f32,
     blit: wgpu::RenderPipeline,
+    /// Bilinear sampler for the upscaling present pass.
+    blit_sampler: wgpu::Sampler,
     shaders: ShaderLibrary,
     world: World,
     schedule: Schedule,
@@ -162,6 +166,14 @@ struct EditorApp {
     bookmark: PathBuf,
     running: Option<Running>,
     error: Option<anyhow::Error>,
+}
+
+/// Lowest render scale (panel slider and GOUACHE_RENDER_SCALE).
+const MIN_RENDER_SCALE: f32 = 0.25;
+
+/// Internal render size for a window size and render scale.
+fn scaled(w: u32, h: u32, scale: f32) -> (u32, u32) {
+    ((w as f32 * scale).round().max(1.0) as u32, (h as f32 * scale).round().max(1.0) as u32)
 }
 
 fn build_blit(
@@ -249,7 +261,13 @@ impl EditorApp {
             format,
             width: w,
             height: h,
-            present_mode: wgpu::PresentMode::AutoVsync,
+            // GOUACHE_EDITOR_VSYNC=0 presents without waiting for vsync (measuring: frame times are not quantised to
+            // the display's refresh).
+            present_mode: if std::env::var("GOUACHE_EDITOR_VSYNC").is_ok_and(|v| v == "0") {
+                wgpu::PresentMode::AutoNoVsync
+            } else {
+                wgpu::PresentMode::AutoVsync
+            },
             desired_maximum_frame_latency: 2,
             alpha_mode: caps.alpha_modes[0],
             view_formats: vec![],
@@ -261,7 +279,16 @@ impl EditorApp {
         let built = gouache_buildings::scene_build::build_with(&doc, hf.clone());
         let vol =
             gouache_render::volume::build_volume(Some(&built.heightfield), &built.volume_meshes(), 0.5, 384);
-        let mut renderer = Renderer::new(&ctx, RenderSettings { width: w, height: h, ..Default::default() })?;
+        // Render scale (ADR-044): GOUACHE_RENDER_SCALE, else the window's logical resolution (half the pixels each way
+        // on a Retina display, full size on a 1× display); the present pass upscales.
+        let render_scale = std::env::var("GOUACHE_RENDER_SCALE")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+            .unwrap_or(1.0 / window.scale_factor() as f32)
+            .clamp(MIN_RENDER_SCALE, 1.0);
+        let (rw, rh) = scaled(w, h, render_scale);
+        let mut renderer =
+            Renderer::new(&ctx, RenderSettings { width: rw, height: rh, ..Default::default() })?;
         renderer.set_scene(&ctx, &built.meshes, &vol);
         renderer.set_trees(&ctx, &built.trees);
         if let Some(rect) = gouache_buildings::scene_build::rock_rect(&doc, &hf) {
@@ -280,6 +307,12 @@ impl EditorApp {
         }
         let mut shaders = ShaderLibrary::new(ShaderLibrary::default_root());
         let blit = build_blit(&ctx.device, &mut shaders, format)?;
+        let blit_sampler = ctx.device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("blit"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
         let panel = Panel::new(&window, &ctx.device, format);
 
         let mut world = World::new();
@@ -296,7 +329,9 @@ impl EditorApp {
             config,
             ctx,
             renderer,
+            render_scale,
             blit,
+            blit_sampler,
             shaders,
             world,
             schedule,
@@ -532,6 +567,8 @@ impl Running {
         let moved = self.world.resource::<CameraMoved>().0;
         let cam = self.world.resource::<OrbitCamera>().spec();
         let stats = Stats {
+            render_scale: self.render_scale,
+            render_size: self.renderer.size(),
             frame_ms: self.cpu_ms,
             sculpt_ms: self.sculpt_ms,
             state: self.state_label,
@@ -569,6 +606,7 @@ impl Running {
                         eprintln!("{e:#}");
                     }
                 }
+                Action::RenderScale(pct) => self.set_render_scale(pct as f32 / 100.0),
             }
         }
         // Animated undo/redo: ease the changed heights in (rock inputs follow through `take_rock_rect`).
@@ -622,10 +660,16 @@ impl Running {
         let bg = self.ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("blit"),
             layout: &self.blit.get_bind_group_layout(0),
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(self.renderer.output_view()),
-            }],
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(self.renderer.output_view()),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.blit_sampler),
+                },
+            ],
         });
         let mut enc = self.ctx.device.create_command_encoder(&Default::default());
         {
@@ -692,12 +736,14 @@ impl Running {
                 let water = self.sculptor.hf.features.water.len();
                 self.undo_redo(false);
                 println!(
-                    "editor smoke test: {} frames at {}x{}, {:.2} ms/frame (CPU wall, vsync), {:.1} s total; \
+                    "editor smoke test: {} frames at {}x{} (rendered {}x{}), {:.2} ms/frame (CPU wall, vsync), {:.1} s total; \
                      sculpt {strokes} stroke(s), last {dabs} dabs, {water} water body(ies), {:.2} ms/frame sculpt CPU; \
                      after undo {} stroke(s), {} water",
                     self.frames,
                     self.config.width,
                     self.config.height,
+                    self.renderer.size().0,
+                    self.renderer.size().1,
                     self.cpu_ms,
                     self.t0.elapsed().as_secs_f32(),
                     self.sculpt_ms,
@@ -773,7 +819,19 @@ impl Running {
         self.config.width = w;
         self.config.height = h;
         self.surface.configure(&self.ctx.device, &self.config);
-        self.renderer.resize(&self.ctx, w, h);
+        let (rw, rh) = scaled(w, h, self.render_scale);
+        self.renderer.resize(&self.ctx, rw, rh);
+        self.wake();
+    }
+
+    /// Change the render scale (panel slider): new internal targets, history restarts.
+    fn set_render_scale(&mut self, scale: f32) {
+        self.render_scale = scale.clamp(MIN_RENDER_SCALE, 1.0);
+        let (rw, rh) = scaled(self.config.width, self.config.height, self.render_scale);
+        if (rw, rh) != self.renderer.size() {
+            self.renderer.resize(&self.ctx, rw, rh);
+            self.renderer.reset_history();
+        }
         self.wake();
     }
 }

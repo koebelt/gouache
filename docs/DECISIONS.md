@@ -764,3 +764,44 @@ by rejection (12 % + 88 % × patch, thinning toward the crown rim) in clumps of 
 patches (resting on short grass). New bookmark `g4_floor`.
 **Evidence.** docs/shots/g4/forest_floor_patchy.png (before: grass hides all litter | after, autumn close | summer |
 autumn overview).
+
+## ADR-044 Frame-rate pass: render scale, shadow cache, screen-density grass, cheaper GI/AO while moving (accepted, 2026-11-21)
+**Context.** User: "scaled-down project, top-of-the-line MacBook Pro, struggles to hit 60 fps". Measured: the editor
+rendered at full Retina resolution (2560×1440 window = 3.6 MP, 1.8× 1080p) with no internal scale; every shadow
+cascade was redrawn each frame; trees cost 5.6 ms at 1080p in the forest but the profiler charged them to grass (tree
+draws shared the profiled grass passes); and `bench`'s "GPU frame time" sums pass timestamps, which overlap on Apple
+GPUs (forest: 16.8 ms summed vs 11.2 ms wall).
+**Decision.**
+1. *Render scale* (editor): internal resolution = window × scale, default 1 / `scale_factor` (logical resolution: half
+   each way on Retina, unchanged on 1× displays); `GOUACHE_RENDER_SCALE` and a panel slider (25-100 %) override. The
+   present pass upscales with a 5-tap Catmull-Rom (exact copy at scale 1). Wind lines rasterise ≥ 2 px with
+   coverage as alpha (thin aliased strokes broke into dashes once upscaled).
+2. *Shadow cache*: per cascade, the static casters (terrain, rocks, bark) render into a cached layer keyed by the
+   cascade matrix, a static-geometry generation (scene/vertex/rock-drape/tree/shader changes bump it), the bark LOD
+   signature and whether animated casters exist. Each frame the layer is copied into the live map
+   (`copy_texture_to_texture`) and only grass + canopies draw on top; with no animated casters the live map is the
+   layer (no copy). Each cascade holds its own sun direction and follows the real sun once the change would move an
+   8 m caster's shadow half a texel (a running day refreshes the scene cascade a few times a second). The min-depth
+   reduce runs only for cascades that changed. A fullscreen frag_depth copy cost 0.8-1.1 ms per 4096² map (depth
+   output defeats Apple HSR) — rejected. `GOUACHE_SHADOW_CACHE=0` re-renders every frame (A/B). Output is identical
+   (ΔE 0.002 with the grass changes off).
+3. *Grass*: a screen-density cap in the spawn — where cells come closer than 5 px on screen, a share ∝ spacing² stays
+   and widens by 1/share (blades near the cut-off grow in) — so overdraw stops growing with distance (forest
+   overview: 160k → 61k far blades). Shadow casting thins with on-screen size: plants under 40 px cast with
+   probability ∝ size (≥ 25 %) and are widened 1/p in the map, keeping the shadowed share. A hard "no grass shadow
+   beyond ~24 m" cut was tried first and rejected: it brightened and flattened the G1 field (ΔE 2.95).
+4. *GI/AO while not still*: GTAO 2 slices instead of 3; SSGI traces a checkerboard (alternating each frame, packed
+   dispatch) and the temporal pass keeps the other pixels' history or borrows traced neighbours. Still frames (shots,
+   idle editor) keep full quality.
+Tooling: tree draws get their own profiler slots (`trees_gbuffer`, `trees_shadow`, `trees_shadow_near`); `bench`
+prints wall p50 + CPU encode time and foliage instance counts; `GOUACHE_BENCH_WALL=1` drops timestamps (wall only);
+`GOUACHE_EDITOR_VSYNC=0` presents without vsync (frame times not quantised to the refresh).
+**Result** (docs/BENCH.md "ADR-044"): 1080p wall −6 to −16 % per view; editor on a 2560×1440 Retina window, forest
+18.2 → 8.4-9.3 ms/frame at the default scale (17.0 at scale 1), at the 120 Hz display cap.
+**Evidence.** docs/shots/perf/adr044_still_before_after.png (still shots HEAD | new: G1 ΔE 0.62, meadow 0.45, forest
+0.25, pass overview 1.28 — its far field reads slightly lighter/smoother, both grass rules contribute equally);
+docs/shots/perf/adr044_motion_before_after.png (last orbit frame of `stability`, G1 + meadow; orbit ΔY/frame 0.0254 →
+0.0262).
+**Not yet.** Trees are now the largest cost (forest 1080p: canopy G-buffer 2.3 ms, canopy shadows 1.3 + 1.3 ms);
+the per-frame shadow copy (~0.3 ms per 4096² cascade) makes the cache a small loss on light scenes (G1 +0.2 ms);
+temporal upscaling (TAAU) instead of the spatial upscale; sculpting is CPU-bound at ~5 ms/frame.

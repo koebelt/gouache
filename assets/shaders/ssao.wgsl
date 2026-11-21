@@ -2,6 +2,8 @@
 // screen-space slices. Per pixel: SLICES slice directions (rotated per frame, accumulated by TAA), STEPS
 // samples per side finding the maximum horizon within a world radius, then the analytic cosine-weighted
 // visibility of the slice against the projected normal. Half resolution. Output: r = AO, gba = bent normal.
+// While the camera or the light moves (not still) it takes MOVING_SLICES: TAA averages the rotating slices anyway
+// (ADR-044).
 #import "common.wgsl"
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -10,6 +12,7 @@
 @group(0) @binding(3) var out_ao: texture_storage_2d<rgba16float, write>;
 
 const SLICES: u32 = 3u;
+const MOVING_SLICES: u32 = 2u;
 const STEPS: u32 = 8u;
 
 fn project_uv(p: vec3<f32>) -> vec2<f32> {
@@ -50,10 +53,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let noise = ign(vec2<f32>(gid2) + frame.jitter.z * 5.588238);
     let jit = hash_f(gid2.x * 73856093u ^ gid2.y * 19349663u ^ u32(frame.jitter.z) * 83492791u);
 
+    let slices = select(MOVING_SLICES, SLICES, frame.debug.z == 1u);
     var vis = 0.0;
     var bent = vec3(0.0);
-    for (var s = 0u; s < SLICES; s++) {
-        let phi = (f32(s) + noise) / f32(SLICES) * PI;
+    for (var s = 0u; s < slices; s++) {
+        let phi = (f32(s) + noise) / f32(slices) * PI;
         let d2 = vec2(cos(phi), sin(phi));
         // World tangent T of this slice: a world point offset along the screen direction, made orthogonal to V.
         let off = world_from_depth(uv + d2 * frame.resolution.zw * 4.0, depth, frame.inv_view_proj) - p;
@@ -95,7 +99,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let hb = 0.5 * (h0 + h1);
         bent += (v * cos(hb) + t * sin(hb)) * np_len;
     }
-    let ao = clamp(vis / f32(SLICES), 0.0, 1.0);
+    let ao = clamp(vis / f32(slices), 0.0, 1.0);
     let bn = select(n, normalize(bent), dot(bent, bent) > 1e-8);
     textureStore(out_ao, hp, vec4(ao, bn));
 }

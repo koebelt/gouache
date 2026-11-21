@@ -8,7 +8,7 @@ struct GrassUniforms {
     wind: vec4<f32>,    // direction x, direction z, strength now, time (s) — world wind (WindState, ADR-021)
     lod: vec4<f32>,     // full-density distance, end distance (m), cells per side, capacity
     flowers: vec4<f32>, // cell spacing (m), drift coverage 0..1, head size (m), capacity
-    fsize: vec4<f32>,   // stem height min, max (m), cells per side, -
+    fsize: vec4<f32>,   // stem height min, max (m), cells per side, screen px per metre at 1 m (ADR-044)
     wind2: vec4<f32>,   // gustiness 0..1, wave length (m), wave speed (m/s), rustle
     stride: vec4<f32>,  // zoom LOD: x grass cell stride, y flower cell stride (powers of 2), z fade 0..1 of the cells
                         // that the next level drops, w far-grass tuft capacity (ADR-028)
@@ -16,6 +16,22 @@ struct GrassUniforms {
     push: vec4<f32>,    // push field: origin x, origin z, texel (m), texels per side (0 = none)
     season: vec4<f32>,  // season weights: spring, summer, autumn, winter (ADR-031)
 };
+
+// Shadow casting thins with on-screen size (ADR-044): every plant taller than CAST_PX_FULL px casts; smaller ones
+// cast with probability ∝ their size (at least CAST_MIN) and the caller widens the survivors by 1/p, so the shadowed
+// share of the field (the depth of a far meadow) stays while far fewer blades are drawn into the map.
+const CAST_PX_FULL: f32 = 40.0;
+const CAST_MIN: f32 = 0.25;
+
+// Cast probability of a plant (0 = skip it: its hash fell outside), else the kept share p in [CAST_MIN, 1].
+fn cast_share(base: vec3<f32>, height: f32, seed: u32) -> f32 {
+    let pb = frame.view_proj * vec4(base, 1.0);
+    let pt = frame.view_proj * vec4(base + vec3(0.0, height, 0.0), 1.0);
+    if (pb.w <= 0.0 || pt.w <= 0.0) { return 1.0; }
+    let px = abs(pt.y / pt.w - pb.y / pb.w) * frame.resolution.y * 0.5;
+    let p = clamp(px / CAST_PX_FULL, CAST_MIN, 1.0);
+    return select(0.0, p, g01(ghash(seed ^ 0xca57u)) < p);
+}
 
 // Zoom LOD on a fixed world grid: a level visits every `stride`-th cell, so coarser levels keep exactly the blades
 // of finer ones (no reshuffle while zooming); cells dropped by the next level fade out by `fade`.

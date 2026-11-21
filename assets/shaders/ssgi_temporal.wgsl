@@ -1,6 +1,8 @@
 // SSGI temporal accumulation (half res). Reprojects the history with prev_view_proj and accepts it only
 // where the stored clip-space depth of the previous frame agrees (disocclusion test). The history
 // length lives in alpha: a still camera converges to a true average, a moving one keeps a short window.
+// Pixels the checkerboard trace skipped this frame (moving only, ADR-044; their raw texel is stale) keep their history
+// unchanged, or without history take the mean of their traced 4-neighbours as a first sample.
 #import "common.wgsl"
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -19,7 +21,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let res = vec2<i32>(frame.resolution.xy);
     let px = min(hp * 2, res - 1);
     let depth = textureLoad(t_depth, px, 0);
-    let raw = textureLoad(t_raw, hp, 0).rgb;
+    var raw = textureLoad(t_raw, hp, 0).rgb;
+    let skipped = frame.debug.z != 1u && ((u32(hp.x + hp.y) + u32(frame.jitter.z)) & 1u) == 1u;
     if (depth <= 0.0) {
         textureStore(out_hist, hp, vec4(0.0));
         textureStore(out_depth, hp, vec4(0.0));
@@ -47,6 +50,24 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let still = frame.debug.z == 1u;
     let max_n = select(24.0, 4096.0, still);
+    if (skipped) {
+        if (n_hist > 0.0) {
+            textureStore(out_hist, hp, vec4(hist, min(n_hist, max_n)));
+            textureStore(out_depth, hp, vec4(cur_w, 0.0, 0.0, 0.0));
+            return;
+        }
+        var sum = vec3(0.0);
+        var cnt = 0.0;
+        for (var k = 0; k < 4; k++) {
+            let q = hp + array<vec2<i32>, 4>(vec2(1, 0), vec2(-1, 0), vec2(0, 1), vec2(0, -1))[k];
+            if (any(q < vec2(0)) || any(q >= half)) { continue; }
+            if (textureLoad(t_depth, min(q * 2, res - 1), 0) <= 0.0) { continue; }
+            sum += textureLoad(t_raw, q, 0).rgb;
+            cnt += 1.0;
+        }
+        raw = sum / max(cnt, 1.0);
+        n_hist = 0.0;
+    }
     let n = min(n_hist + 1.0, max_n);
     let outc = mix(hist, raw, 1.0 / n);
     textureStore(out_hist, hp, vec4(outc, n));

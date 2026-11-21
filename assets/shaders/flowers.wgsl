@@ -307,7 +307,12 @@ fn vs_shadow(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32)
     if (iid >= u32(gu.flowers.w)) {
         return vec4(0.0, 0.0, -1.0, 1.0);
     }
-    return frame.sun_view_proj * vec4(flower_point(flowers[iid], vid, true).p, 1.0);
+    let fl = flowers[iid];
+    // Thinned like the blades (ADR-044); flowers are sparse, so no widening.
+    if (cast_share(fl.pos, fl.height, fl.seed) <= 0.0) {
+        return vec4(0.0, 0.0, -1.0, 1.0);
+    }
+    return frame.sun_view_proj * vec4(flower_point(fl, vid, true).p, 1.0);
 }
 
 struct GOut {

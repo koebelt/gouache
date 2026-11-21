@@ -94,7 +94,11 @@ pub fn camera_view_proj(cam: &CameraSpec, aspect: f32, near: f32) -> Mat4 {
 
 /// Orthographic sun matrix fitted to a bounding sphere; returns (matrix, extent m, depth range m).
 pub fn sun_view_proj(look: &Look, center: Vec3, radius: f32) -> (Mat4, f32, f32) {
-    let dir = Vec3::from(look.sun_dir());
+    sun_view_proj_dir(Vec3::from(look.sun_dir()), center, radius)
+}
+
+/// [`sun_view_proj`] for an explicit direction toward the sun (the shadow cache renders with a lagged sun, ADR-044).
+pub fn sun_view_proj_dir(dir: Vec3, center: Vec3, radius: f32) -> (Mat4, f32, f32) {
     let eye = center + dir * radius * 2.0;
     let up = if dir.y.abs() > 0.99 { Vec3::Z } else { Vec3::Y };
     let view = look_at_mat4(eye, center, up);

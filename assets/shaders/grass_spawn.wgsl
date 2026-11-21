@@ -32,6 +32,9 @@ struct Args {
 const GRASS_HEIGHT_MAX: f32 = 2.5; // gouache_procgen::GRASS_HEIGHT_MAX
 // Blades shorter than this on screen (px) use the 2-segment far list.
 const FAR_PX: f32 = 24.0;
+// Screen-density cap (ADR-044): where neighbouring cells come closer than this on screen, a share ∝ spacing² of the
+// blades stays (blades per pixel constant) and the survivors widen; overdraw no longer grows with distance.
+const MIN_SPACING_PX: f32 = 5.0;
 // Rock cover (mm above the ground per terrain sample, from the rock drape; ADR-023).
 @group(0) @binding(10) var<storage, read> rock_cover: array<u32>;
 
@@ -168,10 +171,17 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     // Distance LOD from the focus: full density near, thinning to the end distance (blades widen to keep cover).
     let d = distance(xz, gu.area.xy);
     let lod = 1.0 - smoothstep(gu.lod.x, gu.lod.y, d);
-    let keep_lod = max(lod, 0.0) * (0.85 + 0.15 * lod);
-    let f = field_at(xz);
-    if (g01(ghash(h0 ^ 0x2c1bu)) >= f.a * keep_lod) { return; }
     let y = height_at(xz);
+    let sp = s * f32(stride) * gu.fsize.w / max(distance(vec3(xz.x, y, xz.y), frame.camera_pos.xyz), 1e-3);
+    let keep_screen = min(sp * sp / (MIN_SPACING_PX * MIN_SPACING_PX), 1.0);
+    let keep_dist = max(lod, 0.0) * (0.85 + 0.15 * lod);
+    let keep_lod = keep_dist * keep_screen;
+    let f = field_at(xz);
+    let thr = f.a * keep_lod;
+    let r_keep = g01(ghash(h0 ^ 0x2c1bu));
+    if (r_keep >= thr) { return; }
+    // Blades near the density cut-off grow in instead of popping as the camera approaches.
+    let emerge = clamp((thr - r_keep) / max(0.3 * (1.0 - keep_screen) * thr, 1e-6), 0.0, 1.0);
     let at = attr_at(xz);
     let scale = at.r * GRASS_HEIGHT_MAX;
     if (scale < 0.02) { return; } // mown to nothing
@@ -214,12 +224,14 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     // Trampled beside paths, short in clover patches, a little shorter on dry ridges; reeds tower (~1.4 m).
     height *= mix(1.0, 0.45, at.a) * mix(1.0, 0.25, clover_patch(xz, at)) * mix(1.0, 0.85, at.b);
     if (reed) { height *= mix(2.0, 2.4, g01(ghash(h0 ^ 0x7au))); }
-    height *= grow; // zoom LOD: blades dropped by the next level sink away
+    height *= grow * emerge; // zoom LOD: blades dropped by the next level sink away
     let away = xz - cpos;
     let yaw_clump = atan2(away.y, away.x);
     let yaw = mix(g01(ghash(h0 ^ 0x99u)) * 6.2831853, yaw_clump, 0.55);
-    let width = gu.shape.z * mix(0.8, 1.2, g01(ghash(h0 ^ 0x5u))) * min(1.0 / sqrt(max(keep_lod, 0.1)), 2.5)
-        * select(1.0, 0.55, reed);
+    // Survivors of the screen-density cap widen by 1/share (the field's blade coverage stays: ground does not show
+    // through, ADR-044); the distance LOD keeps its own gentler widening.
+    let width = gu.shape.z * mix(0.8, 1.2, g01(ghash(h0 ^ 0x5u))) * min(1.0 / sqrt(max(keep_dist, 0.1)), 2.5)
+        * min(1.0 / max(keep_screen, 1e-3), 4.0) * select(1.0, 0.55, reed);
     let tone = 1.0 + (g01(ghash(ch ^ 0x11u)) - 0.5) * 2.0 * gu.look.z;
     let hue = (g01(ghash(ch ^ 0x22u)) - 0.5) * gu.look.z;
     var tint = f.rgb * tone * vec3(1.0 - hue * 0.5, 1.0 + hue * 0.3, 1.0 - hue);

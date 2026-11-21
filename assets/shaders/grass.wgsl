@@ -28,6 +28,11 @@ struct BladePoint {
 // Strip vertex `vid` of blade `b`: curved by lean and wind, tapered, half-facing the camera, never thinner than
 // ~1.5 px on screen (shared by the camera and shadow passes so shadows match the blades).
 fn blade_point(b: Blade, vid: u32, for_shadow: bool, segs: u32) -> BladePoint {
+    return blade_point_w(b, vid, for_shadow, segs, 1.0);
+}
+
+// `shadow_widen`: width factor in the shadow map (thinned casters stand in for their dropped neighbours, ADR-044).
+fn blade_point_w(b: Blade, vid: u32, for_shadow: bool, segs: u32, shadow_widen: f32) -> BladePoint {
     var o: BladePoint;
     let level = min(vid / 2u, segs);
     let t = f32(level) / f32(segs);
@@ -57,7 +62,7 @@ fn blade_point(b: Blade, vid: u32, for_shadow: bool, segs: u32) -> BladePoint {
     if (for_shadow) {
         // At least 1.5 shadow texels wide.
         let texel = frame.shadow.x / 4096.0;
-        widen = max(1.5 * texel / max(b.width, 1e-4), 1.0);
+        widen = max(1.5 * texel / max(b.width, 1e-4), 1.0) * shadow_widen;
     } else {
         let c0 = frame.view_proj * vec4(b.pos, 1.0);
         let c1 = frame.view_proj * vec4(b.pos + side_dir * b.width, 1.0);
@@ -136,7 +141,12 @@ fn shadow_point(vid: u32, iid: u32, segs: u32) -> vec4<f32> {
     if (iid >= u32(gu.lod.w)) {
         return vec4(0.0, 0.0, -1.0, 1.0);
     }
-    return frame.sun_view_proj * vec4(blade_point(blades[iid], vid, true, segs).p, 1.0);
+    let b = blades[iid];
+    let p = cast_share(b.pos, b.height, b.seed);
+    if (p <= 0.0) {
+        return vec4(0.0, 0.0, -1.0, 1.0);
+    }
+    return frame.sun_view_proj * vec4(blade_point_w(b, vid, true, segs, 1.0 / p).p, 1.0);
 }
 
 struct GOut {

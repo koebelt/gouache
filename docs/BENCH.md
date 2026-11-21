@@ -3,6 +3,10 @@
 Run: `./target/release/gouache_cli bench --bookmark bookmarks/g1_ref01.json [--out file]` (interactive temporal path,
 slow orbit, pass-boundary timestamp queries; `GOUACHE_GI=probes` for the ADR-003 path).
 
+**Read wall time, not the pass sum.** On Apple GPUs passes overlap, so the summed "GPU frame time" overstates the frame
+(forest 1080p: 16.8 ms summed vs 11.2 ms wall). `bench` prints `wall p50` (encode + GPU, the readback waits) and CPU
+encode time; `GOUACHE_BENCH_WALL=1` turns timestamps off (profiling splits foliage and trees into extra passes).
+
 ## Budget
 - Floor: Apple M1 8-core GPU / GTX 1660 class, **60 fps @1080p (16.6 ms)** in the editor with typical content.
 - Dev machine is an Apple M5 Pro, roughly 4-5x an M1 GPU in throughput (estimate, not measured) → working budget
@@ -127,3 +131,24 @@ Near-cascade-only foliage shadows + blade vertex LOD (ADR-024), old and new buil
 | g1_ref01 | 5.53 → 2.38 | 1.06 | 12.78 → 10.95 |
 Attribution variants (lighting ms, meadow / overview): base 5.24 / 4.84; no shadows 0.45 / 0.51; no blocker search
 1.86 / 1.14; 1 filter tap 3.41 / 3.61; no scene cascade 4.08 / 3.43.
+
+## ADR-044 frame-rate pass (2026-11-21): render scale, shadow cache, screen-density grass, cheaper GI/AO in motion
+Wall p50, `--steady`, M5 Pro, HEAD and new builds interleaved, minimum of 3 runs (2 at 1440p):
+| view | HEAD | new |
+|---|---|---|
+| g4_forest 1080p | 13.47 | 11.35 (−16 %) |
+| g2_pass_overview 1080p | 10.55 | 9.03 (−14 %) |
+| g1_ref01 1080p | 9.32 | 8.55 (−8 %) |
+| g3_meadow 1080p | 11.90 | 11.16 (−6 %) |
+| g4_forest 2560×1440 | 19.60 | 16.93 (−14 %) |
+| g3_meadow 2560×1440 | 18.79 | 17.04 (−9 %) |
+
+Editor smoke test, 2560×1440 Retina window, `GOUACHE_EDITOR_VSYNC=0` (ms/frame, includes ~5 ms CPU sculpting during
+the stroke half): forest 18.2 (HEAD) → 17.0 (scale 1) → **8.4-9.3 (default scale 0.5)**; meadow 17.7 → 16.2 → 8.3
+(the 120 Hz display cap). With vsync the default scale runs at 8.3-8.7 ms/frame.
+
+Per pass, g4_forest 1080p (profiled), before → after: static shadow casters 1.21 + 1.05 → ~0.08 (cached; the copy is
+untimed, ~0.3 ms per cascade); grass G-buffer 1.17 → 0.90 (far blades 160k → 61k); grass shadow 0.94 → 0.33-0.99
+depending on view; GTAO 0.75 → 0.57; SSGI 1.98 → 1.50 (trace ~0.8, temporal + à-trous ~0.7).
+Tree passes now have their own slots and are the largest cost: trees_gbuffer 2.25-2.5, trees_shadow 1.29-1.35,
+trees_shadow_near 1.35-1.72 ms (they were previously counted inside grass_gbuffer / grass_shadow_near).

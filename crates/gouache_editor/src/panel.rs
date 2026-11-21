@@ -17,10 +17,16 @@ pub enum Action {
     Redo,
     /// Save the scene.
     Save,
+    /// Set the render scale (percent of the window resolution, ADR-044).
+    RenderScale(u32),
 }
 
 /// Numbers shown in the panel.
 pub struct Stats {
+    /// Internal render resolution / window resolution.
+    pub render_scale: f32,
+    /// Internal render size (px).
+    pub render_size: (u32, u32),
     /// Smoothed frame time (ms).
     pub frame_ms: f32,
     /// Sculpt CPU time per frame (ms).
@@ -253,6 +259,12 @@ fn brush_ui(ui: &mut egui::Ui, s: &mut Sculptor, stats: &Stats, actions: &mut Ve
     });
     ui.small(format!("{} strokes · {}", s.stroke_count(), stats.scene));
     ui.small(format!("{:.1} ms/frame ({}) · sculpt {:.2} ms", stats.frame_ms, stats.state, stats.sculpt_ms));
+    let mut pct = (stats.render_scale * 100.0).round() as u32;
+    let slider = egui::Slider::new(&mut pct, 25..=100).text("Render scale").suffix(" %");
+    if ui.add(slider).changed() {
+        actions.push(Action::RenderScale(pct));
+    }
+    ui.small(format!("rendering {}×{}, upscaled to the window", stats.render_size.0, stats.render_size.1));
     ui.collapsing("Controls", |ui| {
         ui.small("Left drag: sculpt · Shift: invert raise/lower");
         ui.small("Right drag or Alt+left: orbit · Middle drag: pan");

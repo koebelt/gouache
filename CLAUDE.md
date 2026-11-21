@@ -25,11 +25,13 @@ cargo deny check                                           # licenses/advisories
 ./target/release/gouache_cli golden --candidate a.png --golden b.png
 ./target/release/gouache_cli hash --scene scenes/g0_blocks.json   # cross-OS determinism
 ./target/release/gouache_cli shot --bookmark bookmarks/g1_ref01.json --tod 0.7 --out x.png  # time-of-day keyframes
-./target/release/gouache_cli bench --bookmark bookmarks/g1_ref01.json      # per-pass GPU ms (docs/BENCH.md)
+./target/release/gouache_cli bench --bookmark bookmarks/g1_ref01.json      # per-pass GPU ms + wall p50 (docs/BENCH.md)
+GOUACHE_BENCH_WALL=1 GOUACHE_SHADOW_CACHE=0 ./target/release/gouache_cli bench …  # wall time only; shadow cache off (A/B)
 ./target/release/gouache_cli stability --bookmark bookmarks/g1_ref01.json --out dir  # flicker / motion (§12)
 cargo build --release -p gouache_editor && ./target/release/gouache_editor [bookmark.json]  # window
 GOUACHE_EDITOR_EXIT_AFTER=120 ./target/release/gouache_editor              # editor smoke test
 GOUACHE_EDITOR_TOD=0.95 ./target/release/gouache_editor  # start paused at a time of day (editor runs a day, ADR-020)
+GOUACHE_RENDER_SCALE=1 GOUACHE_EDITOR_VSYNC=0 ./target/release/gouache_editor  # full-res render, no vsync (ADR-044)
 GOUACHE_EDITOR_TOOL=tree GOUACHE_EDITOR_TREE_MODE=hedge GOUACHE_EDITOR_EXIT_AFTER=150 ./target/release/gouache_editor  # tree tool smoke
 GOUACHE_WIND_TIME=1.5 GOUACHE_PUSH="x,y,z,r" ./target/release/gouache_cli shot …  # wind moment, grass push (ADR-021)
 GOUACHE_DISTURB="x,z,r,kick" GOUACHE_DISTURB_AT=0.3 ./target/release/gouache_cli shot …  # tool disturbance moment (ADR-030)
@@ -54,7 +56,7 @@ assets/shaders/          WGSL: common, atmosphere (sky gradient), sky_sh, shadow
                          gi_common, sdf_common, gi_update (probes), ssao (GTAO), ssgi_trace/temporal/filter,
                          lighting, accumulate (TAA), exposure_reduce, bloom_down/up, tonemap (AgX), blit
                          grass_common/grass_spawn/grass/flowers, grass_push (push spring), wind_lines (post),
-                         canopy (+canopy_prep, leaf_mask, leaf_atlas): tree leaf cards, masses, litter
+                         canopy (+canopy_prep, leaf_mask, leaf_atlas): tree leaf cards, masses, litter; blit (upscale)
 scenes/  bookmarks/      committed JSON scene docs and camera bookmarks
 docs/reference/          reference images (git-ignored, local only) + <name>.match.json (committed)
 docs/shots/              match iterations (iter_* ignored), side-by-sides referenced from LOOKDEV

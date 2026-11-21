@@ -108,12 +108,16 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsO
     let c0 = frame.view_proj * vec4(p, 1.0);
     let c1 = frame.view_proj * vec4(p + side * 0.01, 1.0);
     let px = length((c1.xy / c1.w - c0.xy / c0.w) * frame.resolution.xy * 0.5);
-    let width = 0.01 * clamp(1.3 / max(px, 1e-3), 1.0, 8.0) * (0.3 + 0.7 * taper);
+    let want_px = px * clamp(1.3 / max(px, 1e-3), 1.0, 8.0);
+    // Rasterised at least 2 px wide with the ink spread thinner (coverage as alpha): thinner aliased strokes break into
+    // dashes, worst when a reduced render scale upscales them (ADR-044).
+    let draw_px = max(want_px, 2.0);
+    let width = 0.01 * draw_px / max(px, 1e-3) * (0.3 + 0.7 * taper);
     let sgn = select(-1.0, 1.0, (vid & 1u) == 1u);
     o.clip = frame.view_proj * vec4(p + side * sgn * width, 1.0);
     // Lines keep away from the lens (a streak across the screen reads as a scratch, not wind).
     let fade_cam = smoothstep(0.35, 0.7, distance(frame.camera_pos.xyz, p) / max(fdist, 1.0));
-    o.alpha = 0.6 * pow(taper, 0.6) * gu.wind3.y * fade_cam * smoothstep(0.05, 0.25, strength);
+    o.alpha = 0.6 * pow(taper, 0.6) * gu.wind3.y * fade_cam * smoothstep(0.05, 0.25, strength) * want_px / draw_px;
     o.across = sgn;
     return o;
 }

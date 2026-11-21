@@ -1,6 +1,6 @@
 # Progress
 
-_Last updated: 2026-11-20 (BotW-style wind, ADR-021; G2 tagged, G3 in progress)._ Resume: read this, then DECISIONS.md and LOOKDEV.md.
+_Last updated: 2026-11-21 (frame-rate pass ADR-044; G4 in progress)._ Resume: read this, then DECISIONS.md and LOOKDEV.md.
 
 ## Current phase: PHASE 1A — G2 terrain & brushes (G1 approved and tagged `g1`, 2026-11-17)
 
@@ -123,9 +123,11 @@ _Last updated: 2026-11-20 (BotW-style wind, ADR-021; G2 tagged, G3 in progress).
    user (looks approved). G4 open: trees painted into terrain colour at distance, ref 01
    canopy match. Next: stage 3 far LOD masses, falling leaves, leaf litter; canopy cost. Next: BotW reference frames for a match
    pass (user), stronger mid-range waves, cloud shadows, foliage motion vectors, flower read at mid range.
-2. Perf: 6.85 ms at 1080p vs ≤4 ms working budget (docs/BENCH.md); 0.25 m terrain mesh gen 53 ms (full rebuilds only on
-   undo/redo).
-3. Editor: egui dev panel (look/TOD/brush sliders), in-window frame-time overlay, render scale for HiDPI.
+2. Perf (ADR-044 done 2026-11-21: editor render scale, shadow cache, screen-density grass, cheaper GI/AO in motion;
+   Retina editor 18 → 8-9 ms/frame). 1080p wall 8.5-11.4 ms vs ≤4 ms working budget (docs/BENCH.md). Next: tree
+   canopies (forest 1080p: G-buffer 2.3 ms, shadows 2.6 ms), shadow copy bandwidth (~0.3 ms/cascade), TAAU, sculpt CPU
+   ~5 ms/frame; 0.25 m terrain mesh gen 53 ms (full rebuilds only on undo/redo).
+3. Editor: egui dev panel (look/TOD/brush sliders), in-window frame-time overlay.
 4. SSGI quality: ReSTIR-style reuse, variance-guided filter, sky-visibility volume.
 5. G0 leftovers: CI once a remote exists. 0.4 observation still PARTIAL (terrain-brush sequence would help G2).
 
