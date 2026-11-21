@@ -967,3 +967,13 @@ sideways). Images: stills ΔE 0.005-0.04, live 0.007; stability metrics unchange
 not bandwidth-bound: reading GTAO's horizon taps from the 4× smaller AO-resolution depth instead of full-res depth
 (tried, reverted) changed nothing either. Further gains there need fewer or cheaper taps (e.g. GTAO steps, shadow
 blur kernel), which trade image quality — left to the F2 sliders.
+
+## ADR-055 Trees: no LOD work for now (measured) (accepted, 2026-11-21)
+**Context.** Planned: impostors for far crowns and coarser canopy shadows, from a 5.6 ms tree figure (1080p, native,
+pass timestamps — which overlap on Apple GPUs and overstated it).
+**Measurement.** Wall time at 3600×2260 output with every canopy draw collapsed (cards, mid cards, crown masses, canopy
+shadows, litter, falling leaves) vs normal: 50 % TAAU — g4_trees 11.30 vs 11.54 ms, g4_see_through 11.18 vs 10.99,
+g4_forest 13.09 vs 12.91, g4_floor 11.57 vs 11.41; native — 18.62 vs 19.26, 18.40 vs 18.33, 24.35 vs 22.82.
+**Decision.** Not worth the complexity: the canopy costs ≤ 0.2 ms at the editor's default scales (removing it can even
+cost more: the ground it hid gets shaded), 1.5 ms only for the 400-tree forest at native resolution, which dynamic
+resolution (ADR-053) absorbs. Revisit with far larger forests.

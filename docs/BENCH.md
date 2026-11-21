@@ -166,3 +166,13 @@ Lighting pass (PCSS mask + denoise + shading): 7.85 → 2.32 ms close, 4.49 → 
 | g4_floor (trees) | 29.33 | 19.23 | 15.16 | 11.73 |
 | close grass (g2_base) | 24.00 | 16.00 | 14.06 | 10.12 |
 (50 % column measured before the budget, which leaves it at F = 2: 1800×1130 internal → 0.51 MP AO/GI.)
+
+## ADR-052-055 (2026-11-21), wall p50, output 3600×2260, 50 % TAAU, `--steady`
+| step | g4_floor | close grass |
+|---|---|---|
+| before (ADR-051) | 11.71 | 10.09 |
+| motion vectors in the G-buffer draw (ADR-052) | 11.66 | 10.07 |
+| packed normal + rg16f motion (ADR-054) | 11.55 | 9.97 |
+Per-pass wall A/B (stub one pass): GTAO trace 1.55 / 1.27, TAAU 1.6 / 0.8, PCSS mask 0.93 / 0.87, GI trace 1.0 / 0.6,
+shadow blur 0.58 / 0.51, AO blur 0.46, AO history 0.3, bloom / tonemap / lighting 0.25-0.5. Canopy (all draws) ≤ 0.2 ms
+at 50 % (ADR-055). Dynamic resolution (ADR-053) then holds 120 Hz in the editor by picking the scale.
