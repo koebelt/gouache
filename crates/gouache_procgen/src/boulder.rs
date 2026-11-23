@@ -66,9 +66,9 @@ impl Default for BoulderSpec {
         Self {
             enabled: true,
             slope_deg: [50.0, 60.0],
-            size: [5.5, 10.0],
+            size: [8.0, 14.0],
             protrude: [0.25, 1.0],
-            cell: [4.0, 3.6],
+            cell: [6.0, 5.2],
             seed: 7,
         }
     }
@@ -94,7 +94,7 @@ impl Default for BoulderLook {
 }
 
 /// One boulder in the world: an affine frame (columns = the unit shape's x, y, z axes, scaled) and a centre.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Boulder {
     /// Centre of the unit shape (m).
     pub center: Vec3,
@@ -104,14 +104,21 @@ pub struct Boulder {
     pub seed: u32,
     /// No part rises above this height (m): cliff boulders on a plateau's rim end flush under its top surface.
     pub cap: f32,
+    /// Where the boulder sits on the ground (its site).
+    pub anchor: Vec3,
+    /// Its cell (ADR-089 am. 2): half-spaces (outward normal, offset) the boulder never crosses — the bisectors with
+    /// its neighbours, pulled back by half a joint. Cliff boulders tile the face side by side instead of piling up.
+    pub clip: Vec<(Vec3, f32)>,
 }
 
-/// Icosphere subdivision for placed rocks (2562 vertices) and cliff boulders (642).
+/// Icosphere subdivision for placed rocks and cliff boulders (2562 vertices: cell clipping needs the density).
 pub const PLACED_LEVEL: u32 = 4;
 /// See [`PLACED_LEVEL`].
-pub const CLIFF_LEVEL: u32 = 3;
+pub const CLIFF_LEVEL: u32 = 4;
+/// Joint width between neighbouring cliff boulders (m).
+const BOULDER_JOINT: f32 = 0.08;
 /// Distinct shapes shared by the cliff boulders.
-const CLIFF_SHAPES: u32 = 48;
+const CLIFF_SHAPES: u32 = 32;
 
 /// Bottom of the unit shape (its flat underside).
 const BOTTOM: f32 = -0.55;
@@ -309,7 +316,7 @@ pub fn unit_rock(seed: u32, level: u32) -> UnitRock {
     for d in &dirs {
         // The surface along this direction (the shape is star-shaped about the origin): bisection.
         let (mut lo, mut hi) = (0.0f32, 1.6f32);
-        for _ in 0..22 {
+        for _ in 0..15 {
             let m = 0.5 * (lo + hi);
             if shape.sdf(*d * m) < 0.0 {
                 lo = m;
@@ -364,9 +371,130 @@ pub fn place_unit_rock(u: &UnitRock, b: &Boulder, look: &BoulderLook, out: &mut 
             params: [0, 0, 0, 255],
         });
     }
+    // Clip to the cell (ADR-089 am. 2): triangles are cut by the bisectors with the neighbours (Sutherland-Hodgman),
+    // so a joint is a straight cut between two rocks. Pulling vertices onto the bisector instead zigzagged along every
+    // joint. The cut side stays open: it faces the neighbour across a few centimetres of joint.
+    let side = |v: &Vertex, (cn, cd): &(Vec3, f32)| Vec3::from(v.pos).dot(*cn) - cd;
+    let planes: Vec<(Vec3, f32)> = b
+        .clip
+        .iter()
+        .copied()
+        .filter(|pl| out.vertices[v0 as usize..].iter().any(|v| side(v, pl) > 0.0))
+        .collect();
+    // Cut edges (two points on a bisector, its normal): each gets a side wall back into the cliff, so a rock standing
+    // prouder than its neighbour shows a stone edge, not a paper-thin plate.
+    let mut walls: Vec<(Vertex, Vertex, Vec3)> = Vec::new();
     for t in &u.tris {
-        out.indices.extend_from_slice(&[v0 + t[0], v0 + t[1], v0 + t[2]]);
+        let tri = [v0 + t[0], v0 + t[1], v0 + t[2]];
+        let vs = tri.map(|i| out.vertices[i as usize]);
+        let cut: Vec<&(Vec3, f32)> =
+            planes.iter().filter(|pl| vs.iter().any(|v| side(v, pl) > 0.0)).collect();
+        if cut.is_empty() {
+            out.indices.extend_from_slice(&tri);
+            continue;
+        }
+        let mut poly: Vec<Vertex> = vs.to_vec();
+        for pl in cut {
+            let mut next = Vec::with_capacity(poly.len() + 1);
+            let mut seg = Vec::with_capacity(2);
+            for k in 0..poly.len() {
+                let (a, b) = (poly[k], poly[(k + 1) % poly.len()]);
+                let (da, db) = (side(&a, pl), side(&b, pl));
+                if da <= 0.0 {
+                    next.push(a);
+                }
+                if (da <= 0.0) != (db <= 0.0) {
+                    let v = lerp_vertex(&a, &b, da / (da - db));
+                    seg.push(v);
+                    next.push(v);
+                }
+            }
+            if let [a, b] = seg[..] {
+                walls.push((a, b, pl.0));
+            }
+            poly = next;
+            if poly.len() < 3 {
+                break;
+            }
+        }
+        if poly.len() < 3 {
+            continue;
+        }
+        let f = out.vertices.len() as u32;
+        out.vertices.extend_from_slice(&poly);
+        for k in 1..poly.len() as u32 - 1 {
+            out.indices.extend_from_slice(&[f, f + k, f + k + 1]);
+        }
     }
+    // Walls run along the boulder's own depth axis (into the face), as deep as the boulder is thick.
+    let back = -(b.frame * Vec3::Y);
+    for (a, bv, cn) in walls {
+        // Only the part of a cut that faces out of the cliff (cuts on the boulder's underside are inside the hill).
+        let (pa, pb) = (Vec3::from(a.pos), Vec3::from(bv.pos));
+        if (pa - b.anchor).dot(-back) < -0.05 && (pb - b.anchor).dot(-back) < -0.05 {
+            continue;
+        }
+        let wall = |v: &Vertex, deep: bool| {
+            let mut w = *v;
+            if deep {
+                w.pos = (Vec3::from(v.pos) + back).to_array();
+                w.color[3] = (f32::from(v.color[3]) * 0.45) as u8;
+            } else {
+                w.color[3] = (f32::from(v.color[3]) * 0.8) as u8;
+            }
+            w.normal = cn.to_array();
+            w
+        };
+        let mut q = vec![wall(&a, false), wall(&bv, false), wall(&bv, true), wall(&a, true)];
+        let face =
+            (Vec3::from(q[1].pos) - Vec3::from(q[0].pos)).cross(Vec3::from(q[3].pos) - Vec3::from(q[0].pos));
+        if face.dot(cn) < 0.0 {
+            q.reverse();
+        }
+        // The wall stays inside the cell too: cut by the other bisectors (else its ends stick out as dark spikes
+        // across the neighbouring rocks).
+        for pl in planes.iter().filter(|pl| pl.0.dot(cn) < 0.999) {
+            q = clip_poly(&q, |v| side(v, pl));
+            if q.len() < 3 {
+                break;
+            }
+        }
+        if q.len() < 3 {
+            continue;
+        }
+        let f = out.vertices.len() as u32;
+        out.vertices.extend_from_slice(&q);
+        for k in 1..q.len() as u32 - 1 {
+            out.indices.extend_from_slice(&[f, f + k, f + k + 1]);
+        }
+    }
+}
+
+/// Sutherland-Hodgman: the part of convex polygon `poly` where `side(v) <= 0`.
+fn clip_poly(poly: &[Vertex], side: impl Fn(&Vertex) -> f32) -> Vec<Vertex> {
+    let mut next = Vec::with_capacity(poly.len() + 1);
+    for k in 0..poly.len() {
+        let (a, b) = (poly[k], poly[(k + 1) % poly.len()]);
+        let (da, db) = (side(&a), side(&b));
+        if da <= 0.0 {
+            next.push(a);
+        }
+        if (da <= 0.0) != (db <= 0.0) {
+            next.push(lerp_vertex(&a, &b, da / (da - db)));
+        }
+    }
+    next
+}
+
+fn lerp_vertex(a: &Vertex, b: &Vertex, t: f32) -> Vertex {
+    let l = |x: f32, y: f32| x + (y - x) * t;
+    let pos = [l(a.pos[0], b.pos[0]), l(a.pos[1], b.pos[1]), l(a.pos[2], b.pos[2])];
+    let n = Vec3::new(l(a.normal[0], b.normal[0]), l(a.normal[1], b.normal[1]), l(a.normal[2], b.normal[2]))
+        .normalize_or(Vec3::Y);
+    let c = |i: usize| {
+        (f32::from(a.color[i]) + (f32::from(b.color[i]) - f32::from(a.color[i])) * t).round() as u8
+    };
+    Vertex { pos, normal: n.to_array(), color: [c(0), c(1), c(2), c(3)], params: a.params }
 }
 
 fn smooth(a: f32, b: f32, x: f32) -> f32 {
@@ -400,7 +528,7 @@ pub fn placed_boulder(r: &RockIntent, ground: &dyn Fn(f32, f32) -> f32) -> Bould
     let up = Vec3::Y.lerp(n, 0.35).normalize();
     let frame = frame_on(up, r.yaw_deg.to_radians(), scale);
     let center = Vec3::new(x, low, z) - frame * Vec3::new(0.0, BOTTOM, 0.0) - up * (0.25 * scale.y);
-    Boulder { center, frame, seed: r.seed, cap: f32::INFINITY }
+    Boulder { center, frame, seed: r.seed, cap: f32::INFINITY, anchor: center, clip: Vec::new() }
 }
 
 /// Mesh every placed rock.
@@ -471,6 +599,21 @@ impl Heightfield {
                 }
             }
         }
+        // Each boulder keeps to its Voronoi cell among the sites: neighbours meet along a joint instead of one
+        // lying on top of the other (an organic tiling of the face, like the drape's rocks).
+        let reach = 1.9 * cw.max(ch);
+        let anchors: Vec<Vec3> = out.iter().map(|b| b.anchor).collect();
+        for (i, bo) in out.iter_mut().enumerate() {
+            for (j, a) in anchors.iter().enumerate() {
+                let d = *a - anchors[i];
+                let l = d.length();
+                if j == i || l > reach || l < 1e-3 {
+                    continue;
+                }
+                let n = d / l;
+                bo.clip.push((n, n.dot(anchors[i] + d * 0.5) - 0.5 * BOULDER_JOINT));
+            }
+        }
         out
     }
 
@@ -514,7 +657,7 @@ impl Heightfield {
         // block stands off the cliff as a thin fin.
         let size = r.range(b.size[0], b.size[1].max(b.size[0]));
         let across = size * 0.5 * r.range(0.8, 1.05);
-        let up_face = size * 0.5 * r.range(0.55, 0.85);
+        let up_face = size * 0.5 * r.range(0.75, 1.0);
         // The terrain cuts the boulder at unit height -cut .. below its middle, where the block is widest: the face
         // shows a big rock, not its rounded cap.
         let protrude = r.range(b.protrude[0], b.protrude[1].max(b.protrude[0]));
@@ -540,7 +683,7 @@ impl Heightfield {
                 top = top.max(self.sample(p.x + rr * a.cos(), p.z + rr * a.sin()));
             }
         }
-        Some(Boulder { center, frame, seed: h, cap: top - 0.04 })
+        Some(Boulder { center, frame, seed: h, cap: top - 0.04, anchor: p, clip: Vec::new() })
     }
 }
 

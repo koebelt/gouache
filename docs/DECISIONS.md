@@ -1595,3 +1595,13 @@ grass. A first per-vertex cap (ground within 1.2 m of each vertex) sliced the pa
 shelves — rejected. Blocks keep their long axis in the face and tilt half as much (0.1): a long block tipped out of a
 curved face stood off it as a thin fin at the silhouette; blocks are also shorter along the contour (5.5-10 m, ×0.8-1.05).
 Evidence docs/shots/g2/rocks/cliff_boulders_adr089_am1.png (ADR-089 vs amendment: overview, rim, close).
+**Amendment 2 (2026-11-23, user: "before, the rocks were next to each other, not on top of each other; now it is a
+mess — before it was an organic organisation").** Cliff boulders tile the face like the drape's Voronoi rocks: each
+is clipped to its cell among the sites (bisector half-spaces with neighbours within 1.9 cells, pulled back by half
+an 8 cm joint). Clipping is real triangle clipping (Sutherland-Hodgman) — pulling vertices onto the bisector zigzagged
+every joint — and every cut edge gets a side wall back into the cliff as deep as the boulder (itself clipped by the
+other bisectors, else its ends spiked across the neighbours), so a prouder rock shows a stone edge, not a paper plate.
+Cells 6 × 5.2 m (near the drape's 7 × 10 m layout the user liked), blocks 8-14 m so they fill them; cliff shapes at
+2562 vertices (the clip needs the density), 32 pooled shapes, 15 bisection steps: test2 cliff mesh 0.33 s (rebuild
+thread), 718k triangles. Evidence docs/shots/g2/rocks/cliff_boulders_adr089_am2.png (columns: drape only | am. 1 |
+am. 2; rows: overview, close, rim).
