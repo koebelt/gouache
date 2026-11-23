@@ -195,8 +195,8 @@ struct Pipelines {
     wind_lines: wgpu::RenderPipeline,
     /// Water surface over the lit image (ADR-058).
     water: wgpu::RenderPipeline,
-    /// Fall mist (ADR-083): translucent puffs over the water, no depth or motion writes.
-    mist: wgpu::RenderPipeline,
+    /// Fall splashes (ADR-084): drops blended over the water, no depth or motion writes.
+    splash: wgpu::RenderPipeline,
     gi_update: wgpu::ComputePipeline,
     /// Shadow map → min-depth map (ADR-025).
     shadow_reduce: wgpu::ComputePipeline,
@@ -557,7 +557,7 @@ struct WaterGpu {
     vbuf: wgpu::Buffer,
     ibuf: wgpu::Buffer,
     count: u32,
-    /// Mist quads (`WaterMesh::overlay`), drawn with the mist pipeline.
+    /// Splash quads (`WaterMesh::overlay`), drawn with the splash pipeline.
     overlay: Option<(wgpu::Buffer, u32)>,
 }
 
@@ -1352,8 +1352,8 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
-        let mist = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("mist"),
+        let splash = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("splash"),
             layout: None,
             vertex: wgpu::VertexState {
                 module: &wm,
@@ -1383,7 +1383,7 @@ impl Renderer {
             multisample: Default::default(),
             fragment: Some(wgpu::FragmentState {
                 module: &wm,
-                entry_point: Some("fs_mist"),
+                entry_point: Some("fs_splash"),
                 compilation_options: Default::default(),
                 targets: &[
                     Some(wgpu::ColorTargetState {
@@ -1598,7 +1598,7 @@ impl Renderer {
             grass_push: compute(lib, "grass_push.wgsl")?,
             wind_lines,
             water,
-            mist,
+            splash,
             flower_spawn,
             flowers,
             flower_shadow,
@@ -3621,23 +3621,22 @@ impl Renderer {
             p.set_vertex_buffer(0, wg.vbuf.slice(..));
             p.set_index_buffer(wg.ibuf.slice(..), wgpu::IndexFormat::Uint32);
             p.draw_indexed(0..wg.count, 0, 0..1);
-            // Mist last, blended over the water (ADR-083). Its fragment uses only these bindings.
+            // Splashes last, blended over the water (ADR-084). They use only these bindings.
             if let Some((ob, oc)) = &wg.overlay {
                 let tv = wgpu::BindingResource::TextureView;
                 let entries = [
                     (0, self.uniforms.as_entire_binding()),
-                    (1, tv(&t.depth)),
                     (7, tv(&self.shadow_view)),
                     (8, wgpu::BindingResource::Sampler(&self.s_shadow)),
                     (9, self.sky_buf.as_entire_binding()),
                 ]
                 .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource });
                 let mbg = d.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("mist"),
-                    layout: &self.pipes.mist.get_bind_group_layout(0),
+                    label: Some("splash"),
+                    layout: &self.pipes.splash.get_bind_group_layout(0),
                     entries: &entries,
                 });
-                p.set_pipeline(&self.pipes.mist);
+                p.set_pipeline(&self.pipes.splash);
                 p.set_bind_group(0, &mbg, &[]);
                 p.set_index_buffer(ob.slice(..), wgpu::IndexFormat::Uint32);
                 p.draw_indexed(0..*oc, 0, 0..1);

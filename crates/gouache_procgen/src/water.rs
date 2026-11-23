@@ -30,7 +30,7 @@ pub struct WaterMesh {
     pub aux: Vec<[f32; 4]>,
     /// Triangle list.
     pub indices: Vec<u32>,
-    /// Translucent overlay triangles drawn after the rest without writing depth (fall mist, ADR-083).
+    /// Translucent overlay triangles drawn after the rest without writing depth (fall splashes, ADR-084).
     pub overlay: Vec<u32>,
 }
 

@@ -1462,3 +1462,18 @@ the water pass by their own pipeline: alpha-blended, tested against the water de
 writing neither depth nor motion (so TAA keeps tracking what is behind).
 **Cost.** teest fall close: water pass 11.5 → 12.55 ms GPU (lighting per pixel cost +1.8 ms; per puff +1.05 ms).
 **Evidence.** docs/shots/g5/stage23_mist.png (before | mist at two moments | small fall | side | g5_falls evening).
+
+## ADR-084 Splashes instead of mist at the foot of falls (accepted, 2026-11-23; supersedes ADR-083)
+**Context.** User: "cancel the mist, add splashes instead."
+**Decision.** The mist puffs are removed. Where each fall body enters its pool, eleven drops per stream (0.2 m
+apart): three big blobs (radius 4-8 cm, 3-4 m/s, steep: they clear the foam clumps) and eight small drops (1.5-3.5
+cm, 2-3.5 m/s, low: a faster throw landed them on the grass like confetti), launched from around and just in front of
+the entry point, away from the fall within ±50°, all × √(drop / 4) (0.63-1.1). The vertex shader flies each drop on
+its ballistic arc (airtime 2·v_y / g) and relaunches it when it lands, on its own phase; the quad faces the camera
+and stretches along the motion (teardrops). Fragment: a glossy little sphere of white water — lit from above and
+darker underneath even in shade (flat ambient made discs), sun wrap, the sky reflected toward the rim, a sun glint —
+crisp edge. Drawn with the overlay pipeline (blended, tested against the water depth, no depth or motion writes);
+lighting that does not vary across a drop is computed per vertex.
+**Cost.** teest fall close: water pass 11.6 ms GPU (≈ the 11.5 ms before the mist; the mist cost 1.05 ms).
+**Evidence.** docs/shots/g5/stage24_splashes.png (before | splashes | small fall at two moments | foot close-up |
+g5_falls evening).

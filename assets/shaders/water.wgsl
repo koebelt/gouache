@@ -120,67 +120,65 @@ fn clump_at(pos: vec3<f32>, dir: vec3<f32>, size: f32, phase: f32, t: f32) -> ve
     return centre + dir * vec3(r, r * 0.7, r) + vec3(0.0, 0.08 * size * sin(tt * 2.1), 0.0);
 }
 
-// Mist at the foot of a fall (ADR-083). A puff rises from the pool, swells, drifts away from the fall and wobbles
-// on its own cycle (~3 s), fading in and out so the loop never pops. Camera-facing quad; `aux` out = [corner, life,
-// envelope].
-fn mist_vs(pos: vec3<f32>, normal: vec3<f32>, flow: vec4<f32>, aux: vec4<f32>, t: f32) -> VsOut {
+// Splashes at the foot of a fall (ADR-084). A drop flies its ballistic arc from the launch point (`normal` = launch
+// velocity) and starts again when it lands, on its own phase. The quad is stretched along the drop's motion (fast
+// drops read as streaks). `aux` out = [corner, speed, 0]; `flow` out = [centre, sun visibility]; lit once per drop.
+fn splash_vs(pos: vec3<f32>, normal: vec3<f32>, flow: vec4<f32>, t: f32) -> VsOut {
     var o: VsOut;
-    let phase = flow.w;
-    let life = fract(t * 0.33 + phase);
-    let dir = vec3(normal.x, 0.0, normal.z);
-    let wob = vec3(vnoise3(vec3(phase * 31.0, life * 2.0, 1.0)) - 0.5, 0.0, vnoise3(vec3(phase * 17.0, life * 2.0, 5.0))
-        - 0.5);
-    let c = pos + vec3(0.0, life * flow.z, 0.0) + dir * life * aux.x + wob * 0.5 * life;
-    let size = normal.y * (0.55 + 0.9 * life);
+    let g = 9.81;
+    let air = max(2.0 * normal.y / g, 0.05);
+    let u = fract(t / air + flow.w) * air;
+    let vel = vec3(normal.x, normal.y - g * u, normal.z);
+    let c = pos + vec3(normal.x * u, normal.y * u - 0.5 * g * u * u, normal.z * u);
+    let speed = length(vel);
+    let along = vel / max(speed, 1e-3);
     let to_cam = normalize(frame.camera_pos.xyz - c);
-    let right = normalize(cross(vec3(0.0, 1.0, 0.0), to_cam));
-    let up = cross(to_cam, right);
-    let p = c + (right * flow.x + up * flow.y) * size;
+    var side = cross(along, to_cam);
+    side = select(normalize(side), normalize(cross(vec3(0.0, 1.0, 0.0), to_cam)), length(side) < 1e-3);
+    let r = flow.z;
+    // Teardrop: stretched along the motion, more when fast.
+    let p = c + side * flow.x * r + along * flow.y * (r + speed * 0.035);
     let clip = frame.view_proj * vec4(p, 1.0);
     o.clip = vec4(clip.xy + frame.jitter.xy * clip.w, clip.zw);
     o.cur = clip;
     o.prev = clip;
     o.world = p;
-    // Lit once per puff (sky from above, the sun in its shadow or not); the fragment adds the forward scattering.
     var sh: array<vec4<f32>, 9>;
     for (var k = 0u; k < 9u; k++) { sh[k] = sky[k]; }
     let amb = sh9_irradiance(sh, vec3(0.0, 1.0, 0.0)) * frame.params.w * frame.sun_color.w * frame.ambient_tint.rgb;
-    o.normal = amb * 1.15 + fill_light(frame, vec3(0.0, 1.0, 0.0));
+    o.normal = amb * 1.2 + fill_light(frame, vec3(0.0, 1.0, 0.0));
     o.flow = vec4(c, surface_sun(c, 0.5));
     o.extra = vec2(0.0, 3.0);
-    let env = smoothstep(0.0, 0.18, life) * (1.0 - smoothstep(0.45, 1.0, life));
-    o.aux = vec4(flow.xy, life, env);
+    o.aux = vec4(flow.xy, speed, 0.0);
     return o;
 }
 
-// Mist fragment (ADR-083): a soft round puff broken into wisps by drifting noise, faded where it meets the ground
-// (no hard line), lit like the world — sky from above, the sun (in its shadow or not) brighter when looking toward
-// it (spray scatters forward). Blended over everything, writes neither depth nor motion.
+// Splash fragment (ADR-084): a glossy little sphere of white water — lit side, the sky reflected toward its rim, a
+// sun glint — with a soft edge (flat-shaded discs read as confetti); blended, writes neither depth nor motion.
 @fragment
-fn fs_mist(i: VsOut) -> FsOut {
-    let r2 = dot(i.aux.xy, i.aux.xy);
-    if (r2 > 1.0 || i.aux.w <= 0.001) { discard; }
-    let t = frame.params2.w;
-    let p = i.world;
-    let wisp = vnoise3(vec3(p.x * 1.6 + i.flow.x * 3.0, p.y * 1.4 - t * 0.6, p.z * 1.6)) * 0.65
-        + vnoise3(vec3(p.x * 4.1, p.y * 3.3 - t * 1.1, p.z * 4.1 + 3.0)) * 0.35;
-    var dens = exp(-r2 * 3.0) * smoothstep(0.25, 0.75, wisp) * i.aux.w;
-    // Soft contact with the opaque scene behind (view depths: near / depth).
-    let ground_d = textureLoad(t_depth, vec2<i32>(i.clip.xy), 0);
-    if (ground_d > 0.0) {
-        let behind = frame.camera_pos.w / ground_d - i.cur.w;
-        dens *= clamp(behind / 0.6, 0.0, 1.0);
-    }
-    dens *= 0.55;
-    if (dens <= 0.002) { discard; }
+fn fs_splash(i: VsOut) -> FsOut {
+    let q = i.aux.xy;
+    let r2 = dot(q, q);
+    if (r2 > 1.0) { discard; }
     let sun = frame.sun_dir.xyz;
     let sun_rad = sky[9].rgb * frame.sun_color.rgb * frame.sun_color.w;
-    let vdir = normalize(p - frame.camera_pos.xyz);
-    let forward = 0.5 + 1.5 * pow(max(dot(vdir, sun), 0.0), 4.0);
-    var col = vec3(0.92, 0.95, 0.97) * (i.normal + sun_rad / PI * i.flow.w * forward * 0.6);
-    if (frame.debug.x == 0u || frame.debug.x == 5u) { col = apply_haze(col, p, sun, sun_rad); }
+    // A sphere normal from the quad corner (screen-facing frame: good enough for a drop).
+    let to_cam = normalize(frame.camera_pos.xyz - i.world);
+    let right = normalize(cross(vec3(0.0, 1.0, 0.0), to_cam));
+    let up = cross(to_cam, right);
+    let n = normalize(right * q.x + up * q.y + to_cam * sqrt(max(1.0 - r2, 0.0)));
+    let wrap = max((dot(n, sun) + 0.3) / 1.3, 0.0);
+    // Lit from above, darker underneath, even in shade (a flat ambient made discs).
+    let sky_shade = 0.55 + 0.45 * (n.y * 0.5 + 0.5);
+    var col = vec3(0.9, 0.94, 0.96) * (i.normal * sky_shade + sun_rad / PI * wrap * i.flow.w);
+    let fres = pow(1.0 - max(dot(n, to_cam), 0.0), 3.0);
+    let rr = reflect(-to_cam, n);
+    col = mix(col, sky_seen(normalize(vec3(rr.x, max(rr.y, 0.02), rr.z)), sun, sun_rad), fres * 0.5);
+    let h = normalize(sun + to_cam);
+    col += sun_rad * pow(max(dot(n, h), 0.0), 80.0) * i.flow.w * 0.35;
+    if (frame.debug.x == 0u || frame.debug.x == 5u) { col = apply_haze(col, i.world, sun, sun_rad); }
     var o: FsOut;
-    o.color = vec4(col, dens);
+    o.color = vec4(col, 1.0 - smoothstep(0.85, 1.0, r2));
     o.motion = vec4(0.0);
     return o;
 }
@@ -210,7 +208,7 @@ fn vs(
         return o;
     }
     if (extra.y >= 3.0) {
-        return mist_vs(pos, normal, flow, aux, t);
+        return splash_vs(pos, normal, flow, t);
     }
     if (extra.y >= 2.0) {
         let phase = fract(extra.y);

@@ -114,3 +114,11 @@ User: mist at the bottom of the waterfall. Evidence docs/shots/g5/stage23_mist.p
   foam clumps → three per stream, in front of the entry, larger, rising higher, denser.
 - Per-pixel lighting cost +1.8 ms in a close view → per-puff lighting in the vertex shader: +1.05 ms, same look.
 Remaining: mist is a loop of puffs per stream (not a simulated spray); small falls in the evening scene get little.
+
+## Stage 24: splashes instead of mist (2026-11-23, ADR-084)
+User: cancel the mist, add splashes. Evidence docs/shots/g5/stage24_splashes.png.
+- First drops hid behind the foam clumps (thrown too low) and read as flat blue-grey discs; the small ones flew onto
+  the grass like confetti → big blobs thrown higher, small drops lower and narrower; glossy sphere shading with a
+  top-to-bottom gradient (most drops are in the cliff's shadow, where flat ambient made them discs); smaller drops.
+Remaining: drops are a loop per stream, not a simulation; in the evening look they take the lavender ambient tint
+like the foam.
