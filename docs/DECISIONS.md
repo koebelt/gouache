@@ -1138,3 +1138,16 @@ under a stream lowers its surface there; reshaping a drop makes or removes a fal
 redoes every body each frame an edit touches water.
 **Evidence.** docs/shots/g5/stage5_terrain_updates_water.png (pond after replay | stream | editor, lower brush on
 the pond).
+
+## ADR-064 Water level is fixed by its stroke; other tools only update what the water shows (accepted, 2026-11-23)
+**Context.** User on ADR-063: "I did not mean move the surface of the water, just update it. Right now it just digs
+infinitely down." ADR-063 re-laid every body after each edit, so lowering ground at the water's edge drained the
+water to the new low point — the water followed the Lower brush down without end.
+**Decision.** ADR-063's relayout is removed (replay and editor). A body's level, current and falls are set when its
+water stroke is drawn and stay. Later terrain edits only update what derives from the terrain: the shoreline (the
+ground's depth clips the fixed surface: raised ground becomes an island or a new bank), wet ground/silt/grass masks,
+and the plants (rebuilt on stroke end; cattails stand on the new ground). Kept from ADR-063: banks read at 1.4 R
+outside the dug area and water counts as bank at its own surface (a stroke painted over earlier water reads the
+original banks, so repainting never sinks or digs deeper; test `painting_water_over_water_does_not_dig_deeper`),
+and touching bodies connect.
+**Cost.** Sculpting near water: 27.8 → 9.4 ms/frame CPU (g5_water, lower/raise smoke).

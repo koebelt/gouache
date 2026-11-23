@@ -54,16 +54,6 @@ pub struct WaterBody {
     /// Lookup grid on the heightfield's samples (`build_lookup`): terrain vertices, masks and grass query the body
     /// at every sample; an array read instead of a segment search.
     lookup: Option<Lookup>,
-    /// The stroke it was laid from (path as drawn, radius, depth): `relayout_water` lays it out again over the
-    /// current terrain.
-    stroke: Option<StrokeIntent>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct StrokeIntent {
-    path: Vec<[f32; 2]>,
-    radius: f32,
-    depth: f32,
 }
 
 /// Where the banks are read, × the carve radius (outside the channel and the plunge pools).
@@ -198,11 +188,11 @@ impl WaterBody {
             if l > 1e-6 { [dx / l, dz / l] } else { [1.0, 0.0] }
         };
         // Lowest bank: across the course at BANK_REACH × R (all round for a stamped pond), outside anything the water
-        // digs (plunge pools reach 1.35 R), so the water never stands above a low bank on a side slope and laying it
-        // out again over the dug terrain gives the same surface (ADR-063: water re-derives after every edit).
+        // digs (plunge pools reach 1.35 R), so the water never stands above a low bank on a side slope and a stroke
+        // painted over earlier water reads the original banks, not that water's dug slopes.
         let r_bank = radius * BANK_REACH;
         // A bank inside other water counts at that water's surface: water does not drain into water (a stream dug
-        // through a pond's rim must not empty the pond, ADR-063).
+        // through a pond's rim must not empty the pond).
         let bank = |x: f32, z: f32| {
             let g = hf.sample(x, z);
             existing_level(hf, x, z).map_or(g, |l| g.max(l))
@@ -324,9 +314,7 @@ impl WaterBody {
             dep.push(depth * (1.0 + 0.6 * pool));
         }
         let points = pts.iter().zip(&s).map(|(p, &y)| [p[0], y, p[1]]).collect();
-        let mut body = Self::new(points, rad, dep, dir, speed, foam, hardness);
-        body.stroke = Some(StrokeIntent { path: path.to_vec(), radius, depth });
-        Some(body)
+        Some(Self::new(points, rad, dep, dir, speed, foam, hardness))
     }
 
     /// A body from its course and per-point attributes (builds the query chunks).
@@ -360,7 +348,7 @@ impl WaterBody {
             }
             c = end;
         }
-        Self { points, radius, depth, dir, speed, foam, hardness, chunks, lookup: None, stroke: None }
+        Self { points, radius, depth, dir, speed, foam, hardness, chunks, lookup: None }
     }
 
     /// Bounding box [x0, z0, x1, z1] of the carved footprint.
@@ -496,36 +484,6 @@ impl Heightfield {
             x1: x1.min(max) as usize,
             z1: z1.min(max) as usize,
         })
-    }
-
-    /// Lay every water body out again over the current terrain, in stroke order (merging sees the earlier ones),
-    /// without digging again: other terrain tools used on or around water after it was placed update its level,
-    /// current and falls (ADR-063). Returns the union of the areas whose water changed (for masks/colours), if any.
-    pub fn relayout_water(&mut self) -> Option<DirtyRect> {
-        let old = std::mem::take(&mut self.features.bodies);
-        let mut changed: Option<DirtyRect> = None;
-        for (k, b) in old.iter().enumerate() {
-            // Every other body is standing water for this one: the re-laid earlier ones and the later ones as they
-            // were (they may have been dug through this one's banks).
-            let done = self.features.bodies.len();
-            self.features.bodies.extend(old[k + 1..].iter().cloned());
-            let new = b.stroke.as_ref().and_then(|st| {
-                WaterBody::layout(self, &st.path, st.radius, st.depth, b.hardness).map(|mut n| {
-                    n.build_lookup(self);
-                    n
-                })
-            });
-            self.features.bodies.truncate(done);
-            let new = new.unwrap_or(b.clone());
-            let same = new.points == b.points && new.speed == b.speed && new.foam == b.foam;
-            if !same {
-                for r in [b, &new].into_iter().filter_map(|x| self.box_rect(x.bounds(), LOOKUP_REACH)) {
-                    changed = Some(changed.map_or(r, |c| c.union(r)));
-                }
-            }
-            self.features.bodies.push(new);
-        }
-        changed
     }
 
     /// Carve `body` (only lowers): the ground is pulled toward the bed by the bank profile across the course.
@@ -698,66 +656,6 @@ mod tests {
                 assert!((p[1] - pond).abs() < 1e-4, "{p:?}");
             }
         }
-    }
-
-    #[test]
-    fn terrain_edits_after_the_water_update_it() {
-        use crate::brush::{BrushKind, BrushStroke};
-        let mut hf = field(|_, _| 0.0);
-        hf.apply_stroke(&BrushStroke {
-            brush: BrushKind::Water { depth: 1.0 },
-            radius: 4.0,
-            strength: 1.0,
-            dabs: vec![[0.0, 0.0]],
-            hardness: 0.3,
-        });
-        let level = |hf: &Heightfield| hf.features.bodies[0].points[0][1];
-        let l0 = level(&hf);
-        // Laying out again over its own dug terrain changes nothing.
-        assert!(hf.relayout_water().is_none(), "idempotent");
-        assert_eq!(level(&hf), l0);
-        // An island raised inside the pond: the level stays.
-        let raise = |hf: &mut Heightfield, c: [f32; 2], r: f32, kind: BrushKind| {
-            hf.apply_stroke(&BrushStroke {
-                brush: kind,
-                radius: r,
-                strength: 1.0,
-                dabs: vec![c; 40],
-                hardness: 0.5,
-            });
-        };
-        raise(&mut hf, [0.0, 0.0], 1.0, BrushKind::Raise);
-        hf.relayout_water();
-        assert_eq!(level(&hf), l0, "an island does not move the water");
-        // A bank cut down beside the pond: the water drains to the new low point.
-        raise(&mut hf, [5.6, 0.0], 1.5, BrushKind::Lower);
-        assert!(hf.relayout_water().is_some());
-        assert!(level(&hf) < l0 - 0.2, "{} vs {l0}", level(&hf));
-    }
-
-    #[test]
-    fn lowering_ground_under_a_stream_lowers_its_surface() {
-        use crate::brush::{BrushKind, BrushStroke};
-        let mut hf = field(|x, _| -0.05 * x);
-        hf.apply_stroke(&BrushStroke {
-            brush: BrushKind::Water { depth: 0.8 },
-            radius: 2.0,
-            strength: 1.0,
-            dabs: vec![[-15.0, 0.0], [15.0, 0.0]],
-            hardness: 0.3,
-        });
-        let at = |hf: &Heightfield| hf.features.bodies[0].nearest(5.0, 0.0, 0.0).unwrap().surface;
-        let before = at(&hf);
-        // A wide lowering across the stream at x = 5.
-        hf.apply_stroke(&BrushStroke {
-            brush: BrushKind::Lower,
-            radius: 6.0,
-            strength: 1.0,
-            dabs: vec![[5.0, 0.0]; 60],
-            hardness: 0.6,
-        });
-        hf.relayout_water();
-        assert!(at(&hf) < before - 0.3, "{} vs {before}", at(&hf));
     }
 
     #[test]

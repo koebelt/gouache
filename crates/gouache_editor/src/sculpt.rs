@@ -633,17 +633,6 @@ impl Sculptor {
         Some(([x0 as u32, z0 as u32, (x1 - x0 + 1) as u32, (z1 - z0 + 1) as u32], heights, mask))
     }
 
-    /// After edits that touched water: lay the bodies out again over the current terrain (ADR-063) and, where the
-    /// water changed, mark the area dirty (wet ground, grass, masks follow this frame) and return its terrain rows.
-    pub fn relayout_water(&mut self) -> VertexRows {
-        if !self.water_dirty || self.hf.features.bodies.is_empty() {
-            return Vec::new();
-        }
-        let Some(d) = self.hf.relayout_water() else { return Vec::new() };
-        self.mark_dirty(d);
-        self.rows(d)
-    }
-
     /// A fresh water surface when the terrain or the water intent changed since the last call and there is (or was)
     /// water; `None` otherwise. Cheap: the fill only visits the bodies' reach.
     pub fn take_water(&mut self) -> Option<gouache_procgen::WaterMesh> {
@@ -1324,6 +1313,32 @@ mod tests {
         doc.terrain.cell_m = 0.5;
         let hf = gouache_buildings::scene_build::terrain(&doc);
         Sculptor::new(doc, hf)
+    }
+
+    #[test]
+    fn painting_water_over_water_does_not_dig_deeper() {
+        let mut s = sculptor();
+        s.set_tool(Tool::Water);
+        s.radius = 3.0;
+        let minh = |s: &Sculptor| s.hf.h.iter().copied().fold(f32::MAX, f32::min);
+        let mut levels = Vec::new();
+        let mut mins = Vec::new();
+        // The same stream painted five times, shifted a little each pass (brushing over existing water).
+        for k in 0..5 {
+            let o = k as f32 * 0.8;
+            s.begin(Vec2::new(-8.0, o), false);
+            for i in 1..16 {
+                s.drag(Vec2::new(-8.0 + i as f32, o + 0.3 * (i as f32 * 0.7).sin()), 0.016);
+            }
+            s.end();
+            let b = s.hf.features.bodies.last().unwrap();
+            levels.push(b.points.iter().map(|p| p[1]).fold(f32::MAX, f32::min));
+            mins.push(minh(&s));
+        }
+        for k in 1..5 {
+            assert!(levels[k] >= levels[0] - 0.05, "pass {k} sank the water: {levels:?}");
+            assert!(mins[k] >= mins[0] - 0.35, "pass {k} dug deeper: {mins:?}");
+        }
     }
 
     #[test]

@@ -43,9 +43,6 @@ pub fn terrain(doc: &SceneDoc) -> Heightfield {
         hf.conform(&fp, target, margin);
     }
     stamp_trees(&mut hf, &doc.trees);
-    // Water follows the terrain as it is now: edits made after a water stroke update its level, current and falls
-    // (ADR-063).
-    hf.relayout_water();
     hf
 }
 
