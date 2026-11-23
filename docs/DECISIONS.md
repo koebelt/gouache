@@ -1220,3 +1220,20 @@ ADR-067 code).
 user's large stroke still measures 64 ms/frame CPU, dominated by the grass/rock mask refresh over the large
 re-derived area — next perf item.
 **Evidence.** docs/shots/g5/stage9_one_level_per_place.png (user scene | plateau fall | pond | wide rivers).
+
+## ADR-069 Strokes join without a step; meeting water is never a fall (accepted, 2026-11-23)
+**Context.** User (g2_base.json with seven more overlapping water strokes): "still jumps". Measured 2,873 mesh edges
+with a jump > 3.5 cm (up to 0.53 m) where different strokes overlap: (1) `pick` switches to the lower body abruptly;
+(2) worse, a stroke whose course enters another body's water reads that (lower) water as its ground, and the step
+was classified as a waterfall — falls are kept crisp, so it stayed a hard edge.
+**Decision.** (1) Meeting other water is never a fall: no fall edge where a course sample lies within another body's
+carve or a legacy pond disc; the step is smoothed into the join like any slope. (2) Where bodies meet, the combined
+levels are blended (same blur; across bodies always, within a body the fall rule) in a 10 m band around every
+boundary between bodies (chamfer distance transform), the blend faded from full at the boundary to none at the band
+edge (a hard band edge left a 4 cm step). `WaterHit::body` tags the source body. (3) `LOOKUP_REACH` 3.5 → 8 m: the
+grass moisture query (7 m) fell back to a search along the whole course next to a long stroke (40-130 ms/frame).
+**Result.** User scene: 0 edges > 3.5 cm (worst 3.1 cm per 0.25 m cell = the ground's slope), foam/falls included.
+Tests `crossing_strokes_at_different_levels_join_without_a_step` (26 cm step on the ADR-068 code) and the pond-join
+test now asserting continuity.
+**Cost.** User scene (9 bodies): water drag 175 → ~80 ms/frame CPU; water redraw 23 ms (band blend) — next perf item.
+**Evidence.** docs/shots/g5/stage10_strokes_join_smoothly.png (user scene, two views | plateau fall | pond).

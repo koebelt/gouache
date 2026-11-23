@@ -69,8 +69,10 @@ struct Lookup {
     hits: Vec<Option<WaterHit>>,
 }
 
-/// Reach of the lookup grid beyond the carve radius (m): covers the shore band and the bank current query.
-pub const LOOKUP_REACH: f32 = 3.5;
+/// Reach of the lookup grid beyond the carve radius (m): covers the shore band, the bank current query and the grass
+/// moisture reach (7 m; beyond the grid a query falls back to a search along the whole course — 40-130 ms/frame of
+/// grass refresh next to a long stroke).
+pub const LOOKUP_REACH: f32 = 8.0;
 
 /// What a body is like at a query point.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -93,6 +95,8 @@ pub struct WaterHit {
     pub along: f32,
     /// Fall edges before this position (see `WaterBody::falls`).
     pub falls: u16,
+    /// Which body (index in the scene's bodies; set when bodies are combined for drawing).
+    pub body: u16,
 }
 
 /// The surface of water already at (x, z) (bodies' water width, legacy pond discs), the lowest if several.
@@ -250,8 +254,18 @@ impl WaterBody {
                 a.max(b).min(a.min(b).max(c))
             })
             .collect();
-        let cut: Vec<bool> =
-            (0..m.saturating_sub(1)).map(|i| (med[i] - med[i + 1]).abs() > FALL_SLOPE * STEP).collect();
+        // Meeting other water is never a fall (ADR-069): a step where the course enters or leaves other water is a
+        // level difference between bodies, not steep terrain; it is smoothed into the join like any slope.
+        let near_water: Vec<bool> = (0..m)
+            .map(|i| {
+                let (x, z) = (pts[i][0], pts[i][1]);
+                hf.features.bodies.iter().any(|b| b.nearest(x, z, 0.0).is_some_and(|h| h.dist < h.radius))
+                    || existing_level(hf, x, z).is_some()
+            })
+            .collect();
+        let cut: Vec<bool> = (0..m.saturating_sub(1))
+            .map(|i| (med[i] - med[i + 1]).abs() > FALL_SLOPE * STEP && !near_water[i] && !near_water[i + 1])
+            .collect();
         // Wide enough that bumps a few metres long vanish (they made pools behind them).
         let sigma = radius.max(2.0) / STEP;
         let reach = (2.5 * sigma).ceil() as usize;
@@ -473,6 +487,7 @@ impl WaterBody {
             depth: lerp(self.depth[i], self.depth[j]),
             along: i as f32 + t,
             falls: if t < 0.5 { self.falls[i] } else { self.falls[j] },
+            body: 0,
         }
     }
 
@@ -521,6 +536,12 @@ impl WaterBody {
 /// by more than the ground's own slope; never across a fall (two samples close along the course with a fall edge
 /// between them), so falls stay crisp.
 fn blur_levels(hits: &mut [Option<WaterHit>], w: usize, h: usize, cell: f32) {
+    blur_levels_masked(hits, w, h, cell, None);
+}
+
+/// [`blur_levels`] limited to the samples where `mask` is set (all when `None`). Neighbours from different bodies
+/// always blend (that is where strokes meet: one level, no step); within a body the fall rule applies.
+fn blur_levels_masked(hits: &mut [Option<WaterHit>], w: usize, h: usize, cell: f32, mask: Option<&[bool]>) {
     let sig = 3.0 / cell;
     let reach = (2.0 * sig).ceil() as isize;
     let kernel: Vec<f32> = (0..=reach).map(|k| (-0.5 * (k as f32 / sig).powi(2)).exp()).collect();
@@ -531,6 +552,9 @@ fn blur_levels(hits: &mut [Option<WaterHit>], w: usize, h: usize, cell: f32) {
         for j in 0..h {
             for i in 0..w {
                 let k = j * w + i;
+                if mask.is_some_and(|m| !m[k]) {
+                    continue;
+                }
                 let Some(c) = src[k] else { continue };
                 let (mut sum, mut wsum) = (c.surface, 1.0f32);
                 for dir in [-1isize, 1] {
@@ -547,7 +571,7 @@ fn blur_levels(hits: &mut [Option<WaterHit>], w: usize, h: usize, cell: f32) {
                         let Some(v) = src[jj as usize * w + ii as usize] else { break };
                         // Samples far apart along the course are other passes of a stroke that doubles back: those
                         // blend. Close along the course with a fall edge between them: a fall, keep it.
-                        if v.falls != c.falls && (v.along - c.along).abs() < 8.0 {
+                        if v.body == c.body && v.falls != c.falls && (v.along - c.along).abs() < 8.0 {
                             break;
                         }
                         sum += v.surface * kw;
@@ -618,12 +642,87 @@ pub fn bodies_mesh(hf: &Heightfield, bodies: &[WaterBody], mesh: &mut WaterMesh)
     let (w, h) = (r.x1 - r.x0 + 1, r.z1 - r.z0 + 1);
     let at = |x: usize, z: usize| [hf.origin[0] + x as f32 * hf.cell, hf.origin[1] + z as f32 * hf.cell];
     let mut hits: Vec<Option<WaterHit>> = vec![None; w * h];
-    for (br, map) in &maps {
+    for (bi, (br, map)) in maps.iter().enumerate() {
         let bw = br.x1 - br.x0 + 1;
         for z in br.z0..=br.z1 {
             for x in br.x0..=br.x1 {
                 let k = (z - r.z0) * w + (x - r.x0);
-                hits[k] = pick(hits[k], map[(z - br.z0) * bw + (x - br.x0)]);
+                let cand = map[(z - br.z0) * bw + (x - br.x0)].map(|mut c| {
+                    c.body = bi as u16;
+                    c
+                });
+                hits[k] = pick(hits[k], cand);
+            }
+        }
+    }
+    // Where strokes meet (ADR-069): `pick` switches to the lower body abruptly, a step wherever two strokes' levels
+    // differ. Blend the combined levels in a band around every boundary between bodies (the per-body blur already
+    // smoothed each interior), so overlapping and joining strokes are one continuous surface.
+    if maps.len() > 1 {
+        // Distance (cells) to the nearest boundary between bodies, within the band.
+        let band = (10.0 / hf.cell).ceil() as isize;
+        let mut dist = vec![f32::MAX; w * h];
+        for j in 0..h {
+            for i in 0..w {
+                let Some(c) = hits[j * w + i] else { continue };
+                let other = |ii: usize, jj: usize| hits[jj * w + ii].is_some_and(|v| v.body != c.body);
+                if (i + 1 < w && other(i + 1, j)) || (j + 1 < h && other(i, j + 1)) {
+                    dist[j * w + i] = 0.0;
+                }
+            }
+        }
+        // Two-pass chamfer distance transform (1, √2): one sweep each way instead of a square per boundary sample.
+        let d2 = std::f32::consts::SQRT_2;
+        for j in 0..h {
+            for i in 0..w {
+                let k = j * w + i;
+                let mut d = dist[k];
+                if i > 0 {
+                    d = d.min(dist[k - 1] + 1.0);
+                }
+                if j > 0 {
+                    d = d.min(dist[k - w] + 1.0);
+                    if i > 0 {
+                        d = d.min(dist[k - w - 1] + d2);
+                    }
+                    if i + 1 < w {
+                        d = d.min(dist[k - w + 1] + d2);
+                    }
+                }
+                dist[k] = d;
+            }
+        }
+        for j in (0..h).rev() {
+            for i in (0..w).rev() {
+                let k = j * w + i;
+                let mut d = dist[k];
+                if i + 1 < w {
+                    d = d.min(dist[k + 1] + 1.0);
+                }
+                if j + 1 < h {
+                    d = d.min(dist[k + w] + 1.0);
+                    if i + 1 < w {
+                        d = d.min(dist[k + w + 1] + d2);
+                    }
+                    if i > 0 {
+                        d = d.min(dist[k + w - 1] + d2);
+                    }
+                }
+                dist[k] = d;
+            }
+        }
+        let mask: Vec<bool> = dist.iter().map(|&d| d < band as f32).collect();
+        let before = hits.clone();
+        blur_levels_masked(&mut hits, w, h, hf.cell, Some(&mask));
+        // Fade the blend out toward the band's edge: full at the join, none at the edge (a hard band edge left a
+        // small step of its own).
+        for k in 0..w * h {
+            if let (Some(b), Some(hit)) = (before[k], hits[k].as_mut())
+                && mask[k]
+            {
+                let t = (dist[k] / band as f32).clamp(0.0, 1.0);
+                let fade = 1.0 - t * t * (3.0 - 2.0 * t);
+                hit.surface = b.surface + (hit.surface - b.surface) * fade;
             }
         }
     }
@@ -815,6 +914,28 @@ mod tests {
     }
 
     #[test]
+    fn crossing_strokes_at_different_levels_join_without_a_step() {
+        // Ground sloping 4 % along x and 3 % along z; a stream along x, then one along z crossing it: at the crossing
+        // their own levels differ (the second used to treat the first's lower water as a fall).
+        let mut hf = field(|x, z| -0.04 * x - 0.03 * z);
+        for path in [[[-15.0f32, 0.0f32], [15.0, 0.0]], [[0.0, -15.0], [0.0, 15.0]]] {
+            let mut b = WaterBody::layout(&hf, &path, 5.0, 1.0, 0.3).unwrap();
+            hf.carve_body(&b);
+            b.build_lookup(&hf);
+            hf.features.bodies.push(b);
+        }
+        let mut m = WaterMesh::default();
+        bodies_mesh(&hf, &hf.features.bodies, &mut m);
+        let worst = m
+            .indices
+            .chunks(3)
+            .flat_map(|t| [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])])
+            .map(|(a, c)| (m.positions[a as usize][1] - m.positions[c as usize][1]).abs())
+            .fold(0.0, f32::max);
+        assert!(worst < 0.035, "step of {worst} m");
+    }
+
+    #[test]
     fn flows_meet_and_pool_in_a_valley_and_a_click_is_a_still_pond() {
         let valley = field(|x, _| 0.08 * x.abs());
         let b = WaterBody::layout(&valley, &[[-15.0, 0.0], [15.0, 0.0]], 2.0, 0.8, 0.3).unwrap();
@@ -845,13 +966,21 @@ mod tests {
         stroke(&mut hf, &[[-15.0, 0.0], [8.0, 0.0]], 2.0);
         let stream = &hf.features.bodies[1];
         let end = stream.points.last().unwrap()[1];
-        assert!((end - pond).abs() < 1e-4, "the stream ends at the pond's level: {end} vs {pond}");
+        assert!((end - pond).abs() < 0.02, "the stream ends at the pond's level: {end} vs {pond}");
         // One surface over the pond: every merged vertex within the pond's water is at the pond's level.
         let mut m = WaterMesh::default();
         bodies_mesh(&hf, &hf.features.bodies, &mut m);
+        // One continuous surface (ADR-069: the join is blended, no step) and the pond's far side stays at its level.
+        let worst = m
+            .indices
+            .chunks(3)
+            .flat_map(|t| [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])])
+            .map(|(a, c)| (m.positions[a as usize][1] - m.positions[c as usize][1]).abs())
+            .fold(0.0, f32::max);
+        assert!(worst < 0.035, "step of {worst} m at the join");
         for p in &m.positions {
-            if (p[0] - 8.0).hypot(p[2]) < 2.5 {
-                assert!((p[1] - pond).abs() < 1e-4, "{p:?}");
+            if p[0] > 10.0 && (p[0] - 8.0).hypot(p[2]) < 2.5 {
+                assert!((p[1] - pond).abs() < 0.05, "{p:?}");
             }
         }
     }
