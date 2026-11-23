@@ -1,0 +1,17 @@
+{
+ "name": "g5_wide",
+ "scene": "scenes/g5_wide.json",
+ "camera": {
+  "eye": [
+   -8.0,
+   22.0,
+   -34.0
+  ],
+  "target": [
+   34.0,
+   -2.0,
+   2.0
+  ],
+  "fov_y_deg": 45.0
+ }
+}

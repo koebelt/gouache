@@ -1166,3 +1166,20 @@ slope as before; fall foam from 0.8-1.5 × the threshold; rapids foam only from 
 `a_bumpy_slope_is_one_sloping_sheet_not_stairs` (15 % slope with 10 cm bumps: no step > 0.15 m, no foam, mean slope
 matches). Scene `g5_slope` (roughened 12 % ramp with a stream), bookmark `g5_slope`.
 **Evidence.** docs/shots/g5/stage6_parallel_slope.png (slope stream | plateau fall still forms).
+
+## ADR-066 Falls and slope from the course's own ground; banks only cap the level (accepted, 2026-11-23)
+**Context.** User (editor screenshot, two 8 m rivers on g2_base): "still creates a staircase effect on my rivers".
+ADR-065 still took the profile and the fall edges from the *lowest bank* 1.4 R out (11 m for an 8 m brush). On a
+hillside that sample swings across the slope wherever a hand-drawn course bends or jitters: each swing was a false
+cliff (a fall edge) or a dip the running minimum held as a flat pool — pools with lily pads separated by foaming
+drops. Reproduced through the editor's drag path (7 steps of 0.13-0.40 m on a downhill river with the ADR-065
+layout; none now).
+**Decision.** The centreline ground (3-tap median) sets the slope, the current and the fall edges (drop steeper than
+`FALL_SLOPE` between samples); it is Gaussian-smoothed between fall edges and the surface sits a freeboard below it.
+The banks, sampled at the water's edge (0.75 R across), are smoothed the same way and only cap the level (≥ half a
+freeboard below the lower side) — they can no longer create steps. Ground inside another body's carve radius reads
+as that water's surface + freeboard (repainting over water never sinks or digs). A stamped pond still reads its
+banks all round at 1.4 R. Test `a_wide_meandering_river_on_a_hillside_has_no_false_falls` (8 m radius, jittered
+meandering course, 4 % along / 8 % across, bumps: fails at 0.30 m with the ADR-065 layout, passes < 0.12 m). Scene
+`g5_wide` + bookmarks `g5_wide`, `g5_wide_close`.
+**Evidence.** docs/shots/g5/stage7_no_stairs.png (two wide rivers | close | plateau fall still forms).

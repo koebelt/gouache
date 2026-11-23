@@ -185,92 +185,94 @@ impl WaterBody {
             let l = dx.hypot(dz);
             if l > 1e-6 { [dx / l, dz / l] } else { [1.0, 0.0] }
         };
-        // Lowest bank: across the course at BANK_REACH × R (all round for a stamped pond), outside anything the water
-        // digs (plunge pools reach 1.35 R), so the water never stands above a low bank on a side slope and a stroke
-        // painted over earlier water reads the original banks, not that water's dug slopes.
-        let r_bank = radius * BANK_REACH;
-        // A bank inside other water counts at that water's surface: water does not drain into water (a stream dug
-        // through a pond's rim must not empty the pond).
+        // Ground the water sees: the terrain, except that ground already under or dug by other water (within its
+        // carve radius) counts at that water's surface + freeboard — water does not drain into water, and a stroke
+        // painted over earlier water reads its level, not that water's dug slopes (no digging deeper).
+        let free = FREEBOARD * depth;
         let bank = |x: f32, z: f32| {
-            let g = hf.sample(x, z);
-            existing_level(hf, x, z).map_or(g, |l| g.max(l))
+            let mut level: Option<f32> = None;
+            for b in &hf.features.bodies {
+                if let Some(h) = b.nearest(x, z, 0.0)
+                    && h.dist < h.radius
+                {
+                    level = Some(level.map_or(h.surface, |l: f32| l.min(h.surface)));
+                }
+            }
+            let level = level.or_else(|| existing_level(hf, x, z));
+            level.map_or(hf.sample(x, z), |l| l + free)
         };
-        let ground: Vec<f32> = (0..m)
+        // Along the course (ADR-066): the centreline ground sets the slope, the current and the falls; the banks at
+        // the water's edge (0.75 R across) only cap the level so it never stands above a low side. (ADR-065 took
+        // the falls from the lowest bank 1.4 R out: on a hillside that sample swings across the slope wherever the
+        // course bends, and every swing became a false cliff — staircases on gentle ground with wide strokes.)
+        // A stamped pond (one point) reads its banks all round at BANK_REACH × R.
+        let (centre, side): (Vec<f32>, Vec<f32>) = (0..m)
             .map(|i| {
                 let p = pts[i];
-                let mut g = f32::INFINITY;
-                let dirs: &[[f32; 2]] = if m == 1 {
-                    &[
-                        [1.0, 0.0],
-                        [0.7, 0.7],
-                        [0.0, 1.0],
-                        [-0.7, 0.7],
-                        [-1.0, 0.0],
-                        [-0.7, -0.7],
-                        [0.0, -1.0],
-                        [0.7, -0.7],
-                    ]
-                } else {
-                    &[]
-                };
-                for d in dirs {
-                    g = g.min(bank(p[0] + d[0] * r_bank, p[1] + d[1] * r_bank));
+                if m == 1 {
+                    let r = radius * BANK_REACH;
+                    let ring = (0..8).map(|k| {
+                        let a = k as f32 * std::f32::consts::FRAC_PI_4;
+                        bank(p[0] + a.cos() * r, p[1] + a.sin() * r)
+                    });
+                    let g = ring.fold(f32::INFINITY, f32::min);
+                    return (g, g);
                 }
-                if m > 1 {
-                    let t = tangent(i);
-                    let (px, pz) = (-t[1] * r_bank, t[0] * r_bank);
-                    g = g.min(bank(p[0] + px, p[1] + pz)).min(bank(p[0] - px, p[1] - pz));
-                }
-                g
+                let t = tangent(i);
+                let r = radius * 0.75;
+                let (px, pz) = (-t[1] * r, t[0] * r);
+                (bank(p[0], p[1]), bank(p[0] + px, p[1] + pz).min(bank(p[0] - px, p[1] - pz)))
             })
-            .collect();
-        let free = FREEBOARD * depth;
-        // Merging (ADR-062): where the course runs into water that is already there, that water's surface is the
-        // level (as if it were the ground + freeboard), so a stream ends at a pond's level and joins another stream.
-        let mut ground = ground;
+            .unzip();
+        // Merging (ADR-062): where the course runs into other water, that water's surface is the level; where other
+        // water comes within this water's width, the course may drain into it.
+        let mut ground = centre;
         let own = radius * WATER_FRACTION;
         for (i, g) in ground.iter_mut().enumerate() {
             if let Some(level) = existing_level(hf, pts[i][0], pts[i][1]) {
                 *g = level + free;
             } else if let Some(level) = existing_level_within(hf, pts[i][0], pts[i][1], own) {
-                // Other water within this water's width: the two touch and this one can drain into it (it never
-                // stands above it there; the running minimum then slopes the course down to it).
                 *g = g.min(level + free);
             }
         }
-        // The surface runs parallel to the ground (ADR-065): the lowest bank − freeboard, smoothed along the course
-        // so it follows the slope without the terrain's noise. Where the bank drops steeper than FALL_SLOPE between
-        // two samples the course is split and each side smoothed alone, so a fall stays a crisp drop and nothing
-        // else becomes one. (The ADR-060 step-spreading capped every slope at 8 % and released the lag as a 0.25 m
-        // fall: stairs of little falls on any slope steeper than 8 %.)
-        let raw: Vec<f32> = ground.iter().map(|g| g - free).collect();
+        // Falls: where the (3-tap median) centreline ground drops steeper than FALL_SLOPE between two samples. The
+        // course is split there and each side smoothed alone, so a fall stays a crisp drop and nothing else becomes
+        // one.
+        let med: Vec<f32> = (0..m)
+            .map(|i| {
+                let (a, b, c) = (ground[i.saturating_sub(1)], ground[i], ground[(i + 1).min(m - 1)]);
+                a.max(b).min(a.min(b).max(c))
+            })
+            .collect();
         let cut: Vec<bool> =
-            (0..m.saturating_sub(1)).map(|i| (raw[i] - raw[i + 1]).abs() > FALL_SLOPE * STEP).collect();
+            (0..m.saturating_sub(1)).map(|i| (med[i] - med[i + 1]).abs() > FALL_SLOPE * STEP).collect();
         let sigma = (0.5 * radius).max(1.0) / STEP;
         let reach = (2.5 * sigma).ceil() as usize;
-        let mut smooth = vec![0.0f32; m];
-        for i in 0..m {
-            let (mut sum, mut wsum) = (raw[i], 1.0f32);
-            for dir in [-1isize, 1] {
-                let mut j = i as isize;
-                for k in 1..=reach {
-                    let next = j + dir;
-                    if next < 0 || next >= m as isize {
-                        break;
+        let smooth_seg = |v: &[f32]| -> Vec<f32> {
+            (0..m)
+                .map(|i| {
+                    let (mut sum, mut wsum) = (v[i], 1.0f32);
+                    for dir in [-1isize, 1] {
+                        let mut j = i as isize;
+                        for k in 1..=reach {
+                            let next = j + dir;
+                            if next < 0 || next >= m as isize || cut[j.min(next) as usize] {
+                                break;
+                            }
+                            j = next;
+                            let w = (-0.5 * (k as f32 / sigma).powi(2)).exp();
+                            sum += v[j as usize] * w;
+                            wsum += w;
+                        }
                     }
-                    // Stop at a fall edge between j and next.
-                    if cut[j.min(next) as usize] {
-                        break;
-                    }
-                    j = next;
-                    let w = (-0.5 * (k as f32 / sigma).powi(2)).exp();
-                    sum += raw[j as usize] * w;
-                    wsum += w;
-                }
-            }
-            // Never far above the real bank (a smoothed bump must not lift the water over a low spot).
-            smooth[i] = (sum / wsum).min(raw[i] + 0.6 * free);
-        }
+                    sum / wsum
+                })
+                .collect()
+        };
+        let sc = smooth_seg(&med);
+        let ss = smooth_seg(&side);
+        // Parallel to the ground, a freeboard below it, and at least half a freeboard below the lower side bank.
+        let smooth: Vec<f32> = (0..m).map(|i| (sc[i] - free).min(ss[i] - 0.5 * free)).collect();
         // Water never climbs: each point holds the higher of the running minima from the two ends — on a slope that
         // is the (smoothed) ground itself, in a valley both sides descend to the bottom, behind a hump it pools.
         let mut fwd = vec![0.0; m];
@@ -652,6 +654,25 @@ mod tests {
         let span = b.points[0][0] - b.points[b.points.len() - 1][0];
         let mean = (s[0] - s[s.len() - 1]) / span.abs();
         assert!((mean - 0.15).abs() < 0.04, "mean slope {mean}");
+    }
+
+    #[test]
+    fn a_wide_meandering_river_on_a_hillside_has_no_false_falls() {
+        // 4 % down the course, 8 % across it, 10 cm bumps; a hand-drawn course (0.6 m points, jitter, meanders) with
+        // an 8 m radius — the case where banks sampled far out swung across the slope and made staircases.
+        let hf = field(|x, z| -0.04 * x - 0.08 * z + 0.1 * (x * 1.3).sin() * (z * 0.9).cos());
+        let path: Vec<[f32; 2]> = (0..=50)
+            .map(|i| {
+                let x = -15.0 + i as f32 * 0.6;
+                let j = ((i * 7919) % 13) as f32 / 13.0 - 0.5;
+                [x, 2.5 * (x * 0.3).sin() + 0.4 * j]
+            })
+            .collect();
+        let b = WaterBody::layout(&hf, &path, 8.0, 1.0, 0.3).unwrap();
+        let s: Vec<f32> = b.points.iter().map(|p| p[1]).collect();
+        let max_step = s.windows(2).map(|w| (w[0] - w[1]).abs()).fold(0.0, f32::max);
+        assert!(max_step < 0.12, "false fall: {max_step}");
+        assert!(b.foam.iter().all(|&f| f < 0.3));
     }
 
     #[test]
