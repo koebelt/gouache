@@ -1288,3 +1288,15 @@ coordinate (x or z, cross-faded by the face's orientation — the face tangent i
 world coordinates amplified the wobble), so every strand edge is exactly vertical; only a soft brightness wave
 travels down the sheet. Flat water keeps the flow-oriented patches.
 **Evidence.** docs/shots/g5/stage13_vertical_strands.png (teest fall close | teest | plateau fall).
+
+## ADR-073 Waterfall strands on 16 fixed axes; no repeating terms (accepted, 2026-11-23)
+**Context.** User on ADR-072: "there are still some angles; it still needs to be organic, no repeating patterns".
+The x/z cross-fade slanted strands on faces between the axes; a sine "pulse" travelling down the sheet repeated.
+Tried and rejected: a CPU flow-line coordinate propagated down the level grid (a near-vertical face spans too few
+horizontal grid cells; the coordinate formed rings) and a slow 2D noise term (thresholded 2D value noise always draws
+polygons).
+**Decision.** `fall_strands` picks the two nearest of 16 fixed horizontal axes from the face orientation and
+cross-fades their patterns; each axis's strands are a 1D function of the across coordinate (three value-noise octaves
+at unrelated frequencies, per-axis seed, slow time drift) — edges straight down within ~6° of the fall line on any
+face, no period, the sine pulse removed.
+**Evidence.** docs/shots/g5/stage14_organic_strands.png (teest fall, three views | plateau fall).

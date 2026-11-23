@@ -142,24 +142,33 @@ fn foam_pattern(across: f32, along: f32, steep: f32, t: f32) -> f32 {
 // bent the strands into shapes). `across` runs horizontally along the face, the pattern scrolls straight down and is
 // stretched ~25× along the fall, so every strand is a vertical line to the bottom.
 fn fall_strands(p: vec3<f32>, n: vec3<f32>, t: f32) -> f32 {
-    // Horizontal position along the face from a fixed world axis (the face's own tangent wobbles with the mesh
-    // normal, and multiplied by world coordinates that wobble bent the strands); two axes cross-faded by the face's
-    // orientation.
-    let nh = abs(n.xz);
-    let w = smoothstep(-0.15, 0.15, nh.x - nh.y);
-    let s = mix(strand_profile(p.x, p.y, t), strand_profile(p.z, p.y, t), w);
-    return s;
+    // Across-coordinate along the face from one of 16 fixed horizontal axes (ADR-073): the face's own tangent
+    // wobbles with the mesh normal, and multiplied by world coordinates that wobble bent the strands; a single x/z
+    // pair slanted them on faces between the axes. The face orientation picks the two nearest axes and cross-fades
+    // their (independent) patterns, so strands stay within ~6° of the true fall line on any face.
+    let nh = select(vec2(1.0, 0.0), normalize(n.xz), length(n.xz) > 1e-3);
+    let ang = atan2(nh.y, nh.x);
+    let steps = 16.0;
+    let f = ang / (2.0 * PI) * steps;
+    let k0 = floor(f);
+    let wk = f - k0;
+    let a0 = strand_on_axis(p, k0, steps, t);
+    let a1 = strand_on_axis(p, k0 + 1.0, steps, t);
+    return mix(a0, a1, smoothstep(0.0, 1.0, wk));
 }
 
-// Strands as a function of one horizontal coordinate (exactly vertical edges), each strand's brightness drifting
-// slowly down the sheet.
-fn strand_profile(across: f32, y: f32, t: f32) -> f32 {
-    let a = vnoise3(vec3(across * 4.0, 0.0, t * 0.15));
-    let b = vnoise3(vec3(across * 9.0 + 3.1, 0.0, t * 0.2 + 1.7));
-    let c = vnoise3(vec3(across * 19.0 + 7.3, 0.0, 4.1));
-    // A soft wave travelling down each strand (its brightness varies, its edges stay vertical).
-    let pulse = 0.08 * sin((y + 3.5 * t) * 1.3 + across * 2.0);
-    return a * 0.5 + b * 0.3 + c * 0.2 + pulse;
+// Strands across axis `k` of `steps` (the across direction is perpendicular to that face orientation): a 1D
+// function of the across coordinate only, so every edge runs straight down; octaves at unrelated frequencies and
+// a per-axis seed (no period, no shared pattern between neighbouring axes). Strands slowly widen and narrow.
+fn strand_on_axis(p: vec3<f32>, k: f32, steps: f32, t: f32) -> f32 {
+    let ka = ((k % steps) + steps) % steps;
+    let ang = ka / steps * 2.0 * PI;
+    let u = dot(p.xz, vec2(-sin(ang), cos(ang)));
+    let seed = ka * 17.31;
+    let a = vnoise3(vec3(u * 3.7 + seed, 0.0, t * 0.13));
+    let b = vnoise3(vec3(u * 8.3 + 3.1 + seed, 0.0, t * 0.17 + 1.7));
+    let c = vnoise3(vec3(u * 17.9 + 7.3 + seed, 0.0, 4.1));
+    return a * 0.5 + b * 0.3 + c * 0.2;
 }
 
 // Whitewater 0..1 on a fall or below it, scrolling downstream. Constant coordinate factors (an interpolated
