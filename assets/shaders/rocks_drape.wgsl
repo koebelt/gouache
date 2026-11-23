@@ -23,18 +23,22 @@
 // Rock cover per terrain sample: mm of rock surface above the ground (atomic max over the rock vertices nearest each
 // sample). The grass spawn reads it: grass ends exactly where rock stands, not where the mask merely starts (ADR-023).
 @group(0) @binding(5) var<storage, read_write> cover: array<atomic<u32>>;
-// Surface warp (ADR-090): per terrain sample, the offset (m) to where the drape samples the terrain, so steep faces get
-// vertices spread over their real surface (no staircase along the grid rows).
+// Drape field per terrain sample: xy = surface warp (ADR-090: the offset (m) to where the drape samples the terrain,
+// so steep faces get vertices spread over their real surface), z = relief (ADR-091: the height (m) of the cliff here).
 @group(0) @binding(6) var t_warp: texture_2d<f32>;
 
-fn warp_at(xz: vec2<f32>) -> vec2<f32> {
+fn field_at(xz: vec2<f32>) -> vec4<f32> {
     let c = grid_coords(xz);
     let i = vec2<i32>(c.xy);
-    let a = textureLoad(t_warp, i, 0).xy;
-    let b = textureLoad(t_warp, i + vec2(1, 0), 0).xy;
-    let d = textureLoad(t_warp, i + vec2(0, 1), 0).xy;
-    let e = textureLoad(t_warp, i + vec2(1, 1), 0).xy;
+    let a = textureLoad(t_warp, i, 0);
+    let b = textureLoad(t_warp, i + vec2(1, 0), 0);
+    let d = textureLoad(t_warp, i + vec2(0, 1), 0);
+    let e = textureLoad(t_warp, i + vec2(1, 1), 0);
     return mix(mix(a, b, c.z), mix(d, e, c.z), c.w);
+}
+
+fn warp_at(xz: vec2<f32>) -> vec2<f32> {
+    return field_at(xz).xy;
 }
 
 
@@ -195,6 +199,11 @@ fn voronoi(p: vec3<f32>) -> Cell {
 // Polynomial smooth minimum (softened break between a slab face and its chamfer).
 /// Height of a rock's lip over the ground where it ends at the top of a face (m).
 const ROCK_LIP: f32 = 0.07;
+/// Cliff height (m) at which rocks have the look's thickness; thickness scales linearly with the height ...
+const RELIEF_REF: f32 = 10.0;
+/// ... between these multiples.
+const RELIEF_MIN: f32 = 0.5;
+const RELIEF_MAX: f32 = 4.0;
 /// Height over which a rock face rounds into its top (m).
 const ROCK_ROUND: f32 = 1.5;
 
@@ -238,9 +247,10 @@ fn rock_point(xz: vec2<f32>) -> RockPoint {
     var face = na + horiz * ru.form.y;
     let tj = vec3(h01(hash_u32(c.id ^ 0x85ebca6bu)), h01(hash_u32(c.id ^ 0xc2b2ae35u)), h01(hash_u32(c.id ^ 0x27d4eb2fu)));
     face = normalize(face + (tj - 0.5) * 2.0 * ru.form.x);
-    // Relief grows with steepness (ADR-089 am. 4): up to 3x on a vertical face, so rocks stand out of cliffs and their
-    // joints are real grooves that catch shadow (no painted joint darkness).
-    let steep = 1.0 + 2.0 * (1.0 - clamp(n.y, 0.0, 1.0));
+    // How far rocks stand out is proportional to the height of the cliff they clad (ADR-091; was steepness, ADR-089
+    // am. 4): × relief / RELIEF_REF, clamped. A low bank gets thin slabs, a tall cliff big proud rocks; joints are real
+    // grooves that catch shadow (no painted joint darkness).
+    let steep = clamp(field_at(xz).z / RELIEF_REF, RELIEF_MIN, RELIEF_MAX);
     let thick = mix(ru.shape.x, ru.shape.y, r) * steep;
     let plane = dot(a + na * thick - p, face) / max(dot(n, face), 0.35);
     // Kept between a floor (never dips under the ground: no holes) and a cap (no fins where the hill flattens).

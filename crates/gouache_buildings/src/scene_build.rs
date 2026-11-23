@@ -151,31 +151,99 @@ pub fn boulder_look(doc: &SceneDoc) -> gouache_procgen::BoulderLook {
     }
 }
 
-/// The rock drape's surface warp over the rock zone (ADR-090): per terrain sample, where the drape samples the
-/// terrain so steep faces get vertices spread over their real surface. Empty when rocks are off.
-pub fn rock_warp(doc: &SceneDoc, hf: &Heightfield) -> Vec<[f32; 2]> {
+/// The rock drape's field over the rock zone, per terrain sample: [warp x, warp z, relief, 0] (empty when rocks are
+/// off). Warp (ADR-090): where the drape samples the terrain so steep faces get vertices spread over their real
+/// surface. Relief (ADR-091): the height of the cliff a point belongs to — the ground's rise and fall within
+/// `RELIEF_REACH` m, smoothed — so rocks stand out in proportion to the cliff they clad. `warp: false` leaves the
+/// warp at zero (A/B shots).
+pub fn rock_field(doc: &SceneDoc, hf: &Heightfield, warp: bool) -> Vec<[f32; 4]> {
     let Some(r) = rock_rect(doc, hf) else { return Vec::new() };
-    // Solved on a ~1 m grid (the warp is smooth; at 0.25 m cells the full grid took 0.6 s) and interpolated up.
+    // Solved on a ~1 m grid (both fields are smooth; at 0.25 m cells the full-grid warp took 0.6 s) and interpolated.
     let f = ((WARP_CELL / hf.cell).round() as usize).max(1);
     let nc = (hf.n - 1) / f + 1;
     let hc: Vec<f32> = (0..nc * nc).map(|i| hf.h[(i / nc) * f * hf.n + (i % nc) * f]).collect();
     let g = |v: f32, o: f32| (((v - o) / (hf.cell * f as f32)).round().max(0.0) as usize).min(nc - 1);
     let rect = [g(r[0], hf.origin[0]), g(r[1], hf.origin[1]), g(r[2], hf.origin[0]), g(r[3], hf.origin[1])];
-    let wc = gouache_procgen::surface_warp::surface_warp(&hc, nc, hf.cell * f as f32, rect, WARP_ITERS);
-    let mut out = vec![[0.0f32; 2]; hf.n * hf.n];
+    let wc = if warp {
+        gouache_procgen::surface_warp::surface_warp(&hc, nc, hf.cell * f as f32, rect, WARP_ITERS)
+    } else {
+        vec![[0.0; 2]; nc * nc]
+    };
+    let rc = relief(&hc, nc, ((RELIEF_REACH / (hf.cell * f as f32)).round() as usize).max(1));
+    let mut out = vec![[0.0f32; 4]; hf.n * hf.n];
     for z in 0..hf.n {
         for x in 0..hf.n {
             let (fx, fz) = (x as f32 / f as f32, z as f32 / f as f32);
             let (ix, iz) = ((fx as usize).min(nc - 2), (fz as usize).min(nc - 2));
             let (tx, tz) = ((fx - ix as f32).min(1.0), (fz - iz as f32).min(1.0));
-            let at = |x: usize, z: usize| wc[z * nc + x];
-            let l = |a: [f32; 2], b: [f32; 2], t: f32| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
-            out[z * hf.n + x] =
-                l(l(at(ix, iz), at(ix + 1, iz), tx), l(at(ix, iz + 1), at(ix + 1, iz + 1), tx), tz);
+            let bil = |v: &dyn Fn(usize, usize) -> f32| {
+                let a = v(ix, iz) + (v(ix + 1, iz) - v(ix, iz)) * tx;
+                let b = v(ix, iz + 1) + (v(ix + 1, iz + 1) - v(ix, iz + 1)) * tx;
+                a + (b - a) * tz
+            };
+            out[z * hf.n + x] = [
+                bil(&|x, z| wc[z * nc + x][0]),
+                bil(&|x, z| wc[z * nc + x][1]),
+                bil(&|x, z| rc[z * nc + x]),
+                0.0,
+            ];
         }
     }
     out
 }
+
+/// Ground relief per sample of an `n`×`n` grid: max − min height in a (2r+1)² window (separable), blurred twice.
+fn relief(h: &[f32], n: usize, r: usize) -> Vec<f32> {
+    let pass = |src: &[f32], horiz: bool, op: fn(f32, f32) -> f32, init: f32| -> Vec<f32> {
+        let mut out = vec![0.0; n * n];
+        for z in 0..n {
+            for x in 0..n {
+                let mut v = init;
+                for k in 0..=2 * r {
+                    let o = (k as i64 - r as i64) + if horiz { x } else { z } as i64;
+                    if o < 0 || o >= n as i64 {
+                        continue;
+                    }
+                    let o = o as usize;
+                    v = op(v, if horiz { src[z * n + o] } else { src[o * n + x] });
+                }
+                out[z * n + x] = v;
+            }
+        }
+        out
+    };
+    let hi = pass(&pass(h, true, f32::max, f32::MIN), false, f32::max, f32::MIN);
+    let lo = pass(&pass(h, true, f32::min, f32::MAX), false, f32::min, f32::MAX);
+    let mut d: Vec<f32> = hi.iter().zip(&lo).map(|(a, b)| a - b).collect();
+    // Smooth (box r/2, twice): a continuous field, no edges where the window starts to see a cliff.
+    let b = (r / 2).max(1);
+    let avg = |src: &[f32], horiz: bool| -> Vec<f32> {
+        let mut out = vec![0.0; n * n];
+        for z in 0..n {
+            for x in 0..n {
+                let (mut s, mut c) = (0.0, 0.0);
+                for k in 0..=2 * b {
+                    let o = (k as i64 - b as i64) + if horiz { x } else { z } as i64;
+                    if o < 0 || o >= n as i64 {
+                        continue;
+                    }
+                    let o = o as usize;
+                    s += if horiz { src[z * n + o] } else { src[o * n + x] };
+                    c += 1.0;
+                }
+                out[z * n + x] = s / c;
+            }
+        }
+        out
+    };
+    for _ in 0..2 {
+        d = avg(&avg(&d, true), false);
+    }
+    d
+}
+
+/// Window half-size (m) over which a point's cliff height is measured.
+const RELIEF_REACH: f32 = 10.0;
 
 /// Grid spacing (m) the surface warp is solved on.
 const WARP_CELL: f32 = 1.0;

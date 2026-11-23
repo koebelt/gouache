@@ -1877,11 +1877,11 @@ impl Renderer {
         };
         let height = tex("rock_height", wgpu::TextureFormat::R32Float);
         let mask_t = tex("rock_mask", wgpu::TextureFormat::Rgba16Float);
-        let warp_t = tex("rock_warp", wgpu::TextureFormat::Rg32Float);
+        let warp_t = tex("rock_field", wgpu::TextureFormat::Rgba32Float);
         ctx.queue.write_texture(
             warp_t.as_image_copy(),
-            bytemuck::cast_slice(&vec![[0.0f32; 2]; (n * n) as usize]),
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(n * 8), rows_per_image: Some(n) },
+            bytemuck::cast_slice(&vec![[0.0f32; 4]; (n * n) as usize]),
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(n * 16), rows_per_image: Some(n) },
             wgpu::Extent3d { width: n, height: n, depth_or_array_layers: 1 },
         );
         let uniforms = d.create_buffer(&wgpu::BufferDescriptor {
@@ -1918,9 +1918,10 @@ impl Renderer {
         self.update_rock_rows(ctx, 0, heights, mask);
     }
 
-    /// Install the drape's surface warp (ADR-090, `gouache_procgen::surface_warp`): per terrain sample, the offset (m)
-    /// to where the drape samples the terrain, so steep faces get as many vertices as their real surface needs.
-    pub fn set_rock_warp(&mut self, ctx: &GpuContext, warp: &[[f32; 2]]) {
+    /// Install the drape's field (`scene_build::rock_field`): per terrain sample [warp x, warp z, relief, 0]. The warp
+    /// (ADR-090) moves where the drape samples the terrain, so steep faces get as many vertices as their real surface
+    /// needs; the relief (ADR-091) is the height of the cliff, which sets how far rocks stand out.
+    pub fn set_rock_field(&mut self, ctx: &GpuContext, warp: &[[f32; 4]]) {
         let Some(r) = &mut self.rocks else { return };
         let n = r.n;
         if warp.len() != (n * n) as usize {
@@ -1929,7 +1930,7 @@ impl Renderer {
         ctx.queue.write_texture(
             r.warp_tex.as_image_copy(),
             bytemuck::cast_slice(warp),
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(n * 8), rows_per_image: Some(n) },
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(n * 16), rows_per_image: Some(n) },
             wgpu::Extent3d { width: n, height: n, depth_or_array_layers: 1 },
         );
         let cell = r.grid[2];

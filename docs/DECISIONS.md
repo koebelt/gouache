@@ -1661,3 +1661,14 @@ ceiling rounding did not help (and sank the lip). Now (1) rocks thin on a quarte
 ~1.5 m (the raw normal swings from horizontal to vertical within half a metre and fanned the vertices metres apart
 around the corner). Joints crossing the rows at shallow angles can still show faint fine teeth up close.
 Evidence docs/shots/g2/rocks/drape_bullnose_adr090_am1.png (g2_base rim: unwarped | warped | warped + bullnose).
+
+## ADR-091 Rocks stand out in proportion to the height of the cliff (accepted, 2026-11-23)
+**Context.** User: "make the rocks sticking-out coefficient proportional to the height of the cliff". ADR-089 am. 4
+scaled rock thickness by steepness (1 + 2 (1 − n.y)), the same on a 3 m bank and a 47 m cliff.
+**Decision.** `scene_build::rock_field` adds the *relief* to the drape field (the ADR-090 warp texture, now
+Rgba32Float: warp x, warp z, relief): per sample, max − min ground height in a 21 × 21 m window (separable, on the
+1 m warp grid), box-blurred twice so it is continuous, interpolated to the terrain grid. The drape multiplies
+thickness, its clamp and the chamfer height by `clamp(relief / 10 m, 0.5, 4)` (`RELIEF_REF/MIN/MAX` in
+rocks_drape.wgsl), read at the warped sample: a 10 m cliff keeps the look's thickness, a 47 m cliff gets 4×, a 3 m
+bank half. Renderer API `set_rock_field` (was `set_rock_warp`); the editor recomputes the field on the rebuild thread.
+**Evidence.** docs/shots/g2/rocks/relief_adr091.png (test2 sunlit cliff before | after; g2_rocks before | after).
