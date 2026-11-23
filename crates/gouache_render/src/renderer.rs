@@ -95,7 +95,7 @@ struct Targets {
     ao_hd: [wgpu::TextureView; 2],
     /// Screen motion of moving foliage (rg previous − current uv, b previous view depth, a valid), ADR-048.
     velocity: wgpu::TextureView,
-    /// The water pass's own depth (ADR-079): its layers (inner sheet, foam clumps, surface) sort among themselves; the
+    /// The water pass's own depth (ADR-079): its layers (surface, foam clumps, fall bodies) sort among themselves; the
     /// opaque scene's depth is tested in the shader.
     water_depth: wgpu::TextureView,
     /// Sun visibility: raw PCSS and denoised (ADR-045).
@@ -1301,16 +1301,17 @@ impl Renderer {
                 module: &wm,
                 entry_point: Some("vs"),
                 compilation_options: Default::default(),
-                // Position, normal, flow ([dir × speed xz, speed, foam]), extra ([fall progress, kind]);
-                // `WaterMesh::interleaved`.
+                // Position, normal, flow ([dir × speed xz, speed, foam]), extra ([fall progress, kind]), aux (fall
+                // bodies, ADR-080); `WaterMesh::interleaved`.
                 buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: 48,
+                    array_stride: 64,
                     step_mode: wgpu::VertexStepMode::Vertex,
                     attributes: &wgpu::vertex_attr_array![
                         0 => Float32x3,
                         1 => Float32x3,
                         2 => Float32x4,
-                        3 => Float32x2
+                        3 => Float32x2,
+                        4 => Float32x4
                     ],
                 })],
             },
@@ -1332,8 +1333,8 @@ impl Renderer {
                 targets: &[
                     Some(wgpu::ColorTargetState {
                         format: HDR,
-                        // Falling sheets are translucent over what is behind them (ADR-079); everything else
-                        // writes alpha 1.
+                        // Chutes are translucent over what is behind them (ADR-079); fall bodies composite what
+                        // they refract themselves (ADR-080) and write alpha 1.
                         blend: Some(wgpu::BlendState::ALPHA_BLENDING),
                         write_mask: wgpu::ColorWrites::ALL,
                     }),

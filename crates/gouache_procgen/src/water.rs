@@ -23,8 +23,11 @@ pub struct WaterMesh {
     pub normals: Vec<[f32; 3]>,
     /// Flow: [dir x × speed, dir z × speed (m/s, horizontal), speed (m/s), foam 0..1]. Zero on ponds.
     pub flow: Vec<[f32; 4]>,
-    /// [fall progress 0 (lip) .. 1 (foot), −1 off falls; kind: 0 surface, 1 inner sheet, 2 foam clump (+ phase)].
+    /// [fall progress 0 (lip) .. 1 (foot), −1 off falls; kind: 0 surface, 1 fall body, 2 foam clump (+ phase)].
     pub extra: Vec<[f32; 2]>,
+    /// Fall bodies (ADR-080): [across the lip (m), time along the fall (s), half thickness (m), rope weight];
+    /// zero elsewhere.
+    pub aux: Vec<[f32; 4]>,
     /// Triangle list.
     pub indices: Vec<u32>,
 }
@@ -41,17 +44,30 @@ impl WaterMesh {
         self.normals.push(n);
         self.flow.push(flow);
         self.extra.push([-1.0, 0.0]);
+        self.aux.push([0.0; 4]);
         (self.positions.len() - 1) as u32
     }
 
-    /// Interleaved vertex data for upload: position, normal, flow, extra (12 floats per vertex).
+    /// Append another mesh (its indices shifted past this one's vertices).
+    pub fn append(&mut self, other: &WaterMesh) {
+        let base = self.positions.len() as u32;
+        self.positions.extend_from_slice(&other.positions);
+        self.normals.extend_from_slice(&other.normals);
+        self.flow.extend_from_slice(&other.flow);
+        self.extra.extend_from_slice(&other.extra);
+        self.aux.extend_from_slice(&other.aux);
+        self.indices.extend(other.indices.iter().map(|i| i + base));
+    }
+
+    /// Interleaved vertex data for upload: position, normal, flow, extra, aux (16 floats per vertex).
     pub fn interleaved(&self) -> Vec<f32> {
-        let mut v = Vec::with_capacity(self.positions.len() * 12);
+        let mut v = Vec::with_capacity(self.positions.len() * 16);
         for i in 0..self.positions.len() {
             v.extend_from_slice(&self.positions[i]);
             v.extend_from_slice(&self.normals[i]);
             v.extend_from_slice(&self.flow[i]);
             v.extend_from_slice(&self.extra[i]);
+            v.extend_from_slice(&self.aux[i]);
         }
         v
     }

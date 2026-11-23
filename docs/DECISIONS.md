@@ -1368,3 +1368,39 @@ own phase), normals from displaced neighbours; shaded solid white with wrap/cel 
 **Cost.** teest fall close (1080p wall): 8.97 → 12.72 ms with water (was ~+1 ms before this ADR) — clump count and
 the inner layer; next perf item.
 **Evidence.** docs/shots/g5/stage19_volume.png (front | side: two layers + foam heaps | close | wide).
+
+## ADR-080 Waterfalls are closed bodies of water, not sheets (accepted, 2026-11-23)
+**Context.** User: "we need to rework the waterfall system — I need the water to feel like a volume, not sheets".
+ADR-072-079 drew a fall as the surface grid pushed out along an arc plus an inner sheet, with strands painted on as
+2D patterns. On a 0.25 m grid a 2.5 m cliff is a handful of cells, so the fall could never have thickness, a
+silhouette or shading that came from its shape: it read as a curtain from every angle.
+**Decision.** (1) `gouache_procgen::waterfall`: the falling face is found on the merged water grid (level slope >
+`FALL_SLOPE` on a fall, 8-connected groups); each group is binned every 0.2 m across the fall; each bin throws a
+stream from the river above the face (backed up the flow off this face only — never up the fall above), riding under
+the river surface, leaving the lip with the current's speed (1.6-3 m/s) and falling freely; the ground holds it where
+it would sink in (it slides down slopes) but never on support dropping away steeper than 45° (that turned the fall
+down the rock); it stops in the pool below (centre under the local surface), on dry ground while sliding, or under the
+pool level. The pool is the water right below the fall (where the level ahead flattens), not the lowest water ahead.
+Streams cut short at the ragged sides take the nearest full stream's path; over-long ones are cut to 1.3 × the median.
+(2) The streams are skinned into one closed body: rings (front across, rounded side, back across, rounded side) every
+0.1 m down the fall, aligned where each stream leaves the river (sampling each stream by its own fraction folded the
+lip into humps). Half thickness 0.2 m at the lip, × (0.3 + drop/4) clamped 0.45-1 (small steps), thinning ∝ √(v0/v)
+to ≥ 55 % as the water accelerates, the sides tapered. Only drops ≥ 1.2 m make bodies (smaller steps stay surface
+chutes, ADR-070); ≥ 3 streams per body (two made shards). (3) The surface lays a body's face samples at the pool
+level (water behind the fall; the upper ones are buried in the cliff) and leaves out quads climbing from the pool to
+the river; the inner sheet and the arc displacement of the surface are gone. Vertex format 48 → 64 B (+ aux: across
+coordinate, time along the fall, half thickness, rope weight). (4) Shading (`water.wgsl`, kind 1): the skin moves by
+ropes (1D in the across coordinate: columns of water) and bulges that are functions of (τ − t), τ the time the water
+took to get there, so they travel at its speed and stretch as it accelerates; ropes fade in past the lip. Per-pixel
+normal from the same field; thickness along the view (thinnest at the rounded edges) absorbs the refracted cliff
+behind and scatters the water's own colours (thin: fall body tone, thick: deep); three tones kept (ADR-075/076): body,
+light band, white strands — strands along the flow lines, dense at the lip, sparse mid-fall, dense at the foot,
+gathered on rope crests and the sides; occlusion in the troughs; a little sky everywhere and more on the edges
+(Fresnel); soft glint; sun glows through thin water from behind. Opaque (alpha 1): it composites what it refracts.
+**Cost.** teest fall close (1080p): water pass 10.1 → 11.2 ms GPU, wall 14.1 → 15.3 ms. CPU mesh build not measured
+separately (scene gen unchanged at ~17 ms; editor smoke test fine).
+**Not yet.** The sunlit lip in a low sun reads as a flat light teal band (no ropes yet there, by design: the water is
+glassy where it leaves the lip); no spray or mist where the body meets the pool; a very curved (horseshoe) lip is
+binned along one mean direction.
+**Evidence.** docs/shots/g5/stage20_fall_bodies.png (old | new front at t = 1.5 and 1.75 s | old | new lip | old |
+new side | old | new from above).

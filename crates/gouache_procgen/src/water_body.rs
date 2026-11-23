@@ -1282,44 +1282,41 @@ pub fn bodies_mesh(hf: &Heightfield, bodies: &[WaterBody], mesh: &mut WaterMesh)
         wet
     };
     let inside = |k: usize| wet[k];
-    // Draw order matters for the translucent sheets (ADR-079): the inner sheet first, then the foam clumps, then the
-    // surface (its translucent fall over what is already drawn; the water pass sorts the rest with its own depth).
-    emit_layer(hf, &hits, r, &inside, 0.4, 1.0, true, mesh);
+    // Falls are closed bodies of their own (ADR-080); the surface lays their face at the pool below.
+    let mut falls = WaterMesh::default();
+    let under = crate::waterfall::fall_bodies(hf, &hits, r, &wet, &mut falls);
+    // Opaque layers sort in the water depth; the translucent chutes of the surface draw first.
+    emit_surface(hf, &hits, r, &inside, &under, mesh);
     foam_clumps(hf, &hits, r, &inside, mesh);
-    emit_layer(hf, &hits, r, &inside, 1.0, 0.0, false, mesh);
+    mesh.append(&falls);
 }
 
-/// One layer of the surface grid: falling sheets displaced by `arc_scale × arc` (ADR-078/079); `kind` 0 = the surface,
-/// 1 = the inner sheet (only cells on a fall).
-#[allow(clippy::too_many_arguments)]
-fn emit_layer(
+/// The surface grid: a vertex at every sample of a cell that touches the water, at its level — at the pool level
+/// under a fall body (`under`), whose face the body replaces; quads climbing from that pool to the river above
+/// are left out.
+fn emit_surface(
     hf: &Heightfield,
     hits: &[Option<WaterHit>],
     r: DirtyRect,
     inside: &dyn Fn(usize) -> bool,
-    arc_scale: f32,
-    kind: f32,
-    falls_only: bool,
+    under: &[Option<f32>],
     mesh: &mut WaterMesh,
 ) {
     let (w, h) = (r.x1 - r.x0 + 1, r.z1 - r.z0 + 1);
     let at = |x: usize, z: usize| [hf.origin[0] + x as f32 * hf.cell, hf.origin[1] + z as f32 * hf.cell];
     let mut vid = vec![u32::MAX; w * h];
     let pos = |i: usize, j: usize| -> Option<[f32; 3]> {
-        let h = hits[j * w + i]?;
+        let k = j * w + i;
+        let h = hits[k]?;
         let [wx, wz] = at(r.x0 + i, r.z0 + j);
-        let a = h.arc * arc_scale;
-        Some([wx + h.dir[0] * a, h.surface, wz + h.dir[1] * a])
+        Some([wx, under[k].unwrap_or(h.surface), wz])
     };
-    let on_fall = |k: usize| hits[k].is_some_and(|h| h.prog >= 0.0 && h.arc > 0.05);
     for j in 0..h {
         for i in 0..w {
             let Some(hit) = hits[j * w + i] else { continue };
-            // Only vertices of cells that touch the footprint (the inner sheet: the fall).
-            let near = (j.saturating_sub(1)..=(j + 1).min(h - 1)).any(|jj| {
-                (i.saturating_sub(1)..=(i + 1).min(w - 1))
-                    .any(|ii| inside(jj * w + ii) && (!falls_only || on_fall(jj * w + ii)))
-            });
+            // Only vertices of cells that touch the footprint.
+            let near = (j.saturating_sub(1)..=(j + 1).min(h - 1))
+                .any(|jj| (i.saturating_sub(1)..=(i + 1).min(w - 1)).any(|ii| inside(jj * w + ii)));
             if !near {
                 continue;
             }
@@ -1345,7 +1342,7 @@ fn emit_layer(
                 [nrm[0] / l, nrm[1] / l, nrm[2] / l],
                 [hit.dir[0] * hit.speed, hit.dir[1] * hit.speed, hit.speed, hit.foam],
             );
-            mesh.extra[v as usize] = [hit.prog, kind];
+            mesh.extra[v as usize] = [hit.prog, 0.0];
             vid[j * w + i] = v;
         }
     }
@@ -1355,13 +1352,15 @@ fn emit_layer(
             if q.contains(&u32::MAX) {
                 continue;
             }
-            let cells = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)];
-            let touches = if falls_only {
-                cells.iter().all(|&(a, b)| on_fall(b * w + a))
-            } else {
-                cells.iter().any(|&(a, b)| inside(b * w + a))
-            };
-            if touches {
+            let cells = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)].map(|(a, b)| b * w + a);
+            if !cells.iter().any(|&k| inside(k)) {
+                continue;
+            }
+            // From a fall's pool up to the river above it: the body is there instead.
+            let pool = cells.iter().filter_map(|&k| under[k]).fold(f32::MAX, f32::min);
+            let climbs =
+                cells.iter().any(|&k| under[k].is_none() && hits[k].is_some_and(|c| c.surface > pool + 0.3));
+            if !climbs {
                 mesh.indices.extend_from_slice(&[q[0], q[3], q[2], q[0], q[2], q[1]]);
             }
         }
@@ -1765,8 +1764,8 @@ mod tests {
         let mut m = WaterMesh::default();
         bodies_mesh(&hf, std::slice::from_ref(&b), &mut m);
         assert!(!m.is_empty());
-        // Surface and sheet layers face up (foam clumps, kind ≥ 2, are closed lumps).
-        assert!(m.normals.iter().zip(&m.extra).filter(|(_, e)| e[1] < 2.0).all(|(n, _)| n[1] > 0.0));
+        // The surface faces up (fall bodies, kind 1, and foam clumps, kind ≥ 2, are closed volumes).
+        assert!(m.normals.iter().zip(&m.extra).filter(|(_, e)| e[1] == 0.0).all(|(n, _)| n[1] > 0.0));
         assert!(m.positions.iter().all(|p| b.nearest(p[0], p[2], 1.0).is_some()));
     }
 }

@@ -52,3 +52,30 @@ cliff at its sides (mesh spanned the whole carve) → 0.8 R; the foam mass at th
 near-solid coverage at high foam.
 Remaining vs the references: foam rims are uniform width where the bank is uniform; no mist at falls; plants do not
 sway; the evening look tints whites lavender (ambient).
+
+## Stage 20: falls as bodies of water (2026-11-23, ADR-080)
+User: "the water should feel like a volume, not sheets". Scene `teest` (user's: a 3.75 m and a 6.8 m fall); evidence
+docs/shots/g5/stage20_fall_bodies.png (old | new, front ×2 times, lip, side, above). Also checked g5_falls, g5_river,
+g5_cascade, g5_slope (old vs new).
+Iterations:
+- First body: rounded folds, but a glossy fabric: white coverage saturated toward the foot (pale shaded white = flat
+  blue-grey regions); a debug view (white | transmittance | band as RGB) showed it, and a body that had slid 12 m out
+  of its pool over the grass (it only stopped under the global pool level) → stop in local water / on dry ground.
+- Sawtooth crown and a dark gap at the lip: per-stream lips ranged 5.0-6.45 m for a 6.3 m river — the face's edge runs
+  diagonally to the flow, so 0.6 m upstream of a bin's top face sample was often still on the face → back up the flow
+  while on this face (a first version climbed the previous fall). Streams cut short at ragged sides split the body into
+  columns with dark voids → they borrow the nearest full stream's path.
+- Cascade steps became grey pipes: the "pool" was the lowest water within 10 m (several steps down) → the water where
+  the level flattens; bodies only from 1.2 m drops.
+- Noon falls went milky when the light band was narrowed (most of the teal had come from the band) → richer thin
+  tone, stronger absorption, base sky reflection 0.06.
+- Unit test caught the stream sliding down the cliff (0.16 m out at mid-fall): held on the cliff-edge ramp, its speed
+  was redirected straight down; and a shallow river pushed the body's front 20 cm through the surface.
+Top differences vs the previous fall (and what is still missing):
+1. The body has thickness: the lip rolls out of the river as a mass, the sides are round, the side view shows a body
+   arcing off the cliff with a hollow behind (was: a curtain with painted strands).
+2. Light comes from the shape: ropes and surges catch light and shadow, thin edges show the cliff through them (was:
+   uniform translucency with gaps).
+3. Strands follow the body's flow lines and wrap its rounded lip; they fall and stretch with the water.
+4. Still flat: the sunlit lip in a low or noon sun is a plain light teal band (glassy by design, but lacks variation).
+5. Missing: spray/mist at the foot; the body meets the foam clumps without splash.

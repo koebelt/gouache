@@ -61,24 +61,17 @@ struct VsOut {
     @location(3) normal: vec3<f32>,
     // [dir × speed xz (m/s), speed, foam]: zero on ponds (ADR-060).
     @location(4) flow: vec4<f32>,
-    // [fall progress (0 lip .. 1 foot, −1 off falls), kind (0 surface, 1 inner sheet, ≥ 2 foam clump + phase)].
+    // [fall progress (0 lip .. 1 foot, −1 off falls), kind (0 surface, 1 fall body, ≥ 2 foam clump + phase)].
     @location(5) extra: vec2<f32>,
+    // Fall bodies (ADR-080): [across the lip (m), time along the fall (s), half thickness (m), rope weight].
+    @location(6) aux: vec4<f32>,
 };
 
-// Living shape (ADR-078). Falling sheets sway in and out of the cliff with slow noise travelling down them; the foam
-// at the foot of a fall rises into a churning, lumpy mound. Returns the displaced position at time `t`.
+// Living shape (ADR-078): the foam at the foot of a fall rises into a churning, lumpy mound. Returns the displaced
+// position at time `t`. (Falls themselves are bodies, `fall_at`.)
 fn shape_at(pos: vec3<f32>, normal: vec3<f32>, foam: f32, t: f32) -> vec3<f32> {
-    let fallw = smoothstep(0.3, 0.7, 1.0 - normal.y);
     var p = pos;
-    if (fallw > 0.0) {
-        let nh = select(vec2(1.0, 0.0), normalize(normal.xz), length(normal.xz) > 1e-3);
-        let along = dot(pos.xz, vec2(-nh.y, nh.x));
-        let sway = vnoise3(vec3(along * 0.35, pos.y * 0.3 + t * 1.2, t * 0.25)) - 0.5;
-        let ripple = vnoise3(vec3(along * 1.1 + 5.0, pos.y * 0.9 + t * 3.0, 2.0)) - 0.5;
-        p += vec3(nh.x, 0.0, nh.y) * (sway * 0.18 + ripple * 0.05) * fallw;
-    }
-    // Only on flat pool water, fading in well away from the sheet (lifting the sheet's bottom row next to an
-    // unlifted pool row tore spikes).
+    // Only on flat pool water, fading in well away from the fall.
     let calm = smoothstep(0.93, 0.99, normal.y);
     let f = foam * foam * calm;
     if (f > 0.0) {
@@ -86,6 +79,33 @@ fn shape_at(pos: vec3<f32>, normal: vec3<f32>, foam: f32, t: f32) -> vec3<f32> {
         p.y += f * (0.1 + 0.55 * lump);
     }
     return p;
+}
+
+// Fall bodies (ADR-080). The skin of a body moves in and out along its normal by `fall_disp` × its half thickness:
+//   ropes  — columns of water across the lip, a 1D function of the across coordinate `s`, so they run straight down
+//            the fall and the body is thick and thin across it;
+//   bulges — carried with the water: functions of (τ − t), τ the time the water took to get here from the lip, so
+//            they travel at the water's own speed and stretch as it accelerates (slow lumps at the lip, long surges
+//            near the foot), offset per rope so neighbouring ropes surge out of step.
+fn fall_disp(s: f32, tau: f32, t: f32) -> f32 {
+    let rope = vnoise3(vec3(s * 2.3, 0.5, 3.0)) * 0.5 + vnoise3(vec3(s * 5.1 + 7.0, 0.5, 5.0)) * 0.33
+        + vnoise3(vec3(s * 12.7 + 2.0, 0.5, 7.0)) * 0.17;
+    let ph = tau - t;
+    let off = vnoise3(vec3(s * 1.9 + 20.0, 0.5, 0.5)) * 7.0;
+    let bulge = vnoise3(vec3(ph * 2.6 + off, s * 0.9, 1.0));
+    let fine = vnoise3(vec3(ph * 8.0 + off * 1.7, s * 3.4, 2.0));
+    return (rope - 0.5) * 1.3 + (bulge - 0.5) * 0.8 + (fine - 0.5) * 0.3;
+}
+
+// Rope weight of a skin point: its own (sides are rounder) × a fade-in past the lip — the start of a body runs under
+// the river surface and must stay flat there (ropes poking through it drew a sawtooth crown).
+fn fall_weight(aux: vec4<f32>) -> f32 {
+    return aux.w * smoothstep(0.1, 0.35, aux.y);
+}
+
+// Skin point of a fall body at time `t` (`aux` = [s, τ, half thickness, rope weight]); never thinner than 30 %.
+fn fall_at(pos: vec3<f32>, normal: vec3<f32>, aux: vec4<f32>, t: f32) -> vec3<f32> {
+    return pos + normal * aux.z * max(fall_disp(aux.x, aux.y, t), -0.7) * fall_weight(aux);
 }
 
 // Foam clumps (ADR-079): each lump churns — its vertices pushed in and out by drifting noise over the sphere (a
@@ -106,10 +126,24 @@ fn vs(
     @location(1) normal: vec3<f32>,
     @location(2) flow: vec4<f32>,
     @location(3) extra: vec2<f32>,
+    @location(4) aux: vec4<f32>,
 ) -> VsOut {
     var o: VsOut;
     o.extra = extra;
+    o.aux = aux;
     let t = frame.params2.w;
+    if (extra.y > 0.5 && extra.y < 1.5) {
+        // Fall body: ropes and bulges on the skin (shaded per pixel from the same function).
+        let p = fall_at(pos, normal, aux, t);
+        o.normal = normal;
+        o.flow = flow;
+        let clip = frame.view_proj * vec4(p, 1.0);
+        o.cur = clip;
+        o.prev = frame.prev_view_proj * vec4(fall_at(pos, normal, aux, t - 1.0 / 60.0), 1.0);
+        o.clip = vec4(clip.xy + frame.jitter.xy * clip.w, clip.zw);
+        o.world = p;
+        return o;
+    }
     if (extra.y >= 2.0) {
         let phase = fract(extra.y);
         let p = clump_at(pos, normal, extra.x, phase, t);
@@ -363,6 +397,113 @@ fn reflection(origin: vec3<f32>, dir: vec3<f32>, noise: f32, sun: vec3<f32>, sun
     return mix(fallback, screen, w_screen);
 }
 
+// A fall body (ADR-080), shaded by the water it holds: per-pixel normal from the rope/bulge field, the local
+// thickness along the view (thinnest at its rounded edges) absorbs the refracted cliff behind it and scatters the
+// water's own colour; aerated water (white) gathers on rope crests and surges, a little at the lip, more and more
+// toward the foot; sky Fresnel and a soft glint on the bulges; the sun glows through the thin parts from behind.
+fn shade_fall(i: VsOut, nb: vec3<f32>, v: vec3<f32>, noise: f32, ground_d: f32, sun: vec3<f32>, sun_rad: vec3<f32>)
+    -> FsOut {
+    let t = frame.params2.w;
+    let p = i.world;
+    let s = i.aux.x;
+    let tau = i.aux.y;
+    let hh = i.aux.z;
+    let wgt = fall_weight(i.aux);
+    let speed = max(i.flow.z, 0.5);
+    let d3 = vec3(i.flow.x, 0.0, i.flow.y);
+    let t3 = vec3(-d3.z, 0.0, d3.x);
+    // Down the body (direction of travel): perpendicular to the skin normal and the lip.
+    var fd = cross(nb, t3);
+    fd = select(normalize(fd), vec3(0.0, -1.0, 0.0), length(fd) < 1e-3);
+    if (dot(fd, d3 - vec3(0.0, 1.0, 0.0)) < 0.0) { fd = -fd; }
+    let disp = fall_disp(s, tau, t);
+    let es = 0.03;
+    let et = 0.01;
+    // Forward differences (three evaluations, not five: the fall's pixels are the water pass's dearest).
+    let gs = (fall_disp(s + es, tau, t) - disp) / es * hh * wgt;
+    let gt = (fall_disp(s, tau + et, t) - disp) / et * hh * wgt / speed;
+    let n = normalize(nb - t3 * gs - fd * gt);
+    let ndv = abs(dot(n, v));
+
+    // Water along the view: a rounded body is thickest face-on and thins toward its silhouette.
+    let hl = hh * (1.0 + max(disp, -0.7) * wgt);
+    let path = 2.0 * hl * (0.35 + 0.65 * ndv);
+    let trans = exp(-path * 4.0);
+
+    // What is behind, bent by the water (only what lies behind the body; else straight through).
+    let res = vec2<i32>(frame.resolution.xy);
+    let uv = i.clip.xy * frame.resolution.zw;
+    var ground_w = p - v * 3.0;
+    if (ground_d > 0.0) { ground_w = world_from_depth(uv, ground_d, frame.inv_view_proj); }
+    let behind = clamp(distance(p, ground_w), 0.2, 3.0);
+    let q = project(p + refract(-v, n, 0.75) * behind, frame.view_proj);
+    var quv = q.xy;
+    let qd = textureLoad(t_depth, clamp(vec2<i32>(quv * frame.resolution.xy), vec2(0), res - 1), 0);
+    if (any(quv < vec2(0.0)) || any(quv > vec2(1.0)) || qd > i.clip.z) { quv = uv; }
+    let bg = textureSampleLevel(t_radiance, s_lin, quv, 0.0).rgb;
+
+    // Light on the water: form-shaded (wrap), the sun partly carried into the water rather than lit off its skin.
+    var sh: array<vec4<f32>, 9>;
+    for (var k = 0u; k < 9u; k++) { sh[k] = sky[k]; }
+    let amb = sh9_irradiance(sh, n) * frame.params.w * frame.sun_color.w * frame.ambient_tint.rgb;
+    let vis = surface_sun(p + nb * 0.05, noise);
+    let ndl = dot(n, sun);
+    let crest = clamp((disp + 0.6) / 1.2, 0.0, 1.0);
+    // Troughs between ropes are occluded (the body's own folds).
+    let occl = mix(0.7, 1.0, smoothstep(0.2, 0.7, crest));
+    let lit = (amb * occl + sun_rad / PI * max((ndl + 0.15) / 1.15, 0.0) * vis * 0.3) + fill_light(frame, n);
+
+    // Three tones in the water's own colours (ADR-075/076) on a body: thin water lighter, thick water deep; a light
+    // band beside each white strand; white strands. Strands run along the flow (functions of the across coordinate
+    // and of τ − t: they fall and stretch with the water), dense at the lip, sparse mid-fall, dense at the foot,
+    // gathered on rope crests and on the rounded sides.
+    let prog = max(i.extra.x, 0.0);
+    let ph = tau - t;
+    let streak = vnoise3(vec3(s * 8.0, ph * 1.2, 4.0)) * 0.55 + vnoise3(vec3(s * 19.0 + 3.0, ph * 2.5, 6.0)) * 0.3
+        + vnoise3(vec3(s * 41.0 + 9.0, ph * 5.0, 8.0)) * 0.15;
+    let cover = mix(mix(0.55, 0.22, smoothstep(0.03, 0.35, prog)), 0.6, smoothstep(0.6, 0.95, prog))
+        + (crest - 0.5) * 0.35 + (1.0 - i.aux.w) * 0.2;
+    let thr = 1.0 - clamp(cover, 0.02, 0.95);
+    let white_amt = smoothstep(thr, thr + 0.025, streak);
+    let band = smoothstep(thr - 0.06, thr - 0.045, streak);
+    let tone = mix(FALL_BLUE * 1.3, DEEP * 1.2, smoothstep(0.15, 0.6, path));
+    let body = mix(tone, FALL_LIGHT, band * 0.6) * lit;
+    var col = bg * CLEAR_TINT * trans + body * (1.0 - trans);
+    // Sun behind the fall: the thin water glows.
+    let back = pow(max(dot(-v, sun), 0.0), 4.0);
+    col += SHALLOW * 3.0 * sun_rad / PI * back * vis * (0.25 + trans);
+    let white = vec3(0.92, 0.95, 0.96) * (sun_rad / PI * max((ndl + 0.6) / 1.6, 0.0) * vis + amb * 1.25 * occl
+        + fill_light(frame, n));
+    col = mix(col, white, white_amt);
+
+    // Sky reflection (Fresnel: brightest along the rounded edges) and a soft glint on the bulges.
+    let fres = F0 + (1.0 - F0) * pow(1.0 - ndv, 5.0);
+    let rr = reflect(-v, n);
+    let refl = sky_seen(normalize(vec3(rr.x, max(rr.y, 0.02), rr.z)), sun, sun_rad);
+    // A body of water is glassy: some sky on every part of it, most on the rounded edges and the lip's roll.
+    col = mix(col, refl, (0.06 + fres * 0.55) * (1.0 - white_amt));
+    let hv = normalize(sun + v);
+    let ndh = max(dot(n, hv), 0.0);
+    let a2 = 0.2 * 0.2;
+    let dd = ndh * ndh * (a2 - 1.0) + 1.0;
+    let fh = F0 + (1.0 - F0) * pow(1.0 - max(dot(hv, v), 0.0), 5.0);
+    col += sun_rad * a2 / (PI * dd * dd) * fh / (4.0 * max(ndv, 0.05)) * step(0.0, ndl) * vis * 0.5
+        * (1.0 - white_amt) * (1.0 - frame.night.y * 0.7);
+
+    let dbg = frame.debug.x;
+    if (dbg == 0u || dbg == 5u) {
+        col = apply_haze(col, p, sun, sun_rad);
+    } else if (dbg == 4u) {
+        col = n * 0.5 + 0.5;
+    }
+    var o: FsOut;
+    o.color = vec4(col, 1.0);
+    let cu = vec2(i.cur.x / i.cur.w * 0.5 + 0.5, 0.5 - i.cur.y / i.cur.w * 0.5);
+    let pu = vec2(i.prev.x / i.prev.w * 0.5 + 0.5, 0.5 - i.prev.y / i.prev.w * 0.5);
+    o.motion = vec4(pu - cu, 0.0, 0.0);
+    return o;
+}
+
 @fragment
 fn fs(i: VsOut) -> FsOut {
     let px = vec2<i32>(i.clip.xy);
@@ -394,6 +535,10 @@ fn fs(i: VsOut) -> FsOut {
     let sun = frame.sun_dir.xyz;
     let sun_rad = sky[9].rgb * frame.sun_color.rgb * frame.sun_color.w;
 
+    if (i.extra.y > 0.5 && i.extra.y < 1.5) {
+        return shade_fall(i, n_geo, v, noise, ground_d, sun, sun_rad);
+    }
+
     // ---- Foam clumps (ADR-079): solid white lumps, wrap-lit with soft cel steps, darker toward their underside and
     // the water (occlusion), cool in shade.
     if (i.extra.y >= 2.0) {
@@ -415,7 +560,6 @@ fn fs(i: VsOut) -> FsOut {
         oc.motion = vec4(pu - cu, 0.0, 0.0);
         return oc;
     }
-    let inner = i.extra.y > 0.5;
     var out_alpha = 1.0;
 
     // ---- Refraction: the ground below, along the (bent) view ray.
@@ -498,8 +642,7 @@ fn fs(i: VsOut) -> FsOut {
     // Whitewater (ADR-060/061): strands on falls, a solid foam mass at their foot, flecks drifting downstream.
     let foam_amt = clamp(max(i.flow.w, smoothstep(0.35, 0.8, steep)), 0.0, 1.0);
     if (foam_amt > 0.0) {
-        // The inner sheet draws its own, independent strands (another layer of water behind the outer one).
-        let st = streaks(p + select(vec3(0.0), vec3(13.7, 0.0, 5.1), inner), i.flow.xy, speed, steep, t, n_geo);
+        let st = streaks(p, i.flow.xy, speed, steep, t, n_geo);
         // Falling sheet from ~30° (a chute) up; flatter water with foam is the foot or the flecks downstream.
         let fall = smoothstep(0.1, 0.3, steep);
         // Coverage: about half on a falling sheet (blue between the strands), almost all at the foot (foam ~1),
@@ -511,25 +654,19 @@ fn fs(i: VsOut) -> FsOut {
         if (pg >= 0.0) {
             fall_cover = mix(mix(0.62, 0.22, smoothstep(0.02, 0.35, pg)), 0.7, smoothstep(0.6, 0.95, pg));
         }
-        if (inner) { fall_cover *= 0.55; }
         let cover = mix(clamp(pow(foam_amt, 0.9) * 1.05, 0.0, 1.0), fall_cover, fall);
         let thr = 1.0 - cover;
         // Falling sheet (ADR-075/076): three tones in the water's own colours — body, lighter streaks just below the
         // white strands, white strands.
         let band = smoothstep(thr - 0.13, thr - 0.11, st);
         let sheet_col = mix(FALL_BLUE, FALL_LIGHT, band) * in_light * 1.15;
-        // A fluid with a body (ADR-077/079): the outer sheet is translucent (blended over what is behind it — the
-        // inner sheet, then the cliff), the inner sheet darker and nearly opaque; thinnest parts of the outer sheet
-        // open into gaps; lighter streaks denser; white strands opaque.
+        // Chutes are translucent (ADR-077/079): thinnest parts open into gaps; lighter streaks denser; white strands
+        // opaque.
         let gap = 1.0 - smoothstep(thr - 0.42, thr - 0.36, st);
-        var alpha = mix(mix(0.45, 0.88, band), 0.1, gap);
+        let alpha = mix(mix(0.45, 0.88, band), 0.1, gap);
         var sheet = sheet_col;
-        if (inner) {
-            sheet = sheet_col * 0.7;
-            alpha = 0.93;
-        }
         // Light on moving water: the sky reflected (view-dependent) and a sheen sliding down the strands.
-        sheet = mix(sheet, refl, fres * 0.8 * (1.0 - gap) * select(1.0, 0.3, inner));
+        sheet = mix(sheet, refl, fres * 0.8 * (1.0 - gap));
         let down = p.y + 5.0 * t;
         let sheen = smoothstep(0.62, 0.7, vnoise3(vec3(p.x * 4.0 + p.z * 4.0, down * 0.5, t * 0.2)))
             * smoothstep(thr - 0.2, thr - 0.05, st);

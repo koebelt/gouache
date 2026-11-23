@@ -11,6 +11,7 @@ pub mod tree;
 pub mod water;
 pub mod water_body;
 pub mod water_plants;
+pub mod waterfall;
 
 pub use brush::{BrushKind, BrushStroke, DirtyRect, GRASS_HEIGHT_MAX, PaintMaterial};
 pub use conform::Footprint;
