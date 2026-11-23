@@ -264,6 +264,8 @@ pub struct Renderer {
     profiler: Option<GpuProfiler>,
     brush: Option<[f32; 3]>,
     rocks: Option<RockGpu>,
+    /// Boulders (ADR-089): placed rocks and cliff boulders (vertices, indices, index count).
+    boulders: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
     grass: Option<GrassGpu>,
     /// Rock cover per terrain sample (u32 mm of rock surface above the ground, atomic max), written by the rock drape
     /// and read by the grass spawn: grass grows right up to the visible rock (ADR-023). Sized to the terrain grid.
@@ -780,6 +782,7 @@ impl Renderer {
         Ok(Self {
             brush: None,
             rocks: None,
+            boulders: None,
             grass: None,
             wind_time: 0.0,
             wind_prev: None,
@@ -2151,6 +2154,28 @@ impl Renderer {
         self.pushers = pushers.iter().take(MAX_PUSHERS).copied().collect();
     }
 
+    /// Install the boulders (ADR-089): placed rocks and cliff boulders, drawn with the rock material. Empty removes
+    /// them.
+    pub fn set_boulders(&mut self, ctx: &GpuContext, mesh: &MeshData) {
+        self.static_gen += 1;
+        if mesh.indices.is_empty() {
+            self.boulders = None;
+            return;
+        }
+        let init = |label, contents: &[u8], usage| {
+            ctx.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents,
+                usage,
+            })
+        };
+        self.boulders = Some((
+            init("boulder_v", bytemuck::cast_slice(&mesh.vertices), wgpu::BufferUsages::VERTEX),
+            init("boulder_i", bytemuck::cast_slice(&mesh.indices), wgpu::BufferUsages::INDEX),
+            mesh.indices.len() as u32,
+        ));
+    }
+
     /// Install the trees (ADR-032): bark meshes (drawn per tree) and leaf clusters; every tree at full scale.
     /// Empty removes them.
     pub fn set_trees(&mut self, ctx: &GpuContext, trees: &[gouache_procgen::TreeModel]) {
@@ -2877,6 +2902,11 @@ impl Renderer {
                         );
                     }
                 }
+                if let Some((vb, ib, n)) = &self.boulders {
+                    p.set_vertex_buffer(0, vb.slice(..));
+                    p.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                    p.draw_indexed(0..*n, 0, 0..1);
+                }
                 // Bark: static apart from the growth animation (set_tree_scales bumps the generation).
                 if let Some(tr) = &self.trees {
                     let bg = self.bind(
@@ -3120,6 +3150,18 @@ impl Renderer {
                         0..1,
                     );
                 }
+            }
+            if let Some((vb, ib, n)) = &self.boulders {
+                let rbg = self.bind(
+                    d,
+                    &self.pipes.gbuffer_rock.get_bind_group_layout(0),
+                    std::slice::from_ref(&ub),
+                );
+                p.set_pipeline(&self.pipes.gbuffer_rock);
+                p.set_bind_group(0, &rbg, &[]);
+                p.set_vertex_buffer(0, vb.slice(..));
+                p.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                p.draw_indexed(0..*n, 0, 0..1);
             }
             if let Some(g) = &self.grass {
                 if let Some(prof) = &self.profiler {

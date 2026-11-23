@@ -140,6 +140,7 @@ pub fn run(bookmark: &Path, out_dir: &Path, frames: u32, deg_per_frame: f32, w: 
     let mut r = Renderer::new(&ctx, RenderSettings { gi_mode, ..crate::output_settings(w, h) })?;
     r.set_scene(&ctx, &built.meshes, &vol);
     r.set_trees(&ctx, &built.trees);
+    r.set_boulders(&ctx, &built.boulders());
     crate::install_rocks(&mut r, &ctx, &doc, &built.heightfield);
     std::fs::create_dir_all(out_dir)?;
     // Probes/GI warm-up so both runs start from converged world-space lighting.

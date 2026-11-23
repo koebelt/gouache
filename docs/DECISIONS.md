@@ -1551,3 +1551,38 @@ passing into it; mean ΔE 0.14-0.26).
 drawn uphill; a stroke ending on flat ground is not extended).
 **Evidence.** docs/shots/g5/stage28_fall_to_the_bottom.png (test2 stroke stopped at the edge before | after | its
 foot; full test2 stroke | its foot; g5_falls).
+
+## ADR-089 Boulders: cliff relief from rock meshes; a single-rock tool; narrow drape joints (accepted, 2026-11-23)
+**Context.** User (scene test2, a 47 m plateau whose faces reach 76-81°): "the rocks are kinda flat, not enough
+relief; when the rocks merge there is a weird dark line; there should be a tool to place a single rock, move and
+resize it like a tree". Root cause of both looks: the rock drape (ADR-015) is a grid laid in x/z. On an 80° face one
+grid step (8 cm) spans ~0.5 m of height, so the chamfer had to widen to ~4 m (the "≥ 5 samples" rule) — every rock
+became a pillow with ~0.5 m of relief on a 47 m wall — and the crack AO was painted over that whole chamfer
+(`profile = edge / rim`, AO 0.2 → 1 over 60 %), a 2 m dark band along every joint even where two rocks merge flush.
+**Decision.**
+1. *Boulder generator* (`gouache_procgen::boulder`, CPU, deterministic): a rounded convex block — smooth maximum of
+   jittered box planes plus 4-8 corner facets (edge rounding 0.05-0.09), dinged by two-octave dents and fracture
+   creases, with 2-5 chips bitten out — meshed by pushing icosphere vertices onto the field (bisection); normals and
+   AO come from the field, so facets stay crisp at 642 / 2562 vertices. Drawn with the rock G-buffer pipeline and
+   material (`fs_rock`), coloured from `Look.rocks` (colour, jitter, dust), in the sun shadow and the GI volume.
+   Renderer: `set_boulders` (one buffer: placed rocks + cliff boulders).
+2. *Cliff boulders* (`Heightfield::cliff_boulders`, `TerrainSpec.rocks.boulders`): sites are lattice points of a 3D
+   world grid (4.6 m across, 3.8 m up) projected onto the surface (Newton on y − h(x, z)) and kept only when they land
+   in their own cell — one per cell the surface crosses, so a tall cliff is covered to the top however the
+   heightfield samples it. Kept by slope (50 → 60°), the rock mask, not on paths, water or behind a waterfall.
+   Blocks 6.5-12 m, wider along the contour than up the face, tilted, cut by the terrain below their middle (where
+   they are widest) and standing 0.5-2.4 m out: overlapping, they form one mass with real ledges and crevices; the
+   drape stays underneath as the base (no ground shows). 48 pooled shapes (122 ms for test2's 365 boulders instead
+   of 0.9 s); GPU cost on test2: G-buffer +0.4 ms, frame +0.7 ms (467k triangles).
+3. *Narrow drape joints*: the crack AO is a strip measured in metres (≥ 0.22 m, ≥ 2 samples along the surface), min
+   0.5, written by pass 1 (`crack`); the chamfer keeps its width. Screen-space AO adds the real depth of joints.
+4. *Rock tool* (key B; `SceneDoc.rocks: Vec<RockIntent>` — at, size, height ratio, yaw, seed): Place (one rock per
+   click, size/height from the panel ±15 %, random turn and shape) and Edit (the tree gizmo of ADR-041: click to
+   select, drag inside the ring to move, drag the ring to resize; panel: size, height, turn, New shape, Delete). Rocks
+   sit on their lowest footprint point, a quarter of their height sunk, leaning a third with the slope. Shared
+   undo/redo (`Edit::RockAdd/RockModify/RockRemove`); unit shapes cached per rock so moves and resizes re-place
+   without re-meshing. Test `rock_place_select_move_resize_delete_and_undo`.
+**Not yet.** Cliff boulders update after a stroke's background rebuild, not live during it; rocks are not in the grass
+cover buffer (grass is hidden inside them, which reads as grass at the foot); trees and grass ignore placed rocks.
+**Evidence.** docs/shots/g2/rocks/cliff_boulders_adr089.png (test2 overview before | after; close before | after),
+docs/shots/g2/rocks/rock_tool_adr089.png (scene g2_rock_tool, bookmark g2_rock_tool).

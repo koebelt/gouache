@@ -140,6 +140,9 @@ pub struct SceneDoc {
     /// Trees and bushes (G4, intent; grown deterministically at build time).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub trees: Vec<gouache_procgen::TreeIntent>,
+    /// Rocks placed one by one (ADR-089, intent; meshed deterministically at build time).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rocks: Vec<gouache_procgen::RockIntent>,
     /// Default look.
     #[serde(default)]
     pub look: Look,

@@ -45,6 +45,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let o = k * 8u;
     let id = out_v[o + 3u];
     let profile = bitcast<f32>(out_v[o + 4u]);
+    let crack = bitcast<f32>(out_v[o + 5u]);
     // Per-rock tone, darker in the cracks (AO), dust on upward faces.
     let j1 = h01(hash_u32(id * 9781u + 17u)) - 0.5;
     let j2 = h01(hash_u32(id * 6271u + 3u)) - 0.5;
@@ -54,8 +55,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     var albedo = ru.color.rgb * (1.0 + j1 * 2.0 * jw) + vec3(j2 * 0.6, j2 * 0.5, j2 * 0.2) * jw;
     albedo = mix(albedo, ru.dust.rgb, smoothstep(0.75, 0.97, n.y) * ru.dust.w);
     albedo = clamp(albedo, vec3(0.02), vec3(0.98));
-    // Dark, narrow joints: the rocks merge (no ground between them), so the crack reads through AO.
-    let ao = mix(0.2, 1.0, smoothstep(0.0, 0.6, profile));
+    // Joints read through a narrow AO strip (pass 1's `crack`, metres wide); the screen-space AO adds the depth.
+    let ao = mix(0.5, 1.0, crack);
     out_v[o + 3u] = bitcast<u32>(n.x);
     out_v[o + 4u] = bitcast<u32>(n.y);
     out_v[o + 5u] = bitcast<u32>(n.z);

@@ -32,6 +32,8 @@ pub struct RockSpec {
     pub seed: u32,
     /// Side of the square rock zone around the terrain centre (m): the glade, not the whole backdrop.
     pub extent: f32,
+    /// Boulders stacked on cliffs (ADR-089).
+    pub boulders: crate::boulder::BoulderSpec,
 }
 
 impl Default for RockSpec {
@@ -46,6 +48,7 @@ impl Default for RockSpec {
             query_threshold: 0.3,
             seed: 1,
             extent: 90.0,
+            boulders: Default::default(),
         }
     }
 }

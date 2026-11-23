@@ -185,7 +185,7 @@ fn smin(a: f32, b: f32, k: f32) -> f32 {
     return mix(b, a, h) - k * h * (1.0 - h);
 }
 
-struct RockPoint { pos: vec3<f32>, id: u32, profile: f32, rock: f32 };
+struct RockPoint { pos: vec3<f32>, id: u32, profile: f32, rock: f32, crack: f32 };
 
 // The displaced rock surface at terrain position xz. Each rock is a flat slab: a plane through a point `thick` above
 // the terrain at the rock's anchor, facing the terrain normal there, tilted per rock and steepened (upper edges
@@ -248,12 +248,16 @@ fn rock_point(xz: vec2<f32>) -> RockPoint {
     rp.pos = p + n * disp;
     rp.id = c.id;
     rp.profile = clamp(edge / rim, 0.0, 1.0);
+    // Crack shading band (ADR-089): a narrow strip in metres (never narrower than two samples along the surface),
+    // not the whole chamfer. Measured over the chamfer it smeared a wide dark band along every joint — worst on steep
+    // faces, where the chamfer widens to metres — and where two rocks merge it drew a dark line on a smooth surface.
+    rp.crack = smoothstep(0.0, max(0.22, 2.0 * ru.rgrid.z / max(n.y, 0.15)), edge);
     rp.rock = rock;
     return rp;
 }
 
 // Pass 1 of 2: positions over the padded tile (apron included), plus the rock id and crack profile for pass 2.
-// Layout per vertex (8 words, the engine `Vertex`): pos.xyz | id, profile (overwritten by pass 2) | -.
+// Layout per vertex (8 words, the engine `Vertex`): pos.xyz | id, profile, crack (overwritten by pass 2) | -.
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let st = rock_stride();
@@ -278,4 +282,5 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     out_v[o + 2u] = bitcast<u32>(c.pos.z);
     out_v[o + 3u] = c.id;
     out_v[o + 4u] = bitcast<u32>(c.profile);
+    out_v[o + 5u] = bitcast<u32>(c.crack);
 }

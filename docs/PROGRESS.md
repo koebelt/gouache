@@ -77,6 +77,11 @@ _Last updated: 2026-11-23 (G5: falls as bodies of water, ADR-080)._ Resume: read
   rock surface revision 3 (ADR-015 am. 3): continuous displaced grid with warped anisotropic 3D Voronoi rocks, sparse
   4 m tiles at 6 vertices/cell, live updates while sculpting; flat tilted slabs with chamfers, ledges, hairline/varied
   joints, whole rocks with a clean foot (am. 4); columnar cells, two-pass drape (am. 5); bisector joints, no sliver cells (am. 6); larger merged rocks with dings and chipped edges, no ground between rocks (am. 7); clay view; scene `g2_rocks` + bookmarks; bench rows.
+- Done (2026-11-23, ADR-089, user on test2): cliff relief from boulder meshes (`gouache_procgen::boulder`: chunky
+  faceted blocks stacked over faces steeper than 50-60°, drape underneath), narrow metre-wide drape joints (no dark
+  band where rocks merge), rock tool (key B: place, edit gizmo, size/height/turn/new shape, undo; `SceneDoc.rocks`).
+  Evidence docs/shots/g2/rocks/cliff_boulders_adr089.png, rock_tool_adr089.png. Next: live cliff boulders while
+  sculpting, rocks in grass cover / tree site rules, LOOKDEV_G2 top-5 (masonry rows on round plateaus, rim crenels).
 - Not yet: spawner exclusions (no grass/plant/pebble/tree spawners exist: G3/G4 must call `is_rock`); drape cost
   (tile LOD); LOOKDEV top-5 after columns (deep narrow joints, crisp planar faces, two-scale cells).
 

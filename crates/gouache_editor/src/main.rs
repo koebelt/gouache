@@ -30,7 +30,7 @@ use glam::{Vec2, Vec3};
 use gouache_render::{GpuContext, RenderSettings, Renderer, ShaderLibrary, ViewMode};
 use gouache_world::{Bookmark, CameraSpec, DayClock, Look, SceneDoc, TimeOfDay, load_json};
 use panel::{Action, Panel, RenderUi, Stats};
-use sculpt::{Sculptor, Tool, TreeMode};
+use sculpt::{RockMode, Sculptor, Tool, TreeMode};
 use settings::{RenderPrefs, Upscale};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, Modifiers, MouseButton, MouseScrollDelta, WindowEvent};
@@ -264,6 +264,7 @@ fn upload_world(ctx: &GpuContext, renderer: &mut Renderer, doc: &SceneDoc) -> go
         gouache_render::volume::build_volume(Some(&built.heightfield), &built.volume_meshes(), 0.5, 384);
     renderer.set_scene(ctx, &built.meshes, &vol);
     renderer.set_trees(ctx, &built.trees);
+    renderer.set_boulders(ctx, &built.boulders());
     if let Some(rect) = gouache_buildings::scene_build::rock_rect(doc, &hf) {
         let mask = hf.rock_grid(&doc.terrain.rocks);
         renderer.set_rocks(ctx, rect, (hf.origin, hf.cell, hf.n as u32), &hf.h, &mask);
@@ -404,6 +405,10 @@ impl EditorApp {
                     Ok("edit") => s.tree_mode = TreeMode::Edit,
                     _ => {}
                 }
+                // GOUACHE_EDITOR_ROCK_MODE=place|edit (smoke tests of the rock tool).
+                if std::env::var("GOUACHE_EDITOR_ROCK_MODE").as_deref() == Ok("edit") {
+                    s.rock_mode = RockMode::Edit;
+                }
                 s
             },
             scene_path: PathBuf::from(&bm.scene),
@@ -465,8 +470,14 @@ impl Running {
         // The ring shows the brush, or (placing single trees) roughly the crown a tree will have.
         // Edit mode: the ring is the selected tree's gizmo (drag inside to move, drag the ring to resize).
         let edit_mode = self.sculptor.tool == Tool::Tree && self.sculptor.tree_mode == TreeMode::Edit;
+        let rock_tool = self.sculptor.tool == Tool::Rock;
+        let rock_edit = rock_tool && self.sculptor.rock_mode == RockMode::Edit;
         if edit_mode {
             self.renderer.set_brush(self.sculptor.selected_ring());
+        } else if rock_edit {
+            self.renderer.set_brush(self.sculptor.rock_ring());
+        } else if rock_tool {
+            self.renderer.set_brush(hit.map(|p| [p.x, p.z, 0.5 * self.sculptor.rock_size]));
         } else {
             let ring = if self.sculptor.tool == Tool::Tree && self.sculptor.tree_mode == TreeMode::Place {
                 2.5 * self.sculptor.tree_size
@@ -493,9 +504,26 @@ impl Running {
                 }
                 self.edit_pressed = true;
             }
+            // Rock tool (ADR-089): edit with the same gizmo as trees; place one rock per click.
+            (true, Some(p)) if rock_edit => {
+                let p = Vec2::new(p.x, p.z);
+                if self.sculptor.rock_drag_active() {
+                    self.sculptor.rock_drag_to(p);
+                } else if !self.edit_pressed {
+                    self.sculptor.rock_press(p);
+                }
+                self.edit_pressed = true;
+            }
+            (true, Some(p)) if rock_tool => {
+                if !self.edit_pressed {
+                    self.sculptor.rock_place(Vec2::new(p.x, p.z));
+                }
+                self.edit_pressed = true;
+            }
             (false, _) if self.edit_pressed => {
                 self.edit_pressed = false;
                 self.sculptor.edit_release();
+                self.sculptor.rock_release();
             }
             // Tree tool (ADR-033): plant or scatter; trees grow in with a spring.
             (true, Some(p)) if tree_tool => {
@@ -543,6 +571,11 @@ impl Running {
             let (scales, growing) = self.sculptor.tree_scales();
             self.renderer.set_tree_scales(&self.ctx, &scales);
             self.trees_growing = growing;
+            changed = true;
+        }
+        // Placed rocks and cliff boulders (ADR-089): re-placed live while a rock is moved or resized.
+        if let Some(m) = self.sculptor.take_boulders() {
+            self.renderer.set_boulders(&self.ctx, &m);
             changed = true;
         }
         for (first, verts) in &self.sculptor.take_shade_rows() {
@@ -632,6 +665,7 @@ impl Running {
             features: Default::default(),
             primitives: Vec::new(),
             trees: Vec::new(),
+            rocks: Vec::new(),
             look: cur.look.clone(),
         };
         doc.terrain.seed = (gouache_math::rng::hash_u64(seed) >> 32) as u32;
@@ -730,6 +764,7 @@ impl Running {
         // Selected tree's settings edited in the panel apply live; the undo step lands when the slider is let go.
         let busy = self.panel.pointer_busy();
         self.sculptor.sync_panel(busy);
+        self.sculptor.sync_rock_panel(busy);
         // The day moves on (eased after jumps); any change in light keeps the frames coming.
         let day_moved = self.clock.tick(time, self.dt);
         if self.look.wind != wind_before || self.look.time != time_before || day_moved {
@@ -1213,6 +1248,10 @@ impl ApplicationHandler for EditorApp {
                     KeyCode::Digit9 => r.sculptor.set_tool(Tool::Paint),
                     KeyCode::Digit0 => r.sculptor.set_tool(Tool::Grass),
                     KeyCode::KeyG => r.sculptor.set_tool(Tool::Tree),
+                    KeyCode::KeyB => r.sculptor.set_tool(Tool::Rock),
+                    KeyCode::Delete | KeyCode::Backspace if r.sculptor.tool == Tool::Rock => {
+                        r.sculptor.rock_delete_selected();
+                    }
                     KeyCode::Delete | KeyCode::Backspace => r.sculptor.delete_selected(),
                     KeyCode::KeyT => r.clock.running = !r.clock.running,
                     KeyCode::F2 => r.settings_open = !r.settings_open,

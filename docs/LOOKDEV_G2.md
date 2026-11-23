@@ -282,3 +282,18 @@ Critic round 2 (blind): landforms 3, clay form 2.5, ground colour 1, artefacts 3
 green (palette, G3), no fine ground detail (G3 grass), rock walls without a blended foot, weak valley/track,
 a dotted seam at one plateau wall foot, violet tint on rock tops (global shade tint), banding on ridge cliffs, the
 ramp's end lip. **G2 verdict: pass on sculpting (speed, forms, brushes, live rocks); colour/detail carried to G3.**
+
+## Cliff boulders + rock tool (2026-11-23, ADR-089)
+User on test2: flat rocks, dark line where rocks merge, wants a single-rock tool. Evidence:
+docs/shots/g2/rocks/cliff_boulders_adr089.png, docs/shots/g2/rocks/rock_tool_adr089.png.
+Iterations: (1) 3-6 m boulders, cut near their caps → a dry-stone wall of cobbles, drape showing between them;
+(2) cut below the middle, 5-9 m → continuous mass but soft pebbles; (3) crisper facets (rounding 0.05-0.09), 6.5-12 m,
+protrusion 0.5-2.4 m → chunky blocks with ledges (kept).
+### Top 5 differences remaining (vs the user's rock direction: large, merged, dinged)
+1. On a perfectly round plateau the contour-aligned blocks read a little like coursed masonry (horizontal rows).
+2. Boulders along the cliff top stick up above the rim (crenellated silhouette from far views).
+3. Faces show small dark mottles (grain + field AO in chips/creases) — reads as lichen up close, noise from afar.
+4. While sculpting a cliff the boulders keep their old place until the stroke's rebuild lands.
+5. Drape slabs on 35-50° slopes and boulders on steeper faces are two scales of rock; the hand-off band (50-60°) is
+   not yet checked on a real gradual slope.
+Critic sub-agent not run for this pass (no reference match iteration).

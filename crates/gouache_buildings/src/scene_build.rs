@@ -15,13 +15,25 @@ pub struct BuiltScene {
     pub meshes: Vec<MeshData>,
     /// Grown trees (bark + leaf clusters, ADR-032).
     pub trees: Vec<gouache_procgen::TreeModel>,
+    /// Placed rocks (ADR-089), drawn with the rock material.
+    pub rocks: MeshData,
+    /// Boulders on cliffs (ADR-089).
+    pub cliff: MeshData,
 }
 
 impl BuiltScene {
+    /// Placed rocks and cliff boulders in one mesh (the renderer's boulder buffer).
+    pub fn boulders(&self) -> MeshData {
+        let mut m = self.rocks.clone();
+        m.append(&self.cliff);
+        m
+    }
+
     /// Meshes for the GI volume: the rendered meshes plus a coarse sphere per leaf cluster (canopies occlude and
     /// bounce light; the cards themselves are GPU-only).
     pub fn volume_meshes(&self) -> Vec<MeshData> {
         let mut v = self.meshes.clone();
+        v.push(self.boulders());
         for t in &self.trees {
             v.push(t.bark.clone());
             v.push(gouache_procgen::tree::cluster_proxies(&t.clusters));
@@ -122,7 +134,32 @@ pub fn build_with(doc: &SceneDoc, hf: Heightfield) -> BuiltScene {
     if !plants.indices.is_empty() {
         meshes.push(plants);
     }
-    BuiltScene { heightfield: hf, meshes, trees }
+    let look = boulder_look(doc);
+    let rocks = gouache_procgen::boulder::placed_rocks_mesh(&doc.rocks, &|x, z| hf.sample(x, z), &look);
+    let cliff = cliff_boulders(doc, &hf);
+    BuiltScene { heightfield: hf, meshes, trees, rocks, cliff }
+}
+
+/// The boulder colours: the look's rock colour, so boulders and the rock drape match.
+pub fn boulder_look(doc: &SceneDoc) -> gouache_procgen::BoulderLook {
+    let r = &doc.look.rocks;
+    gouache_procgen::BoulderLook {
+        color: r.color,
+        jitter: r.jitter,
+        dust: r.dust,
+        dust_amount: r.dust_amount,
+    }
+}
+
+/// The cliff boulders of a scene over its rock zone (ADR-089).
+pub fn cliff_boulders(doc: &SceneDoc, hf: &Heightfield) -> MeshData {
+    match rock_rect(doc, hf) {
+        Some(rect) => gouache_procgen::boulder::boulders_mesh(
+            &hf.cliff_boulders(&doc.terrain.rocks, rect),
+            &boulder_look(doc),
+        ),
+        None => MeshData::default(),
+    }
 }
 
 #[cfg(test)]

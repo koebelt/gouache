@@ -1,5 +1,6 @@
 //! Deterministic procedural generation (terrain, noise). No GPU.
 
+pub mod boulder;
 pub mod brush;
 pub mod conform;
 pub mod grass;
@@ -14,6 +15,7 @@ pub mod water_debris;
 pub mod water_plants;
 pub mod waterfall;
 
+pub use boulder::{Boulder, BoulderLook, BoulderSpec, RockIntent};
 pub use brush::{BrushKind, BrushStroke, DirtyRect, GRASS_HEIGHT_MAX, PaintMaterial};
 pub use conform::Footprint;
 pub use grass::{GrassSample, GrassSpec};

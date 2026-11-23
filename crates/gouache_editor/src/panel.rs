@@ -4,7 +4,7 @@
 use egui_wgpu::{Renderer, RendererOptions, ScreenDescriptor};
 use winit::window::Window;
 
-use crate::sculpt::{Sculptor, Tool, TreeMode};
+use crate::sculpt::{RockMode, Sculptor, Tool, TreeMode};
 use crate::settings::{Preset, RenderPrefs, Upscale};
 use gouache_procgen::PaintMaterial;
 use gouache_render::ViewMode;
@@ -212,7 +212,7 @@ fn world_ui(ui: &mut egui::Ui, stats: &Stats, new_name: &mut String, actions: &m
 }
 
 fn brush_ui(ui: &mut egui::Ui, s: &mut Sculptor, stats: &Stats, actions: &mut Vec<Action>) {
-    ui.label("Brush (keys 1-9, 0, G)");
+    ui.label("Brush (keys 1-9, 0, G, B)");
     for tool in Tool::ALL.iter() {
         let selected = s.tool == *tool;
         if ui.selectable_label(selected, format!("{}  {}", tool.key(), tool.label())).clicked() {
@@ -296,6 +296,21 @@ fn brush_ui(ui: &mut egui::Ui, s: &mut Sculptor, stats: &Stats, actions: &mut Ve
             tree_edit_ui(ui, s);
         }
         ui.small(format!("{} trees · undo removes the last stroke's trees", s.trees.len()));
+    }
+    if s.tool == Tool::Rock {
+        ui.horizontal(|ui| {
+            ui.radio_value(&mut s.rock_mode, RockMode::Place, "Place");
+            ui.radio_value(&mut s.rock_mode, RockMode::Edit, "Edit");
+        });
+        if s.rock_mode == RockMode::Place {
+            ui.add(
+                egui::Slider::new(&mut s.rock_size, 0.5..=12.0).logarithmic(true).text("Size").suffix(" m"),
+            );
+            ui.add(egui::Slider::new(&mut s.rock_height, 0.25..=1.2).text("Height").suffix("× size"));
+        } else {
+            rock_edit_ui(ui, s);
+        }
+        ui.small(format!("{} rocks", s.doc.rocks.len()));
     }
     if s.tool == Tool::Water {
         ui.add(egui::Slider::new(&mut s.water_depth, 0.2..=3.0).text("Depth").suffix(" m"));
@@ -653,6 +668,34 @@ fn tree_edit_ui(ui: &mut egui::Ui, s: &mut Sculptor) {
     }
     if delete {
         s.delete_selected();
+    }
+}
+
+/// The selected rock's settings (ADR-089): applied live, one undo step per slider drag.
+fn rock_edit_ui(ui: &mut egui::Ui, s: &mut Sculptor) {
+    let mut delete = false;
+    match &mut s.rock_panel {
+        None => {
+            ui.small(
+                "Click a rock to select it · drag inside its ring to move it · drag the ring to resize it",
+            );
+        }
+        Some(r) => {
+            ui.add(
+                egui::Slider::new(&mut r.size, 0.3..=30.0).logarithmic(true).text("Rock size").suffix(" m"),
+            );
+            ui.add(egui::Slider::new(&mut r.height, 0.15..=2.0).text("Rock height").suffix("× size"));
+            ui.add(egui::Slider::new(&mut r.yaw_deg, 0.0..=360.0).text("Turn").suffix("°"));
+            ui.horizontal(|ui| {
+                if ui.button("New shape").clicked() {
+                    r.seed = gouache_math::hash_u32(r.seed ^ 0x0005_eed1);
+                }
+                delete = ui.button("Delete (Del)").clicked();
+            });
+        }
+    }
+    if delete {
+        s.rock_delete_selected();
     }
 }
 

@@ -6,9 +6,10 @@ use std::sync::mpsc::{Receiver, channel};
 
 use glam::Vec2;
 use gouache_math::mesh::Vertex;
+use gouache_procgen::boulder::{PLACED_LEVEL, UnitRock};
 use gouache_procgen::brush::{DAB_SPACING, StrokeState, resample_path, segment_dabs, stroke_water};
 use gouache_procgen::{
-    BrushKind, BrushStroke, DirtyRect, Heightfield, PaintMaterial, Species, TreeIntent, TreeModel,
+    BrushKind, BrushStroke, DirtyRect, Heightfield, PaintMaterial, RockIntent, Species, TreeIntent, TreeModel,
 };
 use gouache_render::volume::SceneVolume;
 use gouache_world::SceneDoc;
@@ -39,6 +40,27 @@ pub enum Tool {
     Grass,
     /// Place trees and bushes, one by one or scattered by a brush (key G; ADR-033).
     Tree,
+    /// Place single rocks; select, move, resize and turn them (key B; ADR-089).
+    Rock,
+}
+
+/// Rock tool mode (ADR-089).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RockMode {
+    /// One rock per click.
+    Place,
+    /// Select a rock: drag inside its ring to move it, drag the ring to resize it, Delete removes it.
+    Edit,
+}
+
+/// A running gizmo drag on the selected rock.
+#[derive(Clone, Copy, Debug)]
+struct RockDrag {
+    idx: usize,
+    before: RockIntent,
+    /// Move: offset from the cursor to the rock. Resize: `None`.
+    offset: Option<Vec2>,
+    r0: f32,
 }
 
 /// Tree tool mode.
@@ -74,6 +96,12 @@ enum Edit {
     Modify(usize, TreeIntent),
     /// A tree was removed (index, its intent).
     Remove(usize, TreeIntent),
+    /// A rock was placed (appended).
+    RockAdd,
+    /// A rock changed (index, its intent before).
+    RockModify(usize, RockIntent),
+    /// A rock was removed (index, its intent).
+    RockRemove(usize, RockIntent),
 }
 
 /// One redoable edit.
@@ -83,6 +111,9 @@ enum Redo {
     Trees(Vec<TreeIntent>),
     Modify(usize, TreeIntent),
     Remove(usize),
+    RockAdd(RockIntent),
+    RockModify(usize, RockIntent),
+    RockRemove(usize),
 }
 
 /// Spring growth of a newly placed tree (scale over seconds since placement): overshoots a little and settles.
@@ -109,7 +140,7 @@ fn spacing_factor(s: Species) -> f32 {
 
 impl Tool {
     /// All tools in panel/key order.
-    pub const ALL: [Tool; 11] = [
+    pub const ALL: [Tool; 12] = [
         Tool::Raise,
         Tool::Lower,
         Tool::Smooth,
@@ -121,6 +152,7 @@ impl Tool {
         Tool::Paint,
         Tool::Grass,
         Tool::Tree,
+        Tool::Rock,
     ];
 
     /// Default strength per dab and flat-core hardness.
@@ -134,7 +166,7 @@ impl Tool {
             Tool::Ramp => (0.6, 0.5),
             Tool::Water => (1.0, 0.3),
             Tool::Paint | Tool::Grass => (0.25, 0.4),
-            Tool::Tree => (1.0, 0.0),
+            Tool::Tree | Tool::Rock => (1.0, 0.0),
         }
     }
 
@@ -152,6 +184,7 @@ impl Tool {
             Tool::Paint => "9",
             Tool::Grass => "0",
             Tool::Tree => "G",
+            Tool::Rock => "B",
         }
     }
 
@@ -177,6 +210,7 @@ impl Tool {
             Tool::Paint => "Paint material",
             Tool::Grass => "Grass height / density",
             Tool::Tree => "Tree / bush",
+            Tool::Rock => "Rock",
         }
     }
 
@@ -200,6 +234,10 @@ impl Tool {
             Tool::Tree => {
                 "Click to plant a tree, or brush to scatter a grove. Trees keep their distance and avoid rock, \
                  water and paths; they grow in with a spring."
+            }
+            Tool::Rock => {
+                "Click to place a rock. Edit: click a rock, drag inside its ring to move it, drag the ring to \
+                 resize it; turn and reshape it in the panel."
             }
             Tool::Grass => {
                 "Brush blade height and density: mow a lawn, grow a tall meadow, thin a patch. Rock, \
@@ -250,6 +288,8 @@ pub struct Rebuilt {
     pub meshes: Option<Vec<gouache_math::mesh::MeshData>>,
     /// Trees regrown on the new terrain (with `meshes`).
     pub trees: Vec<gouache_procgen::TreeModel>,
+    /// Cliff boulders on the new terrain (ADR-089).
+    pub cliff: gouache_math::mesh::MeshData,
 }
 
 /// Sculpting state.
@@ -310,6 +350,20 @@ pub struct Sculptor {
     drag: Option<TreeDrag>,
     pub tree_panel: Option<TreeIntent>,
     panel_before: Option<TreeIntent>,
+    /// Rock tool (ADR-089): mode, size and height of new rocks, the selection and its panel copy.
+    pub rock_mode: RockMode,
+    pub rock_size: f32,
+    pub rock_height: f32,
+    pub rock_selected: Option<usize>,
+    rock_drag: Option<RockDrag>,
+    pub rock_panel: Option<RockIntent>,
+    rock_panel_before: Option<RockIntent>,
+    /// Meshed unit shapes, parallel to `doc.rocks` (re-placing a rock is cheap, re-meshing its shape is not).
+    rock_shapes: Vec<UnitRock>,
+    /// Boulders on cliffs (from the last rebuild).
+    cliff: gouache_math::mesh::MeshData,
+    /// Placed rocks or cliff boulders changed since the last `take_boulders`.
+    boulders_dirty: bool,
     worker: Option<Receiver<Rebuilt>>,
     /// Union of grid rectangles edited since the last `take_rock_rect`.
     rock_dirty: Option<DirtyRect>,
@@ -337,6 +391,12 @@ impl Sculptor {
         let trees: Vec<TreeModel> =
             doc.trees.iter().map(|t| gouache_procgen::grow_tree(t, &|x, z| hf.sample(x, z))).collect();
         let born = vec![-10.0; doc.trees.len()];
+        if !doc.rocks.is_empty() {
+            history.extend(std::iter::repeat_n(Edit::RockAdd, doc.rocks.len()));
+        }
+        let rock_shapes =
+            doc.rocks.iter().map(|r| gouache_procgen::boulder::unit_rock(r.seed, PLACED_LEVEL)).collect();
+        let cliff = gouache_buildings::scene_build::cliff_boulders(&doc, &hf);
         Self {
             doc,
             hf,
@@ -369,6 +429,16 @@ impl Sculptor {
             drag: None,
             tree_panel: None,
             panel_before: None,
+            rock_mode: RockMode::Place,
+            rock_size: 2.5,
+            rock_height: 0.65,
+            rock_selected: None,
+            rock_drag: None,
+            rock_panel: None,
+            rock_panel_before: None,
+            rock_shapes,
+            cliff,
+            boulders_dirty: false,
             worker: None,
             rock_dirty: None,
             water_dirty: false,
@@ -458,8 +528,8 @@ impl Sculptor {
             }
             Tool::Paint => BrushKind::Paint { material: self.paint_material },
             Tool::Grass => BrushKind::Grass { height: self.grass_height, density: self.grass_density },
-            // Routed to `tree_begin` by the editor; a neutral grass stroke if called anyway.
-            Tool::Tree => BrushKind::Grass { height: 1.0, density: 1.0 },
+            // Routed to `tree_begin` / the rock tool by the editor; a neutral grass stroke if called anyway.
+            Tool::Tree | Tool::Rock => BrushKind::Grass { height: 1.0, density: 1.0 },
             Tool::Water => BrushKind::Water { depth: self.water_depth.max(0.2) },
         };
         let stroke = BrushStroke { brush, radius: self.radius, strength, dabs: Vec::new(), hardness };
@@ -744,6 +814,22 @@ impl Sculptor {
                 self.request_rebuild();
                 None
             }
+            Edit::RockAdd => {
+                let r = self.remove_rock(self.doc.rocks.len().checked_sub(1)?);
+                self.redo.push(Redo::RockAdd(r));
+                None
+            }
+            Edit::RockModify(i, before) => {
+                let now = self.doc.rocks[i];
+                self.replace_rock(i, before);
+                self.redo.push(Redo::RockModify(i, now));
+                None
+            }
+            Edit::RockRemove(i, r) => {
+                self.insert_rock(i, r);
+                self.redo.push(Redo::RockRemove(i));
+                None
+            }
             Edit::Trees(n) => {
                 self.select(None);
                 let k = self.doc.trees.len().saturating_sub(n);
@@ -782,6 +868,22 @@ impl Sculptor {
                 let t = self.remove_tree(i);
                 self.history.push(Edit::Remove(i, t));
                 self.request_rebuild();
+                None
+            }
+            Redo::RockAdd(r) => {
+                self.insert_rock(self.doc.rocks.len(), r);
+                self.history.push(Edit::RockAdd);
+                None
+            }
+            Redo::RockModify(i, r) => {
+                let before = self.doc.rocks[i];
+                self.replace_rock(i, r);
+                self.history.push(Edit::RockModify(i, before));
+                None
+            }
+            Redo::RockRemove(i) => {
+                let r = self.remove_rock(i);
+                self.history.push(Edit::RockRemove(i, r));
                 None
             }
             Redo::Trees(v) => {
@@ -1196,6 +1298,194 @@ impl Sculptor {
         self.tree_stroke.is_some()
     }
 
+    /// Placed rocks + cliff boulders to upload, when they changed since the last call (ADR-089).
+    pub fn take_boulders(&mut self) -> Option<gouache_math::mesh::MeshData> {
+        if !std::mem::take(&mut self.boulders_dirty) {
+            return None;
+        }
+        let look = gouache_buildings::scene_build::boulder_look(&self.doc);
+        let mut m = gouache_math::mesh::MeshData::default();
+        for (r, u) in self.doc.rocks.iter().zip(&self.rock_shapes) {
+            let b = gouache_procgen::boulder::placed_boulder(r, &|x, z| self.hf.sample(x, z));
+            gouache_procgen::boulder::place_unit_rock(u, &b, &look, &mut m);
+        }
+        m.append(&self.cliff);
+        Some(m)
+    }
+
+    /// Rocks placed since the last call disturb the grass like trees: (x, z, radius) via `take_placed`.
+    fn rock_changed(&mut self) {
+        self.boulders_dirty = true;
+    }
+
+    fn replace_rock(&mut self, i: usize, r: RockIntent) {
+        if self.doc.rocks[i].seed != r.seed {
+            self.rock_shapes[i] = gouache_procgen::boulder::unit_rock(r.seed, PLACED_LEVEL);
+        }
+        self.doc.rocks[i] = r;
+        if self.rock_selected == Some(i) {
+            self.rock_panel = Some(r);
+        }
+        self.rock_changed();
+    }
+
+    fn remove_rock(&mut self, i: usize) -> RockIntent {
+        self.rock_select(None);
+        self.rock_shapes.remove(i);
+        let r = self.doc.rocks.remove(i);
+        self.rock_changed();
+        self.request_rebuild();
+        r
+    }
+
+    fn insert_rock(&mut self, i: usize, r: RockIntent) {
+        self.doc.rocks.insert(i, r);
+        self.rock_shapes.insert(i, gouache_procgen::boulder::unit_rock(r.seed, PLACED_LEVEL));
+        self.placed.push([r.at[0], r.at[1], gouache_procgen::boulder::rock_radius(&r) + 0.5]);
+        self.rock_changed();
+        self.request_rebuild();
+    }
+
+    /// Place a rock at `p` (rock tool, place mode): random shape and turn, the tool's size ± 15 %.
+    pub fn rock_place(&mut self, p: Vec2) {
+        let h = gouache_math::hash_u32(
+            p.x.to_bits() ^ p.y.to_bits().rotate_left(16) ^ self.doc.rocks.len() as u32,
+        );
+        let u = |k: u32| (gouache_math::hash_u32(h ^ k) >> 8) as f32 / 16_777_216.0;
+        let r = RockIntent {
+            at: p.to_array(),
+            size: self.rock_size * (0.85 + 0.3 * u(1)),
+            height: self.rock_height * (0.85 + 0.3 * u(2)),
+            yaw_deg: 360.0 * u(3),
+            seed: h,
+        };
+        self.redo.clear();
+        self.insert_rock(self.doc.rocks.len(), r);
+        self.history.push(Edit::RockAdd);
+    }
+
+    /// Select a rock (or none): the panel shows its settings.
+    pub fn rock_select(&mut self, i: Option<usize>) {
+        self.commit_rock_panel();
+        self.rock_selected = i.filter(|i| *i < self.doc.rocks.len());
+        self.rock_panel = self.rock_selected.map(|i| self.doc.rocks[i]);
+    }
+
+    /// The selected rock's ring (x, z, radius): the gizmo the renderer draws.
+    pub fn rock_ring(&self) -> Option<[f32; 3]> {
+        let r = self.doc.rocks.get(self.rock_selected?)?;
+        Some([r.at[0], r.at[1], gouache_procgen::boulder::rock_radius(r).max(0.5)])
+    }
+
+    /// Edit mode press at ground point `p`: grab the selected rock's ring (resize) or body (move), else select the
+    /// rock under the cursor and start moving it, else deselect.
+    pub fn rock_press(&mut self, p: Vec2) {
+        if let (Some([x, z, r]), Some(i)) = (self.rock_ring(), self.rock_selected) {
+            let d = Vec2::new(x, z).distance(p);
+            let before = self.doc.rocks[i];
+            if (d - r).abs() < (0.25 * r).max(0.4) {
+                self.rock_drag = Some(RockDrag { idx: i, before, offset: None, r0: d.max(0.2) });
+                return;
+            }
+            if d < r {
+                self.rock_drag = Some(RockDrag { idx: i, before, offset: Some(Vec2::new(x, z) - p), r0: d });
+                return;
+            }
+        }
+        let hit = self
+            .doc
+            .rocks
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                (i, Vec2::from(r.at).distance(p) / gouache_procgen::boulder::rock_radius(r).max(0.5))
+            })
+            .filter(|(_, d)| *d < 1.0)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i);
+        self.rock_select(hit);
+        if let Some(i) = hit {
+            let r = self.doc.rocks[i];
+            self.rock_drag =
+                Some(RockDrag { idx: i, before: r, offset: Some(Vec2::from(r.at) - p), r0: 0.0 });
+        }
+    }
+
+    /// Continue a rock gizmo drag to `p` (applied live).
+    pub fn rock_drag_to(&mut self, p: Vec2) {
+        let Some(g) = self.rock_drag else { return };
+        let mut r = self.doc.rocks[g.idx];
+        match g.offset {
+            Some(off) => {
+                let at = p + off;
+                if Vec2::from(r.at).distance(at) < 0.02 {
+                    return;
+                }
+                r.at = at.to_array();
+            }
+            None => {
+                let d = Vec2::from(g.before.at).distance(p).max(0.05);
+                let size = (g.before.size * d / g.r0).clamp(0.3, 30.0);
+                if (size - r.size).abs() < 0.01 {
+                    return;
+                }
+                r.size = size;
+            }
+        }
+        self.replace_rock(g.idx, r);
+    }
+
+    /// End a rock gizmo drag: one undo step if the rock changed; the GI volume rebuilds.
+    pub fn rock_release(&mut self) {
+        if let Some(g) = self.rock_drag.take()
+            && self.doc.rocks[g.idx] != g.before
+        {
+            self.history.push(Edit::RockModify(g.idx, g.before));
+            self.redo.clear();
+            self.request_rebuild();
+        }
+    }
+
+    /// Whether a rock gizmo drag is running.
+    pub fn rock_drag_active(&self) -> bool {
+        self.rock_drag.is_some()
+    }
+
+    /// Delete the selected rock (undoable).
+    pub fn rock_delete_selected(&mut self) {
+        if let Some(i) = self.rock_selected {
+            self.commit_rock_panel();
+            let r = self.remove_rock(i);
+            self.history.push(Edit::RockRemove(i, r));
+            self.redo.clear();
+        }
+    }
+
+    /// Apply the panel's edits of the selected rock live; one undo step when the slider is let go.
+    pub fn sync_rock_panel(&mut self, pointer_busy: bool) {
+        if let (Some(i), Some(r)) = (self.rock_selected, self.rock_panel)
+            && self.doc.rocks.get(i) != Some(&r)
+        {
+            if self.rock_panel_before.is_none() {
+                self.rock_panel_before = Some(self.doc.rocks[i]);
+            }
+            self.replace_rock(i, r);
+        }
+        if !pointer_busy {
+            self.commit_rock_panel();
+        }
+    }
+
+    fn commit_rock_panel(&mut self) {
+        if let (Some(before), Some(i)) = (self.rock_panel_before.take(), self.rock_selected)
+            && self.doc.rocks.get(i) != Some(&before)
+        {
+            self.history.push(Edit::RockModify(i, before));
+            self.redo.clear();
+            self.request_rebuild();
+        }
+    }
+
     /// Replay the strokes. Height changes animate (the old heights stay in place and ease to the new ones);
     /// colour-only changes (paint) upload at once.
     fn replay(&mut self) -> Option<Vec<Vertex>> {
@@ -1282,7 +1572,7 @@ impl Sculptor {
             let meshes =
                 (!doc.primitives.is_empty() || !doc.trees.is_empty() || send_water).then_some(built.meshes);
             // The receiver may be gone if the editor closed; nothing to do then.
-            let _ = tx.send(Rebuilt { volume, meshes, trees: built.trees });
+            let _ = tx.send(Rebuilt { volume, meshes, trees: built.trees, cliff: built.cliff });
         });
         self.worker = Some(rx);
     }
@@ -1295,6 +1585,14 @@ impl Sculptor {
         if r.meshes.is_some() && r.trees.len() == self.trees.len() {
             self.trees.clone_from(&r.trees);
             self.trees_dirty = true;
+        }
+        if self.cliff.content_hash() != r.cliff.content_hash() {
+            self.cliff.clone_from(&r.cliff);
+            self.boulders_dirty = true;
+        }
+        // Placed rocks settle onto the new ground.
+        if !self.doc.rocks.is_empty() {
+            self.boulders_dirty = true;
         }
         if std::mem::take(&mut self.rebuild_pending) {
             self.request_rebuild();
@@ -1404,6 +1702,45 @@ mod tests {
         }
         assert!(s.doc.trees.is_empty(), "redo reapplies the deletion");
         assert_eq!(s.trees.len(), s.doc.trees.len());
+    }
+
+    #[test]
+    fn rock_place_select_move_resize_delete_and_undo() {
+        let mut s = sculptor();
+        s.set_tool(Tool::Rock);
+        s.rock_place(Vec2::new(2.0, 3.0));
+        assert_eq!(s.doc.rocks.len(), 1);
+        assert!(s.take_boulders().is_some_and(|m| !m.indices.is_empty()), "the rock is uploaded");
+        let placed = s.doc.rocks[0];
+        s.rock_mode = RockMode::Edit;
+        s.rock_press(Vec2::new(2.2, 3.0));
+        assert_eq!(s.rock_selected, Some(0));
+        s.rock_drag_to(Vec2::new(6.2, 3.0));
+        s.rock_release();
+        assert!((s.doc.rocks[0].at[0] - 6.0).abs() < 1e-4, "moved: {:?}", s.doc.rocks[0].at);
+        let [x, z, r] = s.rock_ring().expect("ring");
+        s.rock_press(Vec2::new(x + r, z));
+        s.rock_drag_to(Vec2::new(x + 2.0 * r, z));
+        s.rock_release();
+        assert!((s.doc.rocks[0].size - 2.0 * placed.size).abs() < 0.05, "size {}", s.doc.rocks[0].size);
+        if let Some(r) = &mut s.rock_panel {
+            r.yaw_deg = 45.0;
+        }
+        s.sync_rock_panel(false);
+        assert_eq!(s.doc.rocks[0].yaw_deg, 45.0);
+        s.rock_delete_selected();
+        assert!(s.doc.rocks.is_empty());
+        for _ in 0..4 {
+            s.undo();
+        }
+        assert_eq!(s.doc.rocks, vec![placed], "back to the placed rock");
+        s.undo();
+        assert!(s.doc.rocks.is_empty());
+        for _ in 0..5 {
+            s.redo();
+        }
+        assert!(s.doc.rocks.is_empty(), "redo reapplies the deletion");
+        assert_eq!(s.rock_shapes.len(), s.doc.rocks.len());
     }
 
     #[test]
