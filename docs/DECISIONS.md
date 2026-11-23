@@ -1481,3 +1481,17 @@ g5_falls evening).
 tested the water's own depth; the mist had read the opaque depth for its soft contact and the splashes lost it. The
 splash fragment now discards behind the opaque scene (manual reversed-Z test, as the water surface does). Evidence
 docs/shots/g5/stage24b_splash_depth.png (behind the bank before | after; g5_falls through the grass before | after).
+
+## ADR-085 White flecks follow the current; organic on still water (accepted, 2026-11-23)
+**Context.** User: "the flickering white dots on the rivers should reflect the current, forming stripes depending on
+the current; when the water is still they tend to form repeating patterns — they should be more organic." The flecks
+were one octave of value noise on a fixed lattice, evolving in place (t × 0.8): they flickered instead of moving and
+the lattice showed as a grid.
+**Decision.** `flecks()` in water.wgsl: a field in a frame aligned with the current, stretched along it by
+1 + 5 × speed (≤ 8.5: dots on still water, streaks on a current); domain-warped and built from two octaves at an
+irrational scale and angle; evolving only slowly in place. On moving water two copies are advected along the flow
+and restarted half a 3 s period apart, cross-faded with a variance-preserving blend (a plain average thinned the
+flecks out and back every 1.5 s); still water (< 0.02 m/s) drifts one copy slowly. The threshold rises a little with
+speed (streaks cover more water than dots). Rims, foam and falls are unchanged.
+**Evidence.** docs/shots/g5/stage25_current_flecks.png (pool below the big fall before | after; sloping stream before
+| after; still pond before | after).

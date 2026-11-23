@@ -318,6 +318,38 @@ fn foam_pattern(across: f32, along: f32, steep: f32, t: f32) -> f32 {
     return mix(patches, strands, smoothstep(0.1, 0.35, steep));
 }
 
+// Fleck field in a frame aligned with the current (ADR-085): stretched along it by the speed (dots on still water,
+// streaks on a current), domain-warped and built from two octaves at an irrational scale and angle (one lattice octave
+// drew repeating grids). Evolves only slowly in place: the motion is the current carrying it.
+fn fleck_field(q: vec2<f32>, d: vec2<f32>, stretch: f32, t: f32) -> f32 {
+    var x = vec2(dot(q, vec2(-d.y, d.x)), dot(q, d) / stretch) * 6.5;
+    let wv = vec2(vnoise3(vec3(x * 0.29, t * 0.04)), vnoise3(vec3(x * 0.29 + 17.3, t * 0.04 + 4.1))) - 0.5;
+    x += wv * 2.6;
+    let r = vec2(0.7374 * x.x - 0.6755 * x.y, 0.6755 * x.x + 0.7374 * x.y) * 2.31;
+    return vnoise3(vec3(x, t * 0.1)) * 0.62 + vnoise3(vec3(r + 5.1, t * 0.13 + 2.0)) * 0.38;
+}
+
+// White flecks on the water, carried by the current (ADR-085): two copies of the field advected along the flow and
+// restarted half a period apart, cross-faded before the threshold (the flow-map trick: no endless shearing where the
+// speed varies). Still water keeps round, slowly drifting specks.
+fn flecks(xz: vec2<f32>, flow: vec2<f32>, speed: f32, t: f32) -> f32 {
+    let d = select(vec2(1.0, 0.0), flow / max(length(flow), 1e-4), length(flow) > 1e-3);
+    let stretch = 1.0 + min(speed, 1.5) * 5.0;
+    if (speed < 0.02) {
+        return fleck_field(xz + vec2(0.11, 0.07) * t, d, 1.0, t);
+    }
+    let period = 3.0;
+    let ph0 = fract(t / period);
+    let ph1 = fract(t / period + 0.5);
+    let w0 = 1.0 - abs(2.0 * ph0 - 1.0);
+    let a = fleck_field(xz - flow * ph0 * period, d, stretch, t);
+    let b = fleck_field(xz - flow * ph1 * period + vec2(7.31, 2.93), d, stretch, t);
+    // Keep the contrast through the cross-fade (an average of two noises is flatter: the flecks thinned out and
+    // came back every half period).
+    let wb = 1.0 - w0;
+    return 0.5 + (a * w0 + b * wb - 0.5) / sqrt(w0 * w0 + wb * wb);
+}
+
 // Strands on a falling sheet (ADR-072): oriented by gravity, not by the flow vector (which is noisy on a cliff and
 // bent the strands into shapes). `across` runs horizontally along the face, the pattern scrolls straight down and is
 // stretched ~25× along the fall, so every strand is a vertical line to the bottom.
@@ -709,8 +741,9 @@ fn fs(i: VsOut) -> FsOut {
     var w = (1.0 - smoothstep(rim_edge - 0.008, rim_edge + 0.008, depth_v)) * calm;
     // Flecks: sparse specks, denser near the rim.
     let near_rim = 1.0 - smoothstep(RIM_DEPTH, RIM_DEPTH * 5.0, depth_v);
-    let fleck_n = vnoise3(vec3(p.xz * 6.5, t * 0.8));
-    let fleck_thr = mix(0.93, 0.8, near_rim);
+    let fleck_n = flecks(p.xz, i.flow.xy, speed, t);
+    // Streaks cover more water than dots: a little sparser on a fast current.
+    let fleck_thr = mix(0.8, 0.68, near_rim) + min(speed, 1.5) * 0.03;
     w = max(w, smoothstep(fleck_thr, fleck_thr + 0.01, fleck_n) * (1.0 - smoothstep(0.08, 0.3, footprint)) * calm);
     // Whitewater (ADR-060/061): strands on falls, a solid foam mass at their foot, flecks drifting downstream.
     let foam_amt = clamp(max(i.flow.w, smoothstep(0.35, 0.8, steep)), 0.0, 1.0);

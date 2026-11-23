@@ -122,3 +122,10 @@ User: cancel the mist, add splashes. Evidence docs/shots/g5/stage24_splashes.png
   top-to-bottom gradient (most drops are in the cliff's shadow, where flat ambient made them discs); smaller drops.
 Remaining: drops are a loop per stream, not a simulation; in the evening look they take the lavender ambient tint
 like the foam.
+
+## Stage 25: flecks follow the current (2026-11-23, ADR-085)
+User: flecks should form stripes with the current and be organic on still water. Evidence
+docs/shots/g5/stage25_current_flecks.png.
+- A time series on the teest river showed the flow-map cross-fade thinning the flecks every half period → variance-
+  preserving blend.
+- Fast water below the fall read busy with streaks → threshold a little higher with speed.
