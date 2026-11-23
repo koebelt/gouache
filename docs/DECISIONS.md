@@ -1531,3 +1531,23 @@ the river for every fall (clearance everywhere, river support only where level):
 (wider, off their rock, strands lost) and was reverted to this targeted change.
 **Test.** `a_tall_sloping_face_is_one_body_to_its_foot` (fails before: the body stopped 21 m up a 30 m face).
 **Evidence.** docs/shots/g5/stage27_long_falls.png (test2 before | after, two views; g5_falls and teest unchanged).
+
+## ADR-088 A stroke that ends on a drop runs on to the bottom (accepted, 2026-11-23)
+**Context.** User: "generally when I draw a waterfall I want to draw it to the bottom — maybe we can do that?" Over a
+sheer cliff a stroke stopped at the edge already reached the bottom (the carve radius covers the foot); over a sloping
+face (the test2 mound) it ended the fall in mid-air where the stroke stopped (4.4 m up a 10 m face).
+**Decision.** (1) `WaterBody::layout` → `extend_to_foot`: from the downstream (lower) end of a stroke, when within 3 m
+ahead the ground falls ≥ 1 m and faster than `FALL_SLOPE`, the course continues in 0.5 m steps (mostly straight on,
+turning 40 % toward the steepest descent each step) until it has run 1.5 radii over gentle ground (< 0.25), reaches
+other water or leaves the terrain. Derived at every layout (live while drawing, identical on replay); the stroke
+intent is unchanged. Ponds and strokes ending on gentle ground are untouched; existing scenes unchanged. (2) The
+extended (narrower) channel exposed stream bugs at the foot: (a) the face push (ADR-087) only above the pool (below
+it a stream has arrived); (b) a stream needing more than 1.3 m of push hit a side wall and ends there; (c) a stream
+falls only along a face that falls away along its way, else it ends; (d) on contact with a face it now *slides* (speed
+turned along the face) — it kept free-falling and was pushed out again every step, which along a ledge shot one
+stream 26 m out as a spike. Short falls change slightly where they touch their rock (they slide off it instead of
+passing into it; mean ΔE 0.14-0.26).
+**Test.** `a_stroke_stopped_at_the_edge_falls_to_the_bottom` (face and cliff, ending at the lip / part way down /
+drawn uphill; a stroke ending on flat ground is not extended).
+**Evidence.** docs/shots/g5/stage28_fall_to_the_bottom.png (test2 stroke stopped at the edge before | after | its
+foot; full test2 stroke | its foot; g5_falls).

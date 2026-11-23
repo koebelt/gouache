@@ -148,3 +148,13 @@ User scene test2 (a ~45 m mound): the fall broke in two. Evidence docs/shots/g5/
 - Applying rock clearance to every fall's support regressed short falls (bulging, strands lost) → only for streams
   that end up inside a steep face.
 Remaining: a slight kink where the water meets the face below the lip.
+
+## Stage 28: a fall drawn to the edge reaches the bottom (2026-11-23, ADR-088)
+User: draw a waterfall to the bottom. Evidence docs/shots/g5/stage28_fall_to_the_bottom.png.
+- Probe (strokes ending at the lip / mid-face / at the foot, on a sheer cliff and a 3:1 face): only the face cases
+  ended in mid-air → strokes ending on a drop run on down the slope to gentle ground.
+- At the extended foot: a slab, then a spike sliding out over the grass. Per-stream end points showed one stream
+  travelling 26 m along a ledge (re-pushed out of the face every step) → streams slide along a face after contact,
+  side walls end a stream.
+- Tried and reverted: a stricter "borrow a neighbour's path" rule (changed teest's falls, did not fix the spike).
+Remaining: the channel's notch at the foot of the mound reads as a dark slot beside the fall.

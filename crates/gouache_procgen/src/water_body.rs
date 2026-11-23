@@ -113,6 +113,91 @@ pub struct WaterBody {
     lookup: Option<Lookup>,
 }
 
+/// A stroke that ends on a drop carries on to its foot (ADR-088: "when I draw a waterfall I draw it to the bottom"):
+/// a stroke stopped at the edge of a sloping face, or part way down it, ended the fall in mid-air. From the downstream
+/// end (the lower one; water flows downhill whichever way it was drawn), when the ground ahead falls faster than
+/// `FALL_SLOPE`, the course follows the way down — mostly straight on, turning toward the steepest descent — until it
+/// has run 1.5 radii over gentle ground (the pool), reaches other water or leaves the terrain. Derived at every
+/// layout (live while drawing, the same on replay); the stroke intent is unchanged.
+fn extend_to_foot(hf: &Heightfield, pts: &mut Vec<[f32; 2]>, radius: f32) {
+    let g = |p: [f32; 2]| hf.sample(p[0], p[1]);
+    let lo = hf.origin;
+    let hi = [hf.origin[0] + (hf.n - 1) as f32 * hf.cell, hf.origin[1] + (hf.n - 1) as f32 * hf.cell];
+    let inside =
+        |p: [f32; 2]| p[0] > lo[0] + 1.0 && p[1] > lo[1] + 1.0 && p[0] < hi[0] - 1.0 && p[1] < hi[1] - 1.0;
+    let n = pts.len();
+    // The downstream end: the lower one (ground averaged over a radius, so a dimple at one end does not decide).
+    let avg = |p: [f32; 2]| {
+        let r = radius * 0.5;
+        (g(p) + g([p[0] + r, p[1]]) + g([p[0] - r, p[1]]) + g([p[0], p[1] + r]) + g([p[0], p[1] - r])) / 5.0
+    };
+    let reversed = avg(pts[0]) < avg(pts[n - 1]);
+    if reversed {
+        pts.reverse();
+    }
+    let unit = |v: [f32; 2]| {
+        let l = v[0].hypot(v[1]);
+        (l > 1e-6).then(|| [v[0] / l, v[1] / l])
+    };
+    let descent = |p: [f32; 2]| {
+        let e = 0.5;
+        unit([g([p[0] - e, p[1]]) - g([p[0] + e, p[1]]), g([p[0], p[1] - e]) - g([p[0], p[1] + e])])
+    };
+    let end = pts[n - 1];
+    let Some(mut d) = unit([end[0] - pts[n - 2][0], end[1] - pts[n - 2][1]]) else {
+        if reversed {
+            pts.reverse();
+        }
+        return;
+    };
+    // Only when the stroke ends on or just before a drop (a stroke let go of short of the edge): within 3 m ahead
+    // (along the stroke or straight down the slope) the ground falls at least 1 m, faster than a fall on average.
+    let drop_ahead = |dir: [f32; 2]| {
+        [1.0f32, 1.5, 2.0, 2.5, 3.0]
+            .iter()
+            .map(|&t| {
+                let dz = g(end) - g([end[0] + dir[0] * t, end[1] + dir[1] * t]);
+                if dz >= 1.0 && dz / t > FALL_SLOPE { 1.0 } else { 0.0 }
+            })
+            .fold(0.0, f32::max)
+    };
+    let ahead = drop_ahead(d).max(descent(end).map_or(0.0, drop_ahead));
+    let water_at = |p: [f32; 2]| {
+        existing_level(hf, p[0], p[1]).is_some()
+            || hf
+                .features
+                .bodies
+                .iter()
+                .any(|b| b.nearest(p[0], p[1], 0.0).is_some_and(|h| h.dist < h.radius * 0.6))
+    };
+    if ahead > 0.5 && inside(end) && !water_at(end) {
+        let mut p = end;
+        let mut gentle = 0.0f32;
+        for _ in 0..240 {
+            if let Some(desc) = descent(p) {
+                d = unit([d[0] * 0.6 + desc[0] * 0.4, d[1] * 0.6 + desc[1] * 0.4]).unwrap_or(d);
+            }
+            let next = [p[0] + d[0] * STEP, p[1] + d[1] * STEP];
+            if !inside(next) {
+                break;
+            }
+            let slope = (g(p) - g(next)) / STEP;
+            pts.push(next);
+            p = next;
+            if water_at(next) {
+                break;
+            }
+            gentle = if slope < 0.25 { gentle + STEP } else { 0.0 };
+            if gentle >= radius * 1.5 {
+                break;
+            }
+        }
+    }
+    if reversed {
+        pts.reverse();
+    }
+}
+
 /// Where the banks are read, × the carve radius (outside the channel and the plunge pools).
 const BANK_REACH: f32 = 1.4;
 
@@ -269,6 +354,9 @@ impl WaterBody {
             let n = path.len() as f32;
             let c = path.iter().fold([0.0, 0.0], |a, p| [a[0] + p[0] / n, a[1] + p[1] / n]);
             pts = vec![c];
+        }
+        if pts.len() > 1 {
+            extend_to_foot(hf, &mut pts, radius);
         }
         let m = pts.len();
         let tangent = |i: usize| {

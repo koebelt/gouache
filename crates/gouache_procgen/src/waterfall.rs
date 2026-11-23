@@ -183,11 +183,38 @@ fn throw(
         // Inside a steep face (the support drops away faster than 45° but the stream is under it — it reached a
         // sloping face below the lip): the face is a wall. The stream moves out to its surface, in front of the rock,
         // keeping its fall (it passed through the face and was hidden by the rock, ADR-087).
+        // Only on the face, well above the pool: at the foot a channel's dug banks are steep too, and an edge stream
+        // pushed along them slid out over the grass as a slab; there the stream has arrived.
+        if ny < s && !held && ny < foot + 1.0 {
+            break;
+        }
         let (na, ny) = if ny < s && !held {
+            // A face falls away along the stream; a channel's side wall falls away across it — there the stream ends
+            // (pushed on along its way it drew a spike out over the grass).
+            let [x, z] = at(na);
+            let e = 0.4;
+            let gd = [hf.sample(x - e, z) - hf.sample(x + e, z), hf.sample(x, z - e) - hf.sample(x, z + e)];
+            let gl = gd[0].hypot(gd[1]);
+            if gl > 1e-4 && (gd[0] * dir[0] + gd[1] * dir[1]) / gl < 0.6 {
+                break;
+            }
             let mut a2 = na;
-            while face_at(a2, h) > ny && a2 < na + 3.0 {
+            while face_at(a2, h) > ny && a2 < na + 1.3 {
                 a2 += 0.02;
             }
+            // Further than the rock clearance (~0.9 m out on a 3:1 face): a side wall of its channel — it ends here
+            // (and borrows a neighbour's path).
+            if face_at(a2, h) > ny {
+                break;
+            }
+            // It slides on down the face: the speed turned along it (it kept falling freely and was pushed out again
+            // every step — along a ledge that shot it 26 m out as a spike).
+            let e = 0.05;
+            let fs = (face_at(a2 + e, h) - face_at(a2 - e, h)) / (2.0 * e);
+            let l = (1.0 + fs * fs).sqrt();
+            let sp = va.hypot(vy);
+            va = sp / l;
+            vy = sp * fs / l;
             (a2, ny)
         } else if held {
             // Held up: move along the support's slope at the same speed.
@@ -776,6 +803,44 @@ mod tests {
         sorted.sort_by(f32::total_cmp);
         let gap = sorted.windows(2).map(|w| w[1] - w[0]).fold(0.0, f32::max);
         assert!(gap < 2.0, "a gap of {gap} m in the fall");
+    }
+
+    #[test]
+    fn a_stroke_stopped_at_the_edge_falls_to_the_bottom() {
+        // A 10 m mound with a 3:1 face (and a sheer cliff): strokes ending at the lip or part way down reach the
+        // foot and a pool forms there; drawn uphill too (ADR-088).
+        for (slope, path) in [
+            (3.0f32, vec![[-15.0f32, 0.0f32], [0.0, 0.0]]),
+            (3.0, vec![[-15.0, 0.0], [1.0, 0.0]]),
+            (3.0, vec![[0.0, 0.0], [-15.0, 0.0]]),
+            (30.0, vec![[-15.0, 0.0], [-0.5, 0.0]]),
+        ] {
+            let mut hf = Heightfield::flat(241, 0.25, [-30.0, -30.0]);
+            let n = hf.n;
+            for z in 0..n {
+                for x in 0..n {
+                    let wx = hf.origin[0] + x as f32 * hf.cell;
+                    hf.h[z * n + x] = (10.0 - slope * wx.max(0.0)).max(0.0) - 0.02 * wx;
+                }
+            }
+            let mut b = WaterBody::layout(&hf, &path, 2.0, 0.8, 0.3).unwrap();
+            let far = b.points.iter().map(|p| p[0]).fold(f32::MIN, f32::max);
+            assert!(far > 10.0 / slope + 2.0, "slope {slope} {path:?}: course ends at x = {far}");
+            hf.carve_body(&b);
+            b.build_lookup(&hf);
+            hf.features.bodies.push(b);
+            let mut m = WaterMesh::default();
+            bodies_mesh(&hf, &hf.features.bodies, &mut m);
+            let lo = (0..m.positions.len())
+                .filter(|&i| m.extra[i][1] == KIND_FALL)
+                .map(|i| m.positions[i][1])
+                .fold(f32::MAX, f32::min);
+            assert!(lo < 0.5, "slope {slope} {path:?}: the fall ends at {lo} m");
+        }
+        // A stroke ending on gentle ground is not extended.
+        let flat = Heightfield::flat(161, 0.25, [-20.0, -20.0]);
+        let b = WaterBody::layout(&flat, &[[-10.0, 0.0], [5.0, 0.0]], 2.0, 0.8, 0.3).unwrap();
+        assert!(b.points.iter().all(|p| p[0] <= 5.01));
     }
 
     #[test]
