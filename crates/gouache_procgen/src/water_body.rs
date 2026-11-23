@@ -16,10 +16,8 @@ use crate::water::WaterMesh;
 
 /// Spacing of the course samples (m).
 pub const STEP: f32 = 0.5;
-/// Largest drop between two samples that is smoothed into a slope rather than kept as a fall (m).
-const FALL_STEP: f32 = 0.25;
-/// Steepest smoothed slope (drop per metre): beyond it the water is rapids, then falls.
-const RAPID_SLOPE: f32 = 0.08;
+/// Ground slope (rise/run) beyond which the water falls instead of flowing (≈ 31°, ADR-065).
+pub const FALL_SLOPE: f32 = 0.6;
 /// Surface below the lowest bank (× depth): banks stand above the water.
 const FREEBOARD: f32 = 0.3;
 /// Water half-width as a fraction of the carve radius (where the bank profile crosses the surface).
@@ -240,31 +238,52 @@ impl WaterBody {
                 *g = g.min(level + free);
             }
         }
+        // The surface runs parallel to the ground (ADR-065): the lowest bank − freeboard, smoothed along the course
+        // so it follows the slope without the terrain's noise. Where the bank drops steeper than FALL_SLOPE between
+        // two samples the course is split and each side smoothed alone, so a fall stays a crisp drop and nothing
+        // else becomes one. (The ADR-060 step-spreading capped every slope at 8 % and released the lag as a 0.25 m
+        // fall: stairs of little falls on any slope steeper than 8 %.)
+        let raw: Vec<f32> = ground.iter().map(|g| g - free).collect();
+        let cut: Vec<bool> =
+            (0..m.saturating_sub(1)).map(|i| (raw[i] - raw[i + 1]).abs() > FALL_SLOPE * STEP).collect();
+        let sigma = (0.5 * radius).max(1.0) / STEP;
+        let reach = (2.5 * sigma).ceil() as usize;
+        let mut smooth = vec![0.0f32; m];
+        for i in 0..m {
+            let (mut sum, mut wsum) = (raw[i], 1.0f32);
+            for dir in [-1isize, 1] {
+                let mut j = i as isize;
+                for k in 1..=reach {
+                    let next = j + dir;
+                    if next < 0 || next >= m as isize {
+                        break;
+                    }
+                    // Stop at a fall edge between j and next.
+                    if cut[j.min(next) as usize] {
+                        break;
+                    }
+                    j = next;
+                    let w = (-0.5 * (k as f32 / sigma).powi(2)).exp();
+                    sum += raw[j as usize] * w;
+                    wsum += w;
+                }
+            }
+            // Never far above the real bank (a smoothed bump must not lift the water over a low spot).
+            smooth[i] = (sum / wsum).min(raw[i] + 0.6 * free);
+        }
         // Water never climbs: each point holds the higher of the running minima from the two ends — on a slope that
-        // is the ground itself, in a valley both sides descend to the bottom, over a hump the cut runs at the lower
-        // end's level.
+        // is the (smoothed) ground itself, in a valley both sides descend to the bottom, behind a hump it pools.
         let mut fwd = vec![0.0; m];
         let mut run = f32::INFINITY;
         for i in 0..m {
-            run = run.min(ground[i] - free);
+            run = run.min(smooth[i]);
             fwd[i] = run;
         }
         let mut s = vec![0.0; m];
         run = f32::INFINITY;
         for i in (0..m).rev() {
-            run = run.min(ground[i] - free);
+            run = run.min(smooth[i]);
             s[i] = run.max(fwd[i]);
-        }
-        // Small steps of the staircase spread into gentle slopes (both directions); real drops stay falls.
-        for i in (0..m.saturating_sub(1)).rev() {
-            if s[i] > s[i + 1] && s[i] - s[i + 1] <= FALL_STEP {
-                s[i] = s[i].min(s[i + 1] + RAPID_SLOPE * STEP);
-            }
-        }
-        for i in 1..m {
-            if s[i] > s[i - 1] && s[i] - s[i - 1] <= FALL_STEP {
-                s[i] = s[i].min(s[i - 1] + RAPID_SLOPE * STEP);
-            }
         }
         // Flow: toward the lower neighbour; speed from the slope (still below STILL_SLOPE).
         let mut dir = vec![[0.0f32; 2]; m];
@@ -286,7 +305,8 @@ impl WaterBody {
         }
         // Falls and their foam, carried downstream along the flow (forward for points flowing toward higher
         // indices, backward otherwise); plunge pools where the surface fell over the last ~2 m.
-        let fall: Vec<f32> = slope.iter().map(|&k| smoothstep(0.35, 1.2, k)).collect();
+        let fall: Vec<f32> =
+            slope.iter().map(|&k| smoothstep(FALL_SLOPE * 0.8, FALL_SLOPE * 1.5, k)).collect();
         let flows_fwd = |i: usize| i + 1 < m && s[i] > s[i + 1];
         let flows_bwd = |i: usize| i > 0 && s[i] > s[i - 1];
         let mut foam = vec![0.0f32; m];
@@ -302,7 +322,8 @@ impl WaterBody {
         for i in (0..m).rev() {
             carry = if i + 1 < m && flows_bwd(i + 1) { carry * decay } else { 0.0 };
             carry = carry.max(fall[i]);
-            foam[i] = foam[i].max(carry).max(smoothstep(0.06, 0.25, slope[i]) * 0.5);
+            // Rapids: a little foam well below the fall threshold, none on gentle water.
+            foam[i] = foam[i].max(carry).max(smoothstep(0.2, FALL_SLOPE, slope[i]) * 0.4);
         }
         let back = (2.0 / STEP).ceil() as usize;
         let mut rad = Vec::with_capacity(m);
@@ -614,6 +635,23 @@ mod tests {
             at(-10.0).speed > SLOW_SPEED && at(-10.0).speed < FAST_SPEED,
             "a 5 % slope is a slow current"
         );
+    }
+
+    #[test]
+    fn a_bumpy_slope_is_one_sloping_sheet_not_stairs() {
+        // 15 % slope with 10 cm bumps every ~1.3 m (the noise that made stairs).
+        let hf = field(|x, z| -0.15 * x + 0.1 * (x * 4.7).sin() * (z * 0.3 + 1.0).cos());
+        let b = WaterBody::layout(&hf, &[[-15.0, 0.0], [15.0, 0.0]], 2.5, 0.8, 0.3).unwrap();
+        let s: Vec<f32> = b.points.iter().map(|p| p[1]).collect();
+        let max_step = s.windows(2).map(|w| w[0] - w[1]).fold(0.0, f32::max);
+        assert!(max_step < 0.15, "no fall-sized step: {max_step}");
+        assert!(b.foam.iter().all(|&f| f < 0.3), "no foam on a gentle slope");
+        let mid = b.nearest(0.0, 0.0, 0.0).unwrap();
+        assert!(mid.speed > SLOW_SPEED && mid.dir[0] > 0.9, "it flows");
+        // Parallel to the ground: the mean slope matches the terrain's.
+        let span = b.points[0][0] - b.points[b.points.len() - 1][0];
+        let mean = (s[0] - s[s.len() - 1]) / span.abs();
+        assert!((mean - 0.15).abs() < 0.04, "mean slope {mean}");
     }
 
     #[test]

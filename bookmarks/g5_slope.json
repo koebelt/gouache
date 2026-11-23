@@ -1,0 +1,17 @@
+{
+ "name": "g5_slope",
+ "scene": "scenes/g5_slope.json",
+ "camera": {
+  "eye": [
+   16.0,
+   7.0,
+   12.0
+  ],
+  "target": [
+   -2.0,
+   1.0,
+   22.0
+  ],
+  "fov_y_deg": 42.0
+ }
+}

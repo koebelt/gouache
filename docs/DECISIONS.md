@@ -1151,3 +1151,18 @@ outside the dug area and water counts as bank at its own surface (a stroke paint
 original banks, so repainting never sinks or digs deeper; test `painting_water_over_water_does_not_dig_deeper`),
 and touching bodies connect.
 **Cost.** Sculpting near water: 27.8 → 9.4 ms/frame CPU (g5_water, lower/raise smoke).
+
+## ADR-065 Water surface parallel to the ground; falls only past a slope threshold (accepted, 2026-11-23)
+**Context.** User: "on a low slope it creates small stairs of waterfalls. I want the surface of the water parallel to
+the ground, its angle determines the current, and only after a certain threshold it forms a waterfall." Cause: the
+ADR-060/061 step-spreading capped every slope at 8 % working back from downstream, so on steeper ground the surface
+lagged behind the ground until the lag exceeded 0.25 m and was kept as a fall — 8 % ramps separated by little falls.
+**Decision.** Surface profile = lowest bank − freeboard, Gaussian-smoothed along the course (σ = max(1 m, 0.5 R))
+so it follows the slope without terrain noise; the course is split where the bank drops steeper than
+`FALL_SLOPE` = 0.6 (≈ 31°) between two samples and each side is smoothed alone, so falls stay crisp and nothing else
+becomes one; a smoothed bump may not lift the water more than 0.6 × freeboard over the real bank; then the
+two-sided running minimum (water never climbs, pools behind humps, valleys fill from both ends). Current from the
+slope as before; fall foam from 0.8-1.5 × the threshold; rapids foam only from slope 0.2. Test
+`a_bumpy_slope_is_one_sloping_sheet_not_stairs` (15 % slope with 10 cm bumps: no step > 0.15 m, no foam, mean slope
+matches). Scene `g5_slope` (roughened 12 % ramp with a stream), bookmark `g5_slope`.
+**Evidence.** docs/shots/g5/stage6_parallel_slope.png (slope stream | plateau fall still forms).
