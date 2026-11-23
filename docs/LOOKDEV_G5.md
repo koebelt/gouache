@@ -129,3 +129,12 @@ docs/shots/g5/stage25_current_flecks.png.
 - A time series on the teest river showed the flow-map cross-fade thinning the flecks every half period → variance-
   preserving blend.
 - Fast water below the fall read busy with streaks → threshold a little higher with speed.
+
+## Stage 26: still-water texture (2026-11-23, ADR-086)
+User dropped the flecks on still water and chose broken reflections, ripple rings, floating debris and variation from
+below. Evidence docs/shots/g5/stage26_still_water.png.
+- Broken reflections did nothing visible at first: REFL_SCALE keeps reflections faint, so a sideways shift of a faint
+  reflection is invisible → the bands also modulate the reflection strength (strokes). Strokes from the per-pixel view
+  direction converged into rays → camera-relative strips.
+- Rings were nearly invisible on dark water → stronger crest slope and light.
+Remaining: rings are subtle in bright light; debris does not react to the wind or the cursor; no wind gusts on ponds.

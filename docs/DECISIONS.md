@@ -1495,3 +1495,23 @@ flecks out and back every 1.5 s); still water (< 0.02 m/s) drifts one copy slowl
 speed (streaks cover more water than dots). Rims, foam and falls are unchanged.
 **Evidence.** docs/shots/g5/stage25_current_flecks.png (pool below the big fall before | after; sloping stream before
 | after; still pond before | after).
+
+## ADR-086 Still-water texture: broken reflections, ripple rings, floating debris, variation from below (accepted, 2026-11-23)
+**Context.** User: "I don't like the flecks when there is little to no current — what are our other options?";
+chose (2) broken stylised reflections, (3) occasional ripple rings, (4) floating debris, (5) variation from below.
+**Decision.** Flecks (ADR-085) fade in only with a current (0.15-0.45 m/s). A `still` weight (current < 0.05-0.3
+m/s, flat water) gates the new texture. (2) `reflection_bands`: strips at equal horizontal distance from the camera
+(wider far away, wobbling with slow noise); each strip tilts the reflection normal sideways by its own drifting
+amount (reflected trunks and reeds break into staggered segments) and carries horizontal strokes that reflect 0.45-
+1.8 × the sky (our low-reflection water hid the shift alone; strokes built from the per-pixel view direction drew rays
+toward the vanishing point → camera-relative position). (3) `ripple_rings`: 3 m cells, each on its own 5-8 s cycle,
+a ring in ~45 % of cycles at a random centre, growing at 0.35 m/s for 3 s with two crests; the crest slope tilts the
+normal (it shows in the reflection) and catches a little light; faded before it aliases. (4) `water_debris`: leaves
+(golden, rust, olive, straw; pointed, a darker midrib) and petals (white, pink; round) on a jittered 0.9 m grid,
+~two thirds of the cells, on calm (< 0.25 m/s), foam-free water ≥ 25 cm deep and wet 0.6 m around; each wanders in
+its own small loop (never ashore), turns slowly and bobs; lit like the surface; motion vectors. (5) Floor: darker
+weedy patches and uneven silt anchored to the floor seen through the water; the body colour drifts ±11 % over the
+water's extent.
+**Cost.** Close pond (g5_water, low): water pass 8.3 → 9.5 ms GPU in the same session.
+**Evidence.** docs/shots/g5/stage26_still_water.png (close pond before | after; teest river before | after; pond
+low (no ring at that moment) | a ring at t = 2.2 s).

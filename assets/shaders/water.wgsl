@@ -210,6 +210,18 @@ fn vs(
         o.world = p;
         return o;
     }
+    if (extra.y >= 4.0) {
+        let p = debris_at(pos, normal, flow, t);
+        o.normal = vec3(0.0, 1.0, 0.0);
+        o.flow = flow;
+        o.aux = vec4(aux.rgb, normal.y);
+        let clip = frame.view_proj * vec4(p, 1.0);
+        o.cur = clip;
+        o.prev = frame.prev_view_proj * vec4(debris_at(pos, normal, flow, t - 1.0 / 60.0), 1.0);
+        o.clip = vec4(clip.xy + frame.jitter.xy * clip.w, clip.zw);
+        o.world = p;
+        return o;
+    }
     if (extra.y >= 3.0) {
         return splash_vs(pos, normal, flow, t);
     }
@@ -316,6 +328,85 @@ fn foam_pattern(across: f32, along: f32, steep: f32, t: f32) -> f32 {
     let qp = vec3(across * 1.8, along * 1.4, t * 0.4);
     let patches = vnoise3(qp) * 0.6 + vnoise3(qp * 2.2 + vec3(3.3, 7.7, 0.0)) * 0.4;
     return mix(patches, strands, smoothstep(0.1, 0.35, steep));
+}
+
+// ---- Still-water texture (ADR-086) ----
+
+// Ripple rings: now and then a ring expands and fades at a random spot, as if something touched the water. Cells of
+// 3 m; each cell runs its own 5-8 s cycle and holds a ring in ~45 % of cycles, at a random centre; a ring grows at
+// 0.35 m/s for 3 s (two crests). Returns [slope x, slope z, line]: the slope tilts the normal (it shows in the
+// reflection), the line is a faint light along the crest.
+fn ripple_rings(xz: vec2<f32>, t: f32, footprint: f32) -> vec3<f32> {
+    let cell = 3.0;
+    let c0 = floor(xz / cell);
+    var out = vec3(0.0);
+    for (var dj = -1; dj <= 1; dj++) {
+        for (var di = -1; di <= 1; di++) {
+            let c = c0 + vec2(f32(di), f32(dj));
+            let hc = fract(sin(dot(c, vec2(127.1, 311.7))) * 43758.5453);
+            let period = 5.0 + 3.0 * hc;
+            let cyc = floor(t / period + hc * 13.0);
+            let age = fract(t / period + hc * 13.0) * period;
+            let hk = fract(sin(dot(vec3(c, cyc), vec3(12.9898, 78.233, 37.719))) * 43758.5453);
+            if (hk > 0.45 || age > 3.0) { continue; }
+            let hx = fract(hk * 91.7);
+            let hy = fract(hk * 53.3 + 0.37);
+            let centre = (c + vec2(hx, hy)) * cell;
+            let d = xz - centre;
+            let dist = length(d);
+            let fade = (1.0 - age / 3.0) * (1.0 - age / 3.0) * smoothstep(0.0, 0.15, age);
+            for (var k = 0; k < 2; k++) {
+                let rad = 0.35 * age - f32(k) * 0.14;
+                if (rad <= 0.0) { continue; }
+                let x = (dist - rad) / 0.05;
+                let g = exp(-x * x);
+                let amp = fade * select(1.0, 0.55, k == 1);
+                // Radial slope of a gaussian crest (d/dr of exp(-x²) = −2x/w · exp(-x²)).
+                let dr = -2.0 * x * g * amp * 0.09;
+                out += vec3(d / max(dist, 1e-3) * dr, g * amp);
+            }
+        }
+    }
+    // Thin features fade before they alias.
+    return out * (1.0 - smoothstep(0.03, 0.08, footprint));
+}
+
+// Broken reflections: the reflection is split into wobbling horizontal bands (each a strip across the view, a little
+// wider far away), each shifted sideways by its own amount — reflected trunks, reeds and banks break into staggered
+// segments, the painterly look of a pond. The bands also carry horizontal strokes (long across the view, one band
+// thick) that reflect more or less of the sky: on our low-reflection water the shift alone did not show (ADR-086).
+// Returns [sideways tilt for the reflection normal, reflection strength × (0.45-1.8)].
+fn reflection_bands(p: vec3<f32>, v: vec3<f32>, dist: f32, t: f32) -> vec2<f32> {
+    // Bands are rings of equal horizontal distance from the camera (strips across the view); strokes run along them
+    // (noise long around the ring, thin across it). Built from the position relative to the camera: per-pixel view
+    // directions turned the strokes into rays toward the vanishing point.
+    let rel = p.xz - frame.camera_pos.xz;
+    let rh = length(rel);
+    let freq = 3.5 / (1.0 + dist * 0.06);
+    let bc = rh * freq + (vnoise3(vec3(p.xz * 0.4, t * 0.05)) - 0.5) * 1.4;
+    let bi = floor(bc);
+    let f = fract(bc);
+    let off = fract(sin(bi * 12.9898) * 43758.5453) - 0.5 + 0.35 * sin(t * 0.9 + bi * 1.7);
+    let off2 = fract(sin((bi + 1.0) * 12.9898) * 43758.5453) - 0.5 + 0.35 * sin(t * 0.9 + (bi + 1.0) * 1.7);
+    let stroke = smoothstep(0.42, 0.72, vnoise3(vec3(rel * (0.6 / (1.0 + rh * 0.08)), bc * 0.9 + t * 0.04)));
+    let edge = 1.0 - abs(2.0 * f - 1.0);
+    return vec2(mix(off, off2, smoothstep(0.8, 1.0, f)), mix(0.45, 1.8, stroke * smoothstep(0.0, 0.35, edge)));
+}
+
+// Floating debris (ADR-086): a leaf or petal lying on the water, wandering in its own small loop, turning slowly and
+// bobbing with the ripples. `normal` = [half length, variant, angle], `flow` = [corner, wander, phase].
+fn debris_at(pos: vec3<f32>, normal: vec3<f32>, flow: vec4<f32>, t: f32) -> vec3<f32> {
+    let ph = flow.w;
+    let o = vec2(sin(t * 0.07 + ph * 6.28), sin(t * 0.053 + ph * 11.0)) * flow.z;
+    let ang = normal.z + t * 0.06 * (ph - 0.5);
+    let ca = cos(ang);
+    let sa = sin(ang);
+    let size = normal.x;
+    // Leaves are long and narrow, petals round.
+    let l = vec2(flow.x * size * select(0.45, 1.0, normal.y > 0.5), flow.y * size);
+    let rot = vec2(l.x * ca - l.y * sa, l.x * sa + l.y * ca);
+    let bob = sin(t * 1.3 + ph * 20.0) * 0.003;
+    return pos + vec3(o.x + rot.x, bob, o.y + rot.y);
 }
 
 // Fleck field in a frame aligned with the current (ADR-085): stretched along it by the speed (dots on still water,
@@ -630,7 +721,11 @@ fn fs(i: VsOut) -> FsOut {
     let n_geo = normalize(i.normal);
     let speed = i.flow.z;
     let steep = 1.0 - n_geo.y;
-    let slope = flowing_slope(p.xz, i.flow.xy, speed, t, footprint) * (1.0 - smoothstep(0.3, 0.7, steep));
+    // Still-water texture weight (ADR-086): rings, banded reflections and debris belong to calm water.
+    let still = (1.0 - smoothstep(0.05, 0.3, speed)) * (1.0 - smoothstep(0.02, 0.08, steep));
+    var rings = vec3(0.0);
+    if (still > 0.001) { rings = ripple_rings(p.xz, t, footprint) * still; }
+    let slope = flowing_slope(p.xz, i.flow.xy, speed, t, footprint) * (1.0 - smoothstep(0.3, 0.7, steep)) + rings.xy;
     // Ripple normals flatten toward grazing views (a real surface's slopes hide each other there).
     // Ripples tilt the surface normal in its own frame (up on ponds; tilted on rapids and falls).
     let tx = normalize(vec3(1.0, 0.0, 0.0) - n_geo * n_geo.x);
@@ -640,6 +735,33 @@ fn fs(i: VsOut) -> FsOut {
     let sun = frame.sun_dir.xyz;
     let sun_rad = sky[9].rgb * frame.sun_color.rgb * frame.sun_color.w;
 
+    if (i.extra.y >= 4.0) {
+        // Floating leaf or petal: cut to its outline (a leaf narrows to both tips, a petal is round), a darker
+        // midrib on leaves, lit like the water's surface.
+        let q = i.flow.xy;
+        let petal = i.aux.w > 0.5;
+        if (petal) {
+            if (dot(q, q) > 1.0) { discard; }
+        } else {
+            // Pointed at both ends, widest a little toward the stem.
+            if (abs(q.x) > pow(max(1.0 - q.y * q.y, 0.0), 1.2) * (1.0 - 0.25 * q.y)) { discard; }
+        }
+        var shd: array<vec4<f32>, 9>;
+        for (var k = 0u; k < 9u; k++) { shd[k] = sky[k]; }
+        let amb_d = sh9_irradiance(shd, vec3(0.0, 1.0, 0.0)) * frame.params.w * frame.sun_color.w
+            * frame.ambient_tint.rgb;
+        let vis_d = surface_sun(p + vec3(0.0, 0.02, 0.0), noise);
+        let rib = select(1.0 - 0.3 * exp(-pow(q.x / 0.08, 2.0)), 1.0, petal);
+        var cd = i.aux.rgb * rib * (amb_d + sun_rad / PI * max(sun.y, 0.0) * vis_d + fill_light(frame, vec3(0.0, 1.0,
+            0.0)));
+        if (dbg == 0u || dbg == 5u) { cd = apply_haze(cd, p, sun, sun_rad); }
+        var od: FsOut;
+        od.color = vec4(cd, 1.0);
+        let cu = vec2(i.cur.x / i.cur.w * 0.5 + 0.5, 0.5 - i.cur.y / i.cur.w * 0.5);
+        let pu = vec2(i.prev.x / i.prev.w * 0.5 + 0.5, 0.5 - i.prev.y / i.prev.w * 0.5);
+        od.motion = vec4(pu - cu, 0.0, 0.0);
+        return od;
+    }
     if (i.extra.y > 0.5 && i.extra.y < 1.5) {
         return shade_fall(i, n_geo, v, noise, ground_d, sun, sun_rad);
     }
@@ -701,17 +823,28 @@ fn fs(i: VsOut) -> FsOut {
 
     // ---- Body: clear over the shallows (floor visible, tinted), deepening to green-teal. Moving water is more
     // opaque (stirred up), falls most. (Caustics removed: user, ADR-062.)
-    let floor_col = floor_rad * CLEAR_TINT;
-    let body_col = mix(SHALLOW, DEEP, smoothstep(0.15, 2.2, path)) * in_light;
+    // Variation from below (ADR-086): darker weedy patches and uneven silt on the floor (anchored to the floor), and
+    // the body's colour drifting a little over the water's extent.
+    let fw = floor_w.xz;
+    let weeds = smoothstep(0.5, 0.72, vnoise3(vec3(fw * 0.35, 1.3)) * 0.65 + vnoise3(vec3(fw * 1.1, 7.7)) * 0.35);
+    let silt = 0.82 + 0.3 * vnoise3(vec3(fw * 1.4, 4.2));
+    let floor_col = mix(floor_rad, floor_rad * vec3(0.42, 0.58, 0.36), weeds * 0.75 * smoothstep(0.05, 0.3, path))
+        * silt * CLEAR_TINT;
+    let body_col = mix(SHALLOW, DEEP, smoothstep(0.15, 2.2, path)) * in_light
+        * (0.88 + 0.22 * vnoise3(vec3(p.xz * 0.15, 9.1)));
     let opacity = max(smoothstep(0.0, CLEAR_PATH, path) * 0.92, smoothstep(0.3, 2.5, speed) * 0.85);
     let below = mix(floor_col, body_col, opacity);
 
     // ---- Reflection (toned down).
-    var r = reflect(-v, n);
+    let side = normalize(vec3(-v.z, 0.0, v.x) + vec3(1e-5, 0.0, 0.0));
+    let bands = reflection_bands(p, v, dist, t);
+    let n_refl = normalize(n + side * bands.x * 0.13 * still);
+    var r = reflect(-v, n_refl);
     r = normalize(vec3(r.x, max(r.y, 0.02), r.z));
     let refl = reflection(p + n * 0.02, r, noise, sun, sun_rad);
     let ndv = max(dot(n, v), 1e-3);
-    let fres = (F0 + (1.0 - F0) * pow(1.0 - ndv, 5.0)) * REFL_SCALE * smoothstep(0.0, 0.04, depth_v);
+    let fres = (F0 + (1.0 - F0) * pow(1.0 - ndv, 5.0)) * REFL_SCALE * smoothstep(0.0, 0.04, depth_v)
+        * mix(1.0, bands.y, still);
 
     // ---- Sun glint (GGX, Schlick Fresnel).
     let h = normalize(sun + v);
@@ -724,6 +857,8 @@ fn fs(i: VsOut) -> FsOut {
     let glint = sun_rad * d_ggx * fh / (4.0 * ndv) * step(1e-4, ndl) * vis * (1.0 - frame.night.y * 0.7) * 0.5;
 
     var color = below * (1.0 - fres) + refl * fres + glint;
+    // The rings' crests catch a little light.
+    color += (ambient + sun_rad / PI * vis * 0.3) * 0.4 * min(rings.z, 1.0) * smoothstep(0.03, 0.1, depth_v);
 
     // ---- White: rims along the waterline, sparkle flecks, whitewater on falls and below them. One crisp, flat-lit
     // white (cel edge), like the references.
@@ -742,9 +877,12 @@ fn fs(i: VsOut) -> FsOut {
     // Flecks: sparse specks, denser near the rim.
     let near_rim = 1.0 - smoothstep(RIM_DEPTH, RIM_DEPTH * 5.0, depth_v);
     let fleck_n = flecks(p.xz, i.flow.xy, speed, t);
+    // Only on a current (user: no flecks on still water, ADR-086).
+    let on_current = smoothstep(0.15, 0.45, speed);
     // Streaks cover more water than dots: a little sparser on a fast current.
     let fleck_thr = mix(0.8, 0.68, near_rim) + min(speed, 1.5) * 0.03;
-    w = max(w, smoothstep(fleck_thr, fleck_thr + 0.01, fleck_n) * (1.0 - smoothstep(0.08, 0.3, footprint)) * calm);
+    w = max(w, smoothstep(fleck_thr, fleck_thr + 0.01, fleck_n) * (1.0 - smoothstep(0.08, 0.3, footprint)) * calm
+        * on_current);
     // Whitewater (ADR-060/061): strands on falls, a solid foam mass at their foot, flecks drifting downstream.
     let foam_amt = clamp(max(i.flow.w, smoothstep(0.35, 0.8, steep)), 0.0, 1.0);
     if (foam_amt > 0.0) {

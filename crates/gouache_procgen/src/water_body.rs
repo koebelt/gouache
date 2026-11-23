@@ -1316,6 +1316,8 @@ pub fn bodies_mesh(hf: &Heightfield, bodies: &[WaterBody], mesh: &mut WaterMesh)
     // Opaque layers sort in the water depth; the translucent chutes of the surface draw first.
     emit_surface(hf, &hits, r, &inside, &found.under, &found.hidden, mesh);
     foam_clumps(hf, &hits, r, &inside, mesh);
+    // Leaves and petals floating on still water (ADR-086).
+    crate::water_debris::debris(hf, &hits, r, &wet, mesh);
     mesh.append(&falls);
 }
 

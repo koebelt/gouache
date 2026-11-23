@@ -10,6 +10,7 @@ pub mod terrain;
 pub mod tree;
 pub mod water;
 pub mod water_body;
+pub mod water_debris;
 pub mod water_plants;
 pub mod waterfall;
 
