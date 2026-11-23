@@ -233,35 +233,59 @@ fn build_blit(
     }))
 }
 
+/// The editor always runs a day (ADR-020): the look's time of day (a scene authored with a fixed sun starts at the
+/// moment that sun is where it was authored) and the clock that moves it on.
+fn start_day(mut look: Look) -> (Look, DayClock) {
+    let time = look.time.clone().unwrap_or_else(|| {
+        let d = TimeOfDay::default();
+        TimeOfDay::matching_sun(look.sun_azimuth_deg, look.sun_elevation_deg, d.day_of_year, d.latitude_deg)
+    });
+    let mut clock = DayClock::new(time.tod);
+    // GOUACHE_EDITOR_TOD=t starts paused at time t (smoke tests, screenshots).
+    if let Some(t) = std::env::var("GOUACHE_EDITOR_TOD").ok().and_then(|v| v.parse::<f32>().ok()) {
+        clock.running = false;
+        clock.set(t);
+    }
+    look.time = Some(TimeOfDay { tod: clock.target, ..time });
+    // GOUACHE_EDITOR_DAY=1..365 picks the day of year (season palette, ADR-031).
+    if let (Some(d), Some(t)) =
+        (std::env::var("GOUACHE_EDITOR_DAY").ok().and_then(|v| v.parse::<u16>().ok()), look.time.as_mut())
+    {
+        t.day_of_year = d.clamp(1, 365);
+    }
+    (look, clock)
+}
+
+/// Build the scene and install it in the renderer (meshes, SDF volume, trees, rocks, grass); returns the terrain.
+fn upload_world(ctx: &GpuContext, renderer: &mut Renderer, doc: &SceneDoc) -> gouache_procgen::Heightfield {
+    let hf = gouache_buildings::scene_build::terrain(doc);
+    let built = gouache_buildings::scene_build::build_with(doc, hf.clone());
+    let vol =
+        gouache_render::volume::build_volume(Some(&built.heightfield), &built.volume_meshes(), 0.5, 384);
+    renderer.set_scene(ctx, &built.meshes, &vol);
+    renderer.set_trees(ctx, &built.trees);
+    if let Some(rect) = gouache_buildings::scene_build::rock_rect(doc, &hf) {
+        let mask = hf.rock_grid(&doc.terrain.rocks);
+        renderer.set_rocks(ctx, rect, (hf.origin, hf.cell, hf.n as u32), &hf.h, &mask);
+    }
+    if doc.terrain.grass_field.enabled {
+        let field = hf.grass_grid(&doc.terrain, &doc.pads());
+        renderer.set_grass(
+            ctx,
+            (hf.origin, hf.cell, hf.n as u32),
+            &hf.h,
+            &field,
+            &hf.grass_attrs(&doc.terrain),
+        );
+    }
+    hf
+}
+
 impl EditorApp {
     fn start(&self, event_loop: &ActiveEventLoop) -> Result<Running> {
         let bm: Bookmark = load_json(&self.bookmark)?;
         let mut doc: SceneDoc = load_json(std::path::Path::new(&bm.scene))?;
-        let mut look = bm.look.clone().unwrap_or_else(|| doc.look.clone());
-        // The editor always runs a day (ADR-020). A scene authored with a fixed sun starts at the moment that sun is
-        // where it was authored; time moves on from there.
-        let time = look.time.clone().unwrap_or_else(|| {
-            let d = TimeOfDay::default();
-            TimeOfDay::matching_sun(
-                look.sun_azimuth_deg,
-                look.sun_elevation_deg,
-                d.day_of_year,
-                d.latitude_deg,
-            )
-        });
-        let mut clock = DayClock::new(time.tod);
-        // GOUACHE_EDITOR_TOD=t starts paused at time t (smoke tests, screenshots).
-        if let Some(t) = std::env::var("GOUACHE_EDITOR_TOD").ok().and_then(|v| v.parse::<f32>().ok()) {
-            clock.running = false;
-            clock.set(t);
-        }
-        look.time = Some(TimeOfDay { tod: clock.target, ..time });
-        // GOUACHE_EDITOR_DAY=1..365 picks the day of year (season palette, ADR-031).
-        if let (Some(d), Some(t)) =
-            (std::env::var("GOUACHE_EDITOR_DAY").ok().and_then(|v| v.parse::<u16>().ok()), look.time.as_mut())
-        {
-            t.day_of_year = d.clamp(1, 365);
-        }
+        let (look, clock) = start_day(bm.look.clone().unwrap_or_else(|| doc.look.clone()));
         doc.sync_season(&look);
         let window = Arc::new(
             event_loop
@@ -306,10 +330,6 @@ impl EditorApp {
         };
         surface.configure(&ctx.device, &config);
 
-        let hf = gouache_buildings::scene_build::terrain(&doc);
-        let built = gouache_buildings::scene_build::build_with(&doc, hf.clone());
-        let vol =
-            gouache_render::volume::build_volume(Some(&built.heightfield), &built.volume_meshes(), 0.5, 384);
         // Render scale (ADR-044): the scene renders at window × scale and the present pass upscales.
         let prefs_scale = prefs.render_scale;
         let (rw, rh) = scaled(w, h, prefs.render_scale);
@@ -321,22 +341,7 @@ impl EditorApp {
         if std::env::var("GOUACHE_EDITOR_PROFILE").is_ok_and(|v| v == "1") {
             renderer.set_profiling(&ctx, true);
         }
-        renderer.set_scene(&ctx, &built.meshes, &vol);
-        renderer.set_trees(&ctx, &built.trees);
-        if let Some(rect) = gouache_buildings::scene_build::rock_rect(&doc, &hf) {
-            let mask = hf.rock_grid(&doc.terrain.rocks);
-            renderer.set_rocks(&ctx, rect, (hf.origin, hf.cell, hf.n as u32), &hf.h, &mask);
-        }
-        if doc.terrain.grass_field.enabled {
-            let field = hf.grass_grid(&doc.terrain, &doc.pads());
-            renderer.set_grass(
-                &ctx,
-                (hf.origin, hf.cell, hf.n as u32),
-                &hf.h,
-                &field,
-                &hf.grass_attrs(&doc.terrain),
-            );
-        }
+        let hf = upload_world(&ctx, &mut renderer, &doc);
         let mut shaders = ShaderLibrary::new(ShaderLibrary::default_root());
         let blit = build_blit(&ctx.device, &mut shaders, format, "fs")?;
         let blit_soft = build_blit(&ctx.device, &mut shaders, format, "fs_soft")?;
@@ -601,6 +606,83 @@ impl Running {
         Ok(())
     }
 
+    /// Open a scene file as the world being edited.
+    fn open_world(&mut self, path: PathBuf) -> Result<()> {
+        let doc: SceneDoc = load_json(&path)?;
+        self.switch_world(doc, path);
+        Ok(())
+    }
+
+    /// Start a new world `name`: the current world's terrain settings on a fresh seed with nothing sculpted, planted
+    /// or built, saved next to the current scene so it can be reopened.
+    fn new_world(&mut self, name: &str) -> Result<()> {
+        let dir = self.scene_path.parent().map(PathBuf::from).unwrap_or_default();
+        let path = dir.join(format!("{name}.json"));
+        if path.exists() {
+            anyhow::bail!("{} already exists", path.display());
+        }
+        let cur = &self.sculptor.doc;
+        let seed = name
+            .bytes()
+            .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+        let mut doc = SceneDoc {
+            name: name.to_string(),
+            terrain: cur.terrain.clone(),
+            terrain_edits: Vec::new(),
+            features: Default::default(),
+            primitives: Vec::new(),
+            trees: Vec::new(),
+            look: cur.look.clone(),
+        };
+        doc.terrain.seed = (gouache_math::rng::hash_u64(seed) >> 32) as u32;
+        doc.look.wind = self.look.wind;
+        doc.look.time = self.look.time.clone();
+        std::fs::write(&path, serde_json::to_string_pretty(&doc)?)
+            .with_context(|| format!("saving {}", path.display()))?;
+        println!("new world {}", path.display());
+        self.switch_world(doc, path);
+        Ok(())
+    }
+
+    /// Replace the edited world: a fresh renderer (same settings) and sculptor; camera and render prefs stay.
+    fn switch_world(&mut self, mut doc: SceneDoc, path: PathBuf) {
+        let (look, clock) = start_day(doc.look.clone());
+        doc.sync_season(&look);
+        let (w, h) = (self.config.width, self.config.height);
+        let (rw, rh) = scaled(w, h, self.scale_now());
+        let output = (self.prefs.upscale == Upscale::Temporal && (rw, rh) != (w, h)).then_some((w, h));
+        let settings = RenderSettings {
+            width: rw,
+            height: rh,
+            quality: self.prefs.quality,
+            output,
+            ..Default::default()
+        };
+        let mut renderer = match Renderer::new(&self.ctx, settings) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("opening {}: {e:#}", path.display());
+                return;
+            }
+        };
+        renderer.set_view(self.view);
+        if self.profiling && !renderer.set_profiling(&self.ctx, true) {
+            self.profiling = false;
+        }
+        let hf = upload_world(&self.ctx, &mut renderer, &doc);
+        self.renderer = renderer;
+        let tool = self.sculptor.tool;
+        self.sculptor = Sculptor::new(doc, hf);
+        self.sculptor.set_tool(tool);
+        self.look = look;
+        self.clock = clock;
+        self.scene_path = path;
+        self.trees_growing = false;
+        self.edit_pressed = false;
+        self.window.set_title(&format!("Gouache — {}", self.scene_path.display()));
+        self.wake();
+    }
+
     /// Returns false when the smoke test is done.
     fn frame(&mut self) -> Result<bool> {
         if self.exit_after == Some(0) {
@@ -668,6 +750,16 @@ impl Running {
                     }
                 }
                 Action::RenderChanged => self.apply_render_prefs(),
+                Action::NewWorld(name) => {
+                    if let Err(e) = self.new_world(&name) {
+                        eprintln!("{e:#}");
+                    }
+                }
+                Action::OpenWorld(path) => {
+                    if let Err(e) = self.open_world(path) {
+                        eprintln!("{e:#}");
+                    }
+                }
             }
         }
         // Animated undo/redo: ease the changed heights in (rock inputs follow through `take_rock_rect`).

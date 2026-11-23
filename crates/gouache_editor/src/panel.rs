@@ -11,8 +11,12 @@ use gouache_render::ViewMode;
 use gouache_world::{DayClock, TimeOfDay, WindLook};
 
 /// What the user asked for this frame.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
+    /// Start a new world (scene file name, without extension) next to the current scene.
+    NewWorld(String),
+    /// Open an existing scene file.
+    OpenWorld(std::path::PathBuf),
     /// Undo the last stroke.
     Undo,
     /// Redo.
@@ -47,6 +51,8 @@ pub struct Panel {
     state: egui_winit::State,
     renderer: Renderer,
     paint: Option<(Vec<egui::ClippedPrimitive>, egui::TexturesDelta, f32)>,
+    /// Name typed for a new world.
+    new_name: String,
 }
 
 impl Panel {
@@ -65,7 +71,7 @@ impl Panel {
         // The default options carry msaa_samples = 0, which draws nothing into a single-sampled swapchain.
         let renderer =
             Renderer::new(device, format, RendererOptions { msaa_samples: 1, ..RendererOptions::default() });
-        Self { ctx, state, renderer, paint: None }
+        Self { ctx, state, renderer, paint: None, new_name: String::new() }
     }
 
     /// Feed a window event; returns true when egui consumed it (e.g. a click on the panel).
@@ -95,12 +101,15 @@ impl Panel {
     ) -> Vec<Action> {
         let mut actions = Vec::new();
         let input = self.state.take_egui_input(window);
+        let new_name = &mut self.new_name;
         let out = self.ctx.run_pass(input, |ctx| {
             egui::Window::new("Terrain")
                 .anchor(egui::Align2::LEFT_TOP, [12.0, 12.0])
                 .resizable(false)
                 .collapsible(true)
                 .show(ctx, |ui| {
+                    world_ui(ui, stats, new_name, &mut actions);
+                    ui.separator();
                     brush_ui(ui, sculptor, stats, &mut actions);
                     ui.separator();
                     time_ui(ui, time.0, time.1);
@@ -160,6 +169,46 @@ impl Panel {
             self.renderer.free_texture(id);
         }
     }
+}
+
+/// World menu: start a new world or open an existing scene from the current scene's folder.
+fn world_ui(ui: &mut egui::Ui, stats: &Stats, new_name: &mut String, actions: &mut Vec<Action>) {
+    let current = std::path::Path::new(&stats.scene);
+    let dir = current.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+    ui.horizontal(|ui| {
+        ui.label("World");
+        egui::ComboBox::from_id_salt("open_world")
+            .selected_text(current.file_stem().map_or_else(String::new, |s| s.to_string_lossy().into_owned()))
+            .show_ui(ui, |ui| {
+                let mut scenes: Vec<_> = std::fs::read_dir(dir)
+                    .map(|rd| {
+                        rd.filter_map(|e| e.ok().map(|e| e.path()))
+                            .filter(|p| p.extension().is_some_and(|x| x == "json"))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                scenes.sort();
+                for p in scenes {
+                    let name = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                    let selected = p.file_name() == current.file_name();
+                    if ui.selectable_label(selected, name).clicked() && !selected {
+                        actions.push(Action::OpenWorld(p));
+                    }
+                }
+            });
+    });
+    ui.horizontal(|ui| {
+        ui.add(egui::TextEdit::singleline(new_name).hint_text("new world name").desired_width(140.0));
+        let name = new_name.trim();
+        let valid = !name.is_empty()
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+            && !dir.join(format!("{name}.json")).exists();
+        if ui.add_enabled(valid, egui::Button::new("New")).clicked() {
+            actions.push(Action::NewWorld(name.to_string()));
+            new_name.clear();
+        }
+    });
+    ui.small("Switching worlds does not save the current one (Cmd/Ctrl+S).");
 }
 
 fn brush_ui(ui: &mut egui::Ui, s: &mut Sculptor, stats: &Stats, actions: &mut Vec<Action>) {
