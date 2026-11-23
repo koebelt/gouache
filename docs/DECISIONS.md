@@ -1613,3 +1613,12 @@ prouder one reaches 0.3 m past the bisector and rolls its rim over the other (el
 bisector and tucked under it. No joint gap (was 8 cm). Side walls are lit like any face (they were darkened to 45 %),
 and the drape's crack AO strip only dims to 0.85 (was 0.5): darkness comes from the sun shadow and screen-space AO.
 Evidence docs/shots/g2/rocks/cliff_boulders_adr089_am3.png (close and rim: am. 2 | am. 3).
+**Amendment 4 (2026-11-23, user: "I preferred the rocks before you touched them; just make them stand out more and
+remove the dark seams").** Back to the drape's rocks (ADR-015 am. 7 layout): cliff boulders are off by default
+(`TerrainSpec.rocks.boulders.enabled = false`; the generator, the cell clipping and the rock tool stay). The drape no
+longer paints joint darkness (vertex AO 1: joints read through geometry, sun shadow and screen-space AO). Relief grows
+with steepness: thickness, its clamp and the chamfer height × (1 + 2 (1 − n.y)) — up to 3× on a vertical face — and the
+chamfer is narrower (≥ 8 samples along the surface, was 14). Limit: on near-vertical faces the x/z grid still has ~0.5 m
+per row up the face, so low cliff faces look smeared in grazing light.
+Evidence docs/shots/g2/rocks/drape_relief_adr089_am4.png (test2 before any change | now | sunlit face; g2_rocks
+before | now).

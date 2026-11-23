@@ -64,7 +64,8 @@ pub struct BoulderSpec {
 impl Default for BoulderSpec {
     fn default() -> Self {
         Self {
-            enabled: true,
+            // Off by default (ADR-089 am. 4: the user prefers the drape's rocks with more relief).
+            enabled: false,
             slope_deg: [50.0, 60.0],
             size: [8.0, 14.0],
             protrude: [0.25, 1.0],

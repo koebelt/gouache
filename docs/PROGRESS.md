@@ -80,8 +80,9 @@ _Last updated: 2026-11-23 (G5: falls as bodies of water, ADR-080)._ Resume: read
 - Done (2026-11-23, ADR-089, user on test2): cliff relief from boulder meshes (`gouache_procgen::boulder`: chunky
   faceted blocks stacked over faces steeper than 50-60°, drape underneath), narrow metre-wide drape joints (no dark
   band where rocks merge), rock tool (key B: place, edit gizmo, size/height/turn/new shape, undo; `SceneDoc.rocks`).
-  Evidence docs/shots/g2/rocks/cliff_boulders_adr089.png, rock_tool_adr089.png. Next: live cliff boulders while
-  sculpting, rocks in grass cover / tree site rules, LOOKDEV_G2 top-5 (masonry rows on round plateaus, rim crenels).
+  Amendment 4 (user): cliff boulders off by default; the drape's rocks get steepness-scaled relief and no painted
+  joint darkness (docs/shots/g2/rocks/drape_relief_adr089_am4.png). Next: smeared low cliff faces (x/z grid
+  resolution on near-vertical faces), rocks in grass cover / tree site rules.
 - Not yet: spawner exclusions (no grass/plant/pebble/tree spawners exist: G3/G4 must call `is_rock`); drape cost
   (tile LOD); LOOKDEV top-5 after columns (deep narrow joints, crisp planar faces, two-scale cells).
 

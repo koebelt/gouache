@@ -220,13 +220,16 @@ fn rock_point(xz: vec2<f32>) -> RockPoint {
     var face = na + horiz * ru.form.y;
     let tj = vec3(h01(hash_u32(c.id ^ 0x85ebca6bu)), h01(hash_u32(c.id ^ 0xc2b2ae35u)), h01(hash_u32(c.id ^ 0x27d4eb2fu)));
     face = normalize(face + (tj - 0.5) * 2.0 * ru.form.x);
-    let thick = mix(ru.shape.x, ru.shape.y, r);
+    // Relief grows with steepness (ADR-089 am. 4): up to 3x on a vertical face, so rocks stand out of cliffs and their
+    // joints are real grooves that catch shadow (no painted joint darkness).
+    let steep = 1.0 + 2.0 * (1.0 - clamp(n.y, 0.0, 1.0));
+    let thick = mix(ru.shape.x, ru.shape.y, r) * steep;
     let plane = dot(a + na * thick - p, face) / max(dot(n, face), 0.35);
     // Kept between a floor (never dips under the ground: no holes) and a cap (no fins where the hill flattens).
-    let top = clamp(plane + ru.cells.w * vnoise3(p * 0.6, 51u), 0.4 * ru.shape.x, 1.4 * ru.shape.y);
+    let top = clamp(plane + ru.cells.w * vnoise3(p * 0.6, 51u), 0.4 * ru.shape.x * steep, 1.4 * ru.shape.y * steep);
     // Chamfer: distance to the rock boundary minus half the joint. On steep ground one grid
     // step spans 1/n.y metres of surface: the chamfer never gets narrower than ~5 samples (no stair-step rims).
-    let rim = 0.5 * max(ru.shape.w, 14.0 * ru.rgrid.z / max(n.y, 0.15));
+    let rim = 0.5 * max(ru.shape.w, 8.0 * ru.rgrid.z / max(n.y, 0.15));
     let cleft = max(vnoise3(p * 0.12, 61u), 0.0);
     let gap = mix(ru.gap.x, ru.gap.y, cleft * cleft);
     // Chipped outlines: the boundary distance wobbles at two scales, so edges are irregular rather than smooth curves.
@@ -236,7 +239,7 @@ fn rock_point(xz: vec2<f32>) -> RockPoint {
     // along joints): smooth max(edge, 0).
     let kv = 3.0 * ru.rgrid.z / max(n.y, 0.15);
     let e_pos = 0.5 * (edge + sqrt(edge * edge + kv * kv)) - 0.5 * kv;
-    let chamfer = -ru.shape.z + max(e_pos, 0.0) / rim * (ru.shape.y + ru.shape.z);
+    let chamfer = -ru.shape.z + max(e_pos, 0.0) / rim * (ru.shape.y * steep + ru.shape.z);
     // Dings on the faces: dents and bumps at two scales plus sharp fracture creases (ridged noise), fading out
     // toward the chamfer so they never cut through a joint.
     let dent = 0.6 * vnoise3(p * 0.8, 81u) + 0.4 * vnoise3(p * 1.9, 83u);
