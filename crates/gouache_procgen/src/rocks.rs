@@ -178,7 +178,9 @@ impl TerrainFeatures {
         }
         for r in &self.bodies {
             let Some(hit) = r.nearest(x, z, shore_width) else { continue };
-            if hit.dist < hit.radius {
+            // Inside the banks only (the course's side banks are read at 0.75 R): ground below the level beyond them,
+            // down a hillside, is not under this water (ADR-067).
+            if hit.dist < hit.radius * 0.75 {
                 depth = depth.max(hit.surface - h);
             }
             let d = hit.dist - hit.radius * crate::water_body::WATER_FRACTION;

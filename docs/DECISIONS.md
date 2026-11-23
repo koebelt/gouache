@@ -1183,3 +1183,20 @@ banks all round at 1.4 R. Test `a_wide_meandering_river_on_a_hillside_has_no_fal
 meandering course, 4 % along / 8 % across, bumps: fails at 0.30 m with the ADR-065 layout, passes < 0.12 m). Scene
 `g5_wide` + bookmarks `g5_wide`, `g5_wide_close`.
 **Evidence.** docs/shots/g5/stage7_no_stairs.png (two wide rivers | close | plateau fall still forms).
+
+## ADR-067 Surface parallel to the ground without "never climbs" pools; water drawn only where it reaches (accepted, 2026-11-23)
+**Context.** User after ADR-066: "for me the issue persists" (staircase on rivers). The editor's own profile for a
+hillside stroke had no steps, but a sweep of 40 hand-drawn-style 8 m courses on g2_base showed 30-70 % of every river
+*still*: the two-sided running minimum ("water never climbs") held the level flat behind each gentle hump of the
+smoothed ground and let it descend after it — still pools (lily pads) separated by sloped sections, which reads as
+a staircase. Separately, the surface was drawn over a fixed 0.8 R footprint at the river's level, so on a hillside it
+could show beyond the downhill bank, cut by straight edges.
+**Decision.** (1) The running minimum is gone: the surface is the centreline ground (median-filtered) smoothed with
+σ = max(R, 2 m) between fall edges, a freeboard below it, capped by the smoothed side banks — parallel to the ground,
+the local angle sets the current (water may rise gently over a small hump, a stylised choice: the user asked for a
+surface parallel to the ground). Still water now only where the ground is flat (sweep: 0-20 %, no steps > 0.05 m).
+Falls unchanged (FALL_SLOPE). (2) The drawn surface is a flood fill from the course through samples whose ground is
+below the surface, within 0.8 R: water never jumps a bank. Masks (wet/silt) and plants are limited to 0.75 R (inside
+the side banks). Test `gentle_humps_do_not_make_still_pools` (fails on the ADR-066 layout: 10 of 61 points still).
+**Evidence.** docs/shots/g5/stage8_parallel_no_pools.png (hillside 8 m stroke from the editor | two wide rivers |
+plateau fall).

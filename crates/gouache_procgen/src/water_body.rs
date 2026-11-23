@@ -246,7 +246,8 @@ impl WaterBody {
             .collect();
         let cut: Vec<bool> =
             (0..m.saturating_sub(1)).map(|i| (med[i] - med[i + 1]).abs() > FALL_SLOPE * STEP).collect();
-        let sigma = (0.5 * radius).max(1.0) / STEP;
+        // Wide enough that bumps a few metres long vanish (they made pools behind them).
+        let sigma = radius.max(2.0) / STEP;
         let reach = (2.5 * sigma).ceil() as usize;
         let smooth_seg = |v: &[f32]| -> Vec<f32> {
             (0..m)
@@ -273,20 +274,10 @@ impl WaterBody {
         let ss = smooth_seg(&side);
         // Parallel to the ground, a freeboard below it, and at least half a freeboard below the lower side bank.
         let smooth: Vec<f32> = (0..m).map(|i| (sc[i] - free).min(ss[i] - 0.5 * free)).collect();
-        // Water never climbs: each point holds the higher of the running minima from the two ends — on a slope that
-        // is the (smoothed) ground itself, in a valley both sides descend to the bottom, behind a hump it pools.
-        let mut fwd = vec![0.0; m];
-        let mut run = f32::INFINITY;
-        for i in 0..m {
-            run = run.min(smooth[i]);
-            fwd[i] = run;
-        }
-        let mut s = vec![0.0; m];
-        run = f32::INFINITY;
-        for i in (0..m).rev() {
-            run = run.min(smooth[i]);
-            s[i] = run.max(fwd[i]);
-        }
+        // No "water never climbs" pass (ADR-067): it held the level flat behind every gentle hump and released it
+        // downstream — still pools (lily pads) and sloped steps, a staircase. The surface stays parallel to the
+        // smoothed ground; small humps vanish in the smoothing, and the local angle sets the current.
+        let s = smooth;
         // Flow: toward the lower neighbour; speed from the slope (still below STILL_SLOPE).
         let mut dir = vec![[0.0f32; 2]; m];
         let mut speed = vec![0.0f32; m];
@@ -560,7 +551,44 @@ pub fn bodies_mesh(hf: &Heightfield, bodies: &[WaterBody], mesh: &mut WaterMesh)
     }
     // The surface spans the water width plus a margin the banks hide (not the whole carve: at a fall the sheet would
     // stand in front of the cliff at the sides).
-    let inside = |hit: &Option<WaterHit>| hit.is_some_and(|h| h.dist <= h.radius * 0.8);
+    // Where the water actually is (ADR-067): flood outward from the course through samples whose ground is below the
+    // surface, within 0.8 R. Water never jumps a bank: a wide river along a hillside does not reappear on the slope
+    // beyond its downhill bank (the fixed-width footprint drew a flat sheet there, cut by straight edges — the
+    // "staircase" seen from above).
+    let wet = {
+        let mut wet = vec![false; w * h];
+        let mut queue = std::collections::VecDeque::new();
+        let ground = |i: usize, j: usize| hf.h[(r.z0 + j) * hf.n + (r.x0 + i)];
+        let floodable = |k: usize, i: usize, j: usize| {
+            hits[k].is_some_and(|hit| hit.dist <= hit.radius * 0.8 && ground(i, j) < hit.surface + 0.02)
+        };
+        for j in 0..h {
+            for i in 0..w {
+                let k = j * w + i;
+                // Seeds: samples on (or beside) the course itself.
+                if hits[k].is_some_and(|hit| hit.dist <= hf.cell * 1.5) && floodable(k, i, j) {
+                    wet[k] = true;
+                    queue.push_back((i, j));
+                }
+            }
+        }
+        while let Some((i, j)) = queue.pop_front() {
+            for (di, dj) in [(-1isize, 0isize), (1, 0), (0, -1), (0, 1)] {
+                let (ni, nj) = (i as isize + di, j as isize + dj);
+                if ni < 0 || nj < 0 || ni >= w as isize || nj >= h as isize {
+                    continue;
+                }
+                let (ni, nj) = (ni as usize, nj as usize);
+                let k = nj * w + ni;
+                if !wet[k] && floodable(k, ni, nj) {
+                    wet[k] = true;
+                    queue.push_back((ni, nj));
+                }
+            }
+        }
+        wet
+    };
+    let inside = |k: usize| wet[k];
     let mut vid = vec![u32::MAX; w * h];
     let y = |i: usize, j: usize| hits[j * w + i].map(|h| h.surface);
     for j in 0..h {
@@ -568,7 +596,7 @@ pub fn bodies_mesh(hf: &Heightfield, bodies: &[WaterBody], mesh: &mut WaterMesh)
             let Some(hit) = hits[j * w + i] else { continue };
             // Only vertices of cells that touch the footprint.
             let near = (j.saturating_sub(1)..=(j + 1).min(h - 1))
-                .any(|jj| (i.saturating_sub(1)..=(i + 1).min(w - 1)).any(|ii| inside(&hits[jj * w + ii])));
+                .any(|jj| (i.saturating_sub(1)..=(i + 1).min(w - 1)).any(|ii| inside(jj * w + ii)));
             if !near {
                 continue;
             }
@@ -592,9 +620,8 @@ pub fn bodies_mesh(hf: &Heightfield, bodies: &[WaterBody], mesh: &mut WaterMesh)
             if q.contains(&u32::MAX) {
                 continue;
             }
-            let touches = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)]
-                .iter()
-                .any(|&(a, b)| inside(&hits[b * w + a]));
+            let touches =
+                [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)].iter().any(|&(a, b)| inside(b * w + a));
             if touches {
                 mesh.indices.extend_from_slice(&[q[0], q[3], q[2], q[0], q[2], q[1]]);
             }
@@ -673,6 +700,17 @@ mod tests {
         let max_step = s.windows(2).map(|w| (w[0] - w[1]).abs()).fold(0.0, f32::max);
         assert!(max_step < 0.12, "false fall: {max_step}");
         assert!(b.foam.iter().all(|&f| f < 0.3));
+    }
+
+    #[test]
+    fn gentle_humps_do_not_make_still_pools() {
+        // 3 % slope with 0.25 m humps ~6 m long: the running minimum held still pools behind each one.
+        let hf = field(|x, _| -0.03 * x + 0.25 * (x * 1.05).sin().max(0.0));
+        let b = WaterBody::layout(&hf, &[[-15.0, 0.0], [15.0, 0.0]], 4.0, 1.0, 0.3).unwrap();
+        let still = b.speed.iter().filter(|&&v| v < SLOW_SPEED).count();
+        assert!(still * 10 < b.speed.len(), "{still} of {} still", b.speed.len());
+        let max_step = b.points.windows(2).map(|w| (w[0][1] - w[1][1]).abs()).fold(0.0, f32::max);
+        assert!(max_step < 0.1, "{max_step}");
     }
 
     #[test]

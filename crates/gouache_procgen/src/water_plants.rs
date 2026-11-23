@@ -155,7 +155,7 @@ pub fn water_plants(hf: &Heightfield) -> MeshData {
             let x = (i as f32 + h01(h, 2)) * LATTICE;
             let z = (j as f32 + h01(h, 3)) * LATTICE;
             let Some(hit) = crate::water_body::merged_hit(bodies, x, z, 0.0) else { continue };
-            if hit.dist > hit.radius || hit.speed >= FAST_SPEED || hit.foam > 0.3 {
+            if hit.dist > hit.radius * 0.75 || hit.speed >= FAST_SPEED || hit.foam > 0.3 {
                 continue;
             }
             let g = hf.sample(x, z);
