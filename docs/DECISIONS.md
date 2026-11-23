@@ -1515,3 +1515,19 @@ water's extent.
 **Cost.** Close pond (g5_water, low): water pass 8.3 → 9.5 ms GPU in the same session.
 **Evidence.** docs/shots/g5/stage26_still_water.png (close pond before | after; teest river before | after; pond
 low (no ring at that moment) | a ring at t = 2.2 s).
+
+## ADR-087 Long falls down sloping faces stay one body (accepted, 2026-11-23)
+**Context.** User (scene test2, a ~45 m raised mound with a river over it): "on very long waterfalls they break into
+2 pieces instead of forming one long waterfall". Causes: (1) the pool below a fall was looked for only 10 m ahead and
+streams flew at most 12 m: the mound's 3:1 face spans ~14 m, so the "pool" was a point on the face at 15 m and the
+body ended mid-air, the lower face becoming a second body; (2) a stream sliding down a sloping face counted as in its
+pool as soon as it dipped under that face's own water level; (3) the rule "let go of support dropping away steeper
+than 45°" also let a falling stream pass through a sloping face from behind it (hidden inside the rock).
+**Decision.** Reach 40 m for the pool search and the streams' flight. In the pool only where the water is flat (level
+change < 0.12 m over 0.3 m). A stream that ends up inside a steep face is moved out to its surface, keeping its fall;
+that surface includes the rock standing up to 0.85 m proud of the terrain along the face's normal (vertical offset ×
+√(1 + slope²), ≤ 3 m) — the only place the clearance applies. A first attempt changed the support at the lip and on
+the river for every fall (clearance everywhere, river support only where level): it reshaped the existing short falls
+(wider, off their rock, strands lost) and was reverted to this targeted change.
+**Test.** `a_tall_sloping_face_is_one_body_to_its_foot` (fails before: the body stopped 21 m up a 30 m face).
+**Evidence.** docs/shots/g5/stage27_long_falls.png (test2 before | after, two views; g5_falls and teest unchanged).

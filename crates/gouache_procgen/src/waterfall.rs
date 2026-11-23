@@ -26,6 +26,12 @@ const ROW: f32 = 0.1;
 const H0: f32 = 0.2;
 /// Segments of each rounded side (half circle).
 const CAP: usize = 6;
+/// How far a fall may reach horizontally (m): its pool is looked for and its streams fly this far (a 10-12 m limit
+/// cut a 40 m fall down a sloping face in two, ADR-087).
+const REACH: f32 = 40.0;
+/// How far out a body sliding down a steep (rocky) face is held from the terrain, along the face's normal (m): the
+/// rock surface stands up to ~0.85 m proud (ADR-087).
+const ROCK_CLEAR: f32 = 0.85;
 /// Gravity (m/s²).
 const G: f32 = 9.81;
 /// How far upstream of the face a stream starts (m, longest first where the river allows): the body lies on the
@@ -90,6 +96,11 @@ fn level_at(hf: &Heightfield, hits: &[Option<WaterHit>], r: DirtyRect, x: f32, z
     }
 }
 
+fn smooth01(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 /// Half thickness of a stream moving at `speed` after leaving the lip at `v0` down a fall of `drop` m: continuity
 /// thins it as it accelerates (∝ v0 / v), held back to a stylised ≥ 55 % so the body keeps its volume to the foot;
 /// small steps (cascades) carry thinner water than a cliff (a full-size body on a 0.8 m step read as a pipe).
@@ -115,7 +126,7 @@ fn throw(
     // lowest water ahead: on a cascade that is several steps down).
     let mut foot = lip;
     let mut flat = 0.0f32;
-    for k in 1..=100 {
+    for k in 1..=(REACH * 10.0) as usize {
         let [x, z] = at(k as f32 * 0.1);
         let Some(l) = level_at(hf, hits, r, x, z) else { continue };
         if l < foot - 0.02 {
@@ -142,13 +153,23 @@ fn throw(
             _ => (hf.sample(x, z) + h * 0.9, false),
         }
     };
+    // The surface of a steep face a stream must stay in front of (ADR-087): the ground plus the rock standing up to
+    // ~0.85 m proud of it, measured along the face's normal (vertical offset × √(1 + slope²), capped).
+    let face_at = |a: f32, h: f32| -> f32 {
+        let [x, z] = at(a);
+        let [xb, zb] = at(a - 0.15);
+        let [xf, zf] = at(a + 0.15);
+        let sl = (hf.sample(xb, zb) - hf.sample(xf, zf)).abs() / 0.3;
+        let clear = ROCK_CLEAR * smooth01(0.6, 1.2, sl) * (1.0 + sl * sl).sqrt();
+        hf.sample(x, z) + h * 0.9 + clear.min(3.0)
+    };
     let dt = 0.004;
     let h_lip = half_thickness(v0, v0, drop);
     let (mut a, mut y, mut va, mut vy, mut t) = (0.0f32, lip - h_lip - UNDER, v0, 0.0f32, 0.0f32);
     let mut path = vec![[a, y, t, v0]];
     let mut since = 0.0f32;
     let (mut len, mut dep) = (0.0f32, 0.0f32);
-    for _ in 0..1500 {
+    for _ in 0..4000 {
         let speed = va.hypot(vy);
         let h = half_thickness(v0, speed, drop);
         vy -= G * dt;
@@ -159,7 +180,16 @@ fn throw(
         // Held up where the support is above the next step, unless it drops away steeper than 45°: there the water
         // leaves it and falls freely (redirecting the speed down a cliff-edge ramp made it slide down the rock).
         let held = ny < s && slope > -1.0;
-        let (na, ny) = if held {
+        // Inside a steep face (the support drops away faster than 45° but the stream is under it — it reached a
+        // sloping face below the lip): the face is a wall. The stream moves out to its surface, in front of the rock,
+        // keeping its fall (it passed through the face and was hidden by the rock, ADR-087).
+        let (na, ny) = if ny < s && !held {
+            let mut a2 = na;
+            while face_at(a2, h) > ny && a2 < na + 3.0 {
+                a2 += 0.02;
+            }
+            (a2, ny)
+        } else if held {
             // Held up: move along the support's slope at the same speed.
             let l = (1.0 + slope * slope).sqrt();
             let sp = va.hypot(vy);
@@ -191,12 +221,19 @@ fn throw(
             let fz = ((z - hf.origin[1]) / hf.cell).round() as isize - r.z0 as isize;
             let (w, hh) = ((r.x1 - r.x0 + 1) as isize, (r.z1 - r.z0 + 1) as isize);
             let dry = held && (fx < 0 || fz < 0 || fx >= w || fz >= hh || !wet[(fz * w + fx) as usize]);
-            let submerged = level_at(hf, hits, r, x, z).is_some_and(|l| l < lip - 0.5 && y < l - h * 0.5);
+            // In the pool only where the water is flat: a stream sliding down a sloping face runs under that face's
+            // own water level and stopped there, half way down (ADR-087).
+            let [x2, z2] = at(a + 0.3);
+            let flat = level_at(hf, hits, r, x, z)
+                .zip(level_at(hf, hits, r, x2, z2))
+                .is_some_and(|(l, l2)| (l - l2).abs() < 0.12);
+            let submerged =
+                flat && level_at(hf, hits, r, x, z).is_some_and(|l| l < lip - 0.5 && y < l - h * 0.5);
             if dry || submerged {
                 break;
             }
         }
-        if y + h < foot - 0.1 || a > 12.0 {
+        if y + h < foot - 0.1 || a > REACH {
             break;
         }
     }
@@ -708,6 +745,37 @@ mod tests {
             let (a, b) = ys.fold((f32::MAX, f32::MIN), |(a, b), y| (a.min(y), b.max(y)));
             assert!(b - a < 1.0, "surface triangle spans {a}..{b}");
         }
+    }
+
+    #[test]
+    fn a_tall_sloping_face_is_one_body_to_its_foot() {
+        // A 30 m mound whose face slopes 3:1 (spans 10 m horizontally): the pool was looked for only 10 m ahead and
+        // a sliding stream stopped under the face's own water, so the fall broke in two (ADR-087).
+        let mut hf = Heightfield::flat(241, 0.25, [-30.0, -30.0]);
+        let n = hf.n;
+        for z in 0..n {
+            for x in 0..n {
+                let wx = hf.origin[0] + x as f32 * hf.cell;
+                hf.h[z * n + x] = (30.0 - 3.0 * wx.max(0.0)).max(0.0) - 0.02 * wx;
+            }
+        }
+        let mut b = WaterBody::layout(&hf, &[[-15.0, 0.0], [25.0, 0.0]], 2.0, 0.8, 0.3).unwrap();
+        hf.carve_body(&b);
+        b.build_lookup(&hf);
+        hf.features.bodies.push(b);
+        let mut m = WaterMesh::default();
+        bodies_mesh(&hf, &hf.features.bodies, &mut m);
+        let ys: Vec<f32> = (0..m.positions.len())
+            .filter(|&i| m.extra[i][1] == KIND_FALL)
+            .map(|i| m.positions[i][1])
+            .collect();
+        let (lo, hi) = ys.iter().fold((f32::MAX, f32::MIN), |(a, b), &y| (a.min(y), b.max(y)));
+        assert!(hi > 28.0 && lo < 3.0, "one body from the lip to the foot: {lo}..{hi}");
+        // Only one body: its rings are contiguous in height (no gap of more than 2 m between successive vertices).
+        let mut sorted = ys.clone();
+        sorted.sort_by(f32::total_cmp);
+        let gap = sorted.windows(2).map(|w| w[1] - w[0]).fold(0.0, f32::max);
+        assert!(gap < 2.0, "a gap of {gap} m in the fall");
     }
 
     #[test]

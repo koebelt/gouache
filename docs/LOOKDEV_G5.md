@@ -138,3 +138,13 @@ below. Evidence docs/shots/g5/stage26_still_water.png.
   direction converged into rays → camera-relative strips.
 - Rings were nearly invisible on dark water → stronger crest slope and light.
 Remaining: rings are subtle in bright light; debris does not react to the wind or the cursor; no wind gusts on ponds.
+
+## Stage 27: long falls stay whole (2026-11-23, ADR-087)
+User scene test2 (a ~45 m mound): the fall broke in two. Evidence docs/shots/g5/stage27_long_falls.png.
+- Printing each stream's lip, pool and length showed pools at 6-20 m on a 47 m fall; a water/ground profile along one
+  stream showed the pool search ending 10 m out, on the face.
+- With the reach fixed the body ran down the face but vanished into the rock (sliding 16 cm above the terrain, the
+  rock stands up to 0.85 m proud) and, once falling, passed behind the sloping face.
+- Applying rock clearance to every fall's support regressed short falls (bulging, strands lost) → only for streams
+  that end up inside a steep face.
+Remaining: a slight kink where the water meets the face below the lip.
