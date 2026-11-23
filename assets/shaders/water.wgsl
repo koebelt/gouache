@@ -138,21 +138,46 @@ fn foam_pattern(across: f32, along: f32, steep: f32, t: f32) -> f32 {
     return mix(patches, strands, smoothstep(0.1, 0.35, steep));
 }
 
+// Strands on a falling sheet (ADR-072): oriented by gravity, not by the flow vector (which is noisy on a cliff and
+// bent the strands into shapes). `across` runs horizontally along the face, the pattern scrolls straight down and is
+// stretched ~25× along the fall, so every strand is a vertical line to the bottom.
+fn fall_strands(p: vec3<f32>, n: vec3<f32>, t: f32) -> f32 {
+    // Horizontal position along the face from a fixed world axis (the face's own tangent wobbles with the mesh
+    // normal, and multiplied by world coordinates that wobble bent the strands); two axes cross-faded by the face's
+    // orientation.
+    let nh = abs(n.xz);
+    let w = smoothstep(-0.15, 0.15, nh.x - nh.y);
+    let s = mix(strand_profile(p.x, p.y, t), strand_profile(p.z, p.y, t), w);
+    return s;
+}
+
+// Strands as a function of one horizontal coordinate (exactly vertical edges), each strand's brightness drifting
+// slowly down the sheet.
+fn strand_profile(across: f32, y: f32, t: f32) -> f32 {
+    let a = vnoise3(vec3(across * 4.0, 0.0, t * 0.15));
+    let b = vnoise3(vec3(across * 9.0 + 3.1, 0.0, t * 0.2 + 1.7));
+    let c = vnoise3(vec3(across * 19.0 + 7.3, 0.0, 4.1));
+    // A soft wave travelling down each strand (its brightness varies, its edges stay vertical).
+    let pulse = 0.08 * sin((y + 3.5 * t) * 1.3 + across * 2.0);
+    return a * 0.5 + b * 0.3 + c * 0.2 + pulse;
+}
+
 // Whitewater 0..1 on a fall or below it, scrolling downstream. Constant coordinate factors (an interpolated
 // steepness scaling them warped the pattern into chevrons) and two layers restarting half a period apart (speed
-// varies along the river: a single scroll by speed × t would shear without bound).
-fn streaks(p: vec3<f32>, flow: vec2<f32>, speed: f32, steep: f32, t: f32) -> f32 {
+// varies along the river: a single scroll by speed × t would shear without bound). Falling sheets use
+// `fall_strands`.
+fn streaks(p: vec3<f32>, flow: vec2<f32>, speed: f32, steep: f32, t: f32, n: vec3<f32>) -> f32 {
     let d = select(vec2(1.0, 0.0), normalize(flow), length(flow) > 1e-3);
     let across = dot(p.xz, vec2(-d.y, d.x));
-    // Downstream: horizontal distance plus the height fallen.
-    let along = dot(p.xz, d) - p.y * 1.5;
+    let along = dot(p.xz, d);
     let period = 2.0;
     let ph0 = fract(t / period);
     let ph1 = fract(t / period + 0.5);
     let w0 = 1.0 - abs(2.0 * ph0 - 1.0);
-    let a = foam_pattern(across, along - speed * ph0 * period, steep, t);
-    let b = foam_pattern(across + 9.7, along - speed * ph1 * period, steep, t);
-    return a * w0 + b * (1.0 - w0);
+    let a = foam_pattern(across, along - speed * ph0 * period, 0.0, t);
+    let b = foam_pattern(across + 9.7, along - speed * ph1 * period, 0.0, t);
+    let flat = a * w0 + b * (1.0 - w0);
+    return mix(flat, fall_strands(p, n, t), smoothstep(0.1, 0.3, steep));
 }
 
 // Sun visibility at the surface: four compare taps on the scene cascade (soft enough for a glint and the water's
@@ -350,7 +375,7 @@ fn fs(i: VsOut) -> FsOut {
     // Whitewater (ADR-060/061): strands on falls, a solid foam mass at their foot, flecks drifting downstream.
     let foam_amt = clamp(max(i.flow.w, smoothstep(0.35, 0.8, steep)), 0.0, 1.0);
     if (foam_amt > 0.0) {
-        let st = streaks(p, i.flow.xy, speed, steep, t);
+        let st = streaks(p, i.flow.xy, speed, steep, t, n_geo);
         // Falling sheet from ~30° (a chute) up; flatter water with foam is the foot or the flecks downstream.
         let fall = smoothstep(0.1, 0.3, steep);
         // Coverage: about half on a falling sheet (blue between the strands), almost all at the foot (foam ~1),

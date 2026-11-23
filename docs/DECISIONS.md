@@ -1277,3 +1277,14 @@ pools (bed ×1.6) where the level fell > 0.6 m within 2 m. Carving reads the sam
 resampled from it. The per-body course blur is removed; the cross-body join blend no longer crosses a cliff (> 1 m
 between bodies). Test `a_stroke_scribbled_across_a_cliff_is_one_fall_whatever_the_order` (fails on ADR-070).
 **Evidence.** docs/shots/g5/stage12_spatial_water.png (teest cliff | g2_base ×2 | cascade | plateau fall | pond).
+
+## ADR-072 Waterfall strands fall straight down (accepted, 2026-11-23)
+**Context.** User (editor screenshot of the teest fall): "the stripes should always go straight to the bottom, here
+they form shapes". The strand pattern was oriented by the per-vertex flow vector, which on a cliff comes from a noisy
+level gradient, and its value-noise lattice was sampled in 2D, so thresholded strands turned into chevrons and
+polygons.
+**Decision.** Falling sheets (steep > 0.1-0.3) use `fall_strands`: a 1D noise profile of one horizontal world
+coordinate (x or z, cross-faded by the face's orientation — the face tangent itself wobbles with the mesh normal and
+world coordinates amplified the wobble), so every strand edge is exactly vertical; only a soft brightness wave
+travels down the sheet. Flat water keeps the flow-oriented patches.
+**Evidence.** docs/shots/g5/stage13_vertical_strands.png (teest fall close | teest | plateau fall).
