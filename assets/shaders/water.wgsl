@@ -16,6 +16,7 @@
 #import "gi_common.wgsl"
 #import "sdf_common.wgsl"
 #import "haze.wgsl"
+#import "grass_common.wgsl"
 
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var t_depth: texture_depth_2d;
@@ -28,6 +29,9 @@
 @group(0) @binding(8) var s_shadow: sampler_comparison;
 @group(0) @binding(9) var<storage, read> sky: array<vec4<f32>, 10>;
 @group(0) @binding(10) var<storage, read> probes: array<Probe>;
+// Foliage wind + push window (ADR-093): gusts ruffle calm water, debris drifts and is shoved by the cursor.
+@group(0) @binding(11) var<uniform> gu: GrassUniforms;
+@group(0) @binding(12) var t_push: texture_2d<f32>;
 
 // Stylised water (ADR-061/062): clear over the shallows, deepening to a muted green-teal (natural, not saturated
 // blue: user); crisp white foam rims where the water meets the ground; little mirror. Albedo-like body colours
@@ -211,13 +215,13 @@ fn vs(
         return o;
     }
     if (extra.y >= 4.0) {
-        let p = debris_at(pos, normal, flow, t);
+        let p = debris_at(pos, normal, flow, t, gu.wind);
         o.normal = vec3(0.0, 1.0, 0.0);
         o.flow = flow;
         o.aux = vec4(aux.rgb, normal.y);
         let clip = frame.view_proj * vec4(p, 1.0);
         o.cur = clip;
-        o.prev = frame.prev_view_proj * vec4(debris_at(pos, normal, flow, t - 1.0 / 60.0), 1.0);
+        o.prev = frame.prev_view_proj * vec4(debris_at(pos, normal, flow, t - 1.0 / 60.0, gu.wind_prev), 1.0);
         o.clip = vec4(clip.xy + frame.jitter.xy * clip.w, clip.zw);
         o.world = p;
         return o;
@@ -371,6 +375,33 @@ fn ripple_rings(xz: vec2<f32>, t: f32, footprint: f32) -> vec3<f32> {
     return out * (1.0 - smoothstep(0.03, 0.08, footprint));
 }
 
+// Gust patches ("cat's paws", ADR-093): where a wind wave (grass_common.wgsl, the same bands that sweep the meadow)
+// passes over calm water, fine ripples roughen the surface and run downwind with it. Returns [slope x, slope z,
+// amount]; zero in a lull, so calm stretches cost one wave lookup.
+fn gust_height(q: vec2<f32>, t: f32) -> f32 {
+    return vnoise3(vec3(q * vec2(9.0, 5.0), t * 0.9)) * 0.65 + vnoise3(vec3(q * vec2(19.0, 11.0) + 3.7, t * 1.4)) * 0.35;
+}
+
+fn gust_slope(xz: vec2<f32>, t: f32, footprint: f32) -> vec3<f32> {
+    let strength = gu.wind.z;
+    if (strength < 0.02) { return vec3(0.0); }
+    let wave = wind_wave(xz, t);
+    let amount = smoothstep(0.1, 0.6, wave) * min(strength / 0.25, 1.5);
+    // Fine ripples fade before they alias.
+    let fade = 1.0 - smoothstep(0.03, 0.1, footprint);
+    if (amount * fade < 0.01) { return vec3(0.0); }
+    let dir = gu.wind.xy;
+    let perp = vec2(-dir.y, dir.x);
+    // Crests run across the wind (noise squeezed along it), carried downwind at ~1.2 m/s.
+    let q = vec2(dot(xz, dir) - t * 1.2, dot(xz, perp));
+    let e = 0.01;
+    let ha = gust_height(q + vec2(e, 0.0), t) - gust_height(q - vec2(e, 0.0), t);
+    let hb = gust_height(q + vec2(0.0, e), t) - gust_height(q - vec2(0.0, e), t);
+    // Back from the wind frame to world xz; heights of ~4 mm.
+    let s = (dir * ha + perp * hb) / (2.0 * e) * 0.006 * amount * fade;
+    return vec3(s, amount * fade);
+}
+
 // Broken reflections: the reflection is split into wobbling horizontal bands (each a strip across the view, a little
 // wider far away), each shifted sideways by its own amount — reflected trunks, reeds and banks break into staggered
 // segments, the painterly look of a pond. The bands also carry horizontal strokes (long across the view, one band
@@ -393,11 +424,41 @@ fn reflection_bands(p: vec3<f32>, v: vec3<f32>, dist: f32, t: f32) -> vec2<f32> 
     return vec2(mix(off, off2, smoothstep(0.8, 1.0, f)), mix(0.45, 1.8, stroke * smoothstep(0.0, 0.35, edge)));
 }
 
+// Push field lean (tip lean per unit height, ADR-021) at `xz`, bilinear; zero outside the window or without grass.
+fn push_at(xz: vec2<f32>) -> vec2<f32> {
+    let n = gu.push.w;
+    if (n < 1.0) { return vec2(0.0); }
+    let g = (xz - gu.push.xy) / gu.push.z - 0.5;
+    if (any(g < vec2(0.0)) || any(g > vec2(n - 1.001))) { return vec2(0.0); }
+    let i = vec2<i32>(floor(g));
+    let f = fract(g);
+    let a = textureLoad(t_push, i, 0).xy;
+    let b = textureLoad(t_push, i + vec2(1, 0), 0).xy;
+    let c = textureLoad(t_push, i + vec2(0, 1), 0).xy;
+    let d = textureLoad(t_push, i + vec2(1, 1), 0).xy;
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+// Slope of the dimple the push field presses into calm water: depth ∝ how far the grass there is laid over (the
+// cursor, ADR-021), springing back with it.
+fn cursor_slope(xz: vec2<f32>) -> vec2<f32> {
+    if (gu.push.w < 1.0) { return vec2(0.0); }
+    let e = 0.15;
+    let hx = length(push_at(xz + vec2(e, 0.0))) - length(push_at(xz - vec2(e, 0.0)));
+    let hz = length(push_at(xz + vec2(0.0, e))) - length(push_at(xz - vec2(0.0, e)));
+    return -vec2(hx, hz) / (2.0 * e) * 0.03;
+}
+
 // Floating debris (ADR-086): a leaf or petal lying on the water, wandering in its own small loop, turning slowly and
 // bobbing with the ripples. `normal` = [half length, variant, angle], `flow` = [corner, wander, phase].
-fn debris_at(pos: vec3<f32>, normal: vec3<f32>, flow: vec4<f32>, t: f32) -> vec3<f32> {
+// ADR-093: gusts carry it downwind and it springs back after them (the same wind as the plants, state `ws`), and the
+// push field (the editor cursor) shoves it aside — both bounded, so it stays on the water.
+fn debris_at(pos: vec3<f32>, normal: vec3<f32>, flow: vec4<f32>, t: f32, ws: vec4<f32>) -> vec3<f32> {
     let ph = flow.w;
-    let o = vec2(sin(t * 0.07 + ph * 6.28), sin(t * 0.053 + ph * 11.0)) * flow.z;
+    let w = wind_at_state(pos.xz, u32(ph * 1023.0) * 2654435761u, 0.0, 0.1, ws);
+    var shove = w.bend.xz * 0.3 + push_at(pos.xz) * 0.25;
+    shove *= min(1.0, 0.3 / max(length(shove), 1e-4));
+    let o = vec2(sin(t * 0.07 + ph * 6.28), sin(t * 0.053 + ph * 11.0)) * flow.z + shove;
     let ang = normal.z + t * 0.06 * (ph - 0.5);
     let ca = cos(ang);
     let sa = sin(ang);
@@ -725,7 +786,13 @@ fn fs(i: VsOut) -> FsOut {
     let still = (1.0 - smoothstep(0.05, 0.3, speed)) * (1.0 - smoothstep(0.02, 0.08, steep));
     var rings = vec3(0.0);
     if (still > 0.001) { rings = ripple_rings(p.xz, t, footprint) * still; }
-    let slope = flowing_slope(p.xz, i.flow.xy, speed, t, footprint) * (1.0 - smoothstep(0.3, 0.7, steep)) + rings.xy;
+    // Gusts ruffle flat water that is calm enough for the wind to show (ADR-093); the cursor (push field) presses a
+    // shallow dimple that springs back with the grass.
+    let lull = (1.0 - smoothstep(0.3, 1.0, speed)) * (1.0 - smoothstep(0.02, 0.08, steep));
+    var gust = vec3(0.0);
+    if (lull > 0.001) { gust = gust_slope(p.xz, t, footprint) * lull; }
+    let slope = flowing_slope(p.xz, i.flow.xy, speed, t, footprint) * (1.0 - smoothstep(0.3, 0.7, steep)) + rings.xy
+        + gust.xy + cursor_slope(p.xz) * lull;
     // Ripple normals flatten toward grazing views (a real surface's slopes hide each other there).
     // Ripples tilt the surface normal in its own frame (up on ponds; tilted on rapids and falls).
     let tx = normalize(vec3(1.0, 0.0, 0.0) - n_geo * n_geo.x);
@@ -843,8 +910,11 @@ fn fs(i: VsOut) -> FsOut {
     r = normalize(vec3(r.x, max(r.y, 0.02), r.z));
     let refl = reflection(p + n * 0.02, r, noise, sun, sun_rad);
     let ndv = max(dot(n, v), 1e-3);
+    // Gust patches (ADR-093) break the mirror: the reflection there turns to a soft, brighter sheen of the sky (many
+    // small facets each catching a piece of it), so a passing gust reads as a pale, ruffled patch running downwind.
+    let gw = min(gust.z, 1.0);
     let fres = (F0 + (1.0 - F0) * pow(1.0 - ndv, 5.0)) * REFL_SCALE * smoothstep(0.0, 0.04, depth_v)
-        * mix(1.0, bands.y, still);
+        * mix(1.0, bands.y, still * (1.0 - gw));
 
     // ---- Sun glint (GGX, Schlick Fresnel).
     let h = normalize(sun + v);
@@ -857,6 +927,14 @@ fn fs(i: VsOut) -> FsOut {
     let glint = sun_rad * d_ggx * fh / (4.0 * ndv) * step(1e-4, ndl) * vis * (1.0 - frame.night.y * 0.7) * 0.5;
 
     var color = below * (1.0 - fres) + refl * fres + glint;
+    if (gw > 0.001) {
+        var shg: array<vec4<f32>, 9>;
+        for (var k = 0u; k < 9u; k++) { shg[k] = sky[k]; }
+        let sheen = sh9_irradiance(shg, vec3(0.0, 1.0, 0.0)) * frame.params.w * frame.sun_color.w * frame.ambient_tint.rgb
+            / PI;
+        let facets = 0.6 + 0.8 * smoothstep(0.0, 0.05, length(gust.xy));
+        color = mix(color, color * 0.85 + sheen * 0.22 * facets, gw * 0.55 * smoothstep(0.03, 0.1, depth_v));
+    }
     // The rings' crests catch a little light.
     color += (ambient + sun_rad / PI * vis * 0.3) * 0.4 * min(rings.z, 1.0) * smoothstep(0.03, 0.1, depth_v);
 

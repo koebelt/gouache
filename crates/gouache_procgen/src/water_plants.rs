@@ -1,7 +1,12 @@
 //! Water plants by current (ADR-061): still water gets lily pads (some flowering) and cattails, slow water only
 //! cattails, fast water nothing. Cattails stand in the shallows and on the wet bank edge; pads float where the water
 //! is deep enough. Deterministic scatter on a jittered 0.6 m lattice (hash of the lattice cell and body index); the
-//! result is a static mesh drawn with the scene (the water pass leaves pixels where a pad or stem is in front).
+//! result is a mesh drawn with the scene (the water pass leaves pixels where a pad or stem is in front).
+//!
+//! Plants move (ADR-093, plants.wgsl): stems and blades are material [`MAT_SWAY`] and bend in the shared foliage wind
+//! by their height above the foot (`params[3]` = height / [`SWAY_REF`] m); pads and their flowers are [`MAT_FLOAT`]
+//! and drift and bob on the water as a unit. `params[0]` (roughness, unused by the G-buffer) holds the plant's
+//! phase, so neighbouring clumps do not sway in step.
 
 use gouache_math::mesh::{MeshData, Vertex};
 use gouache_math::rng::hash3;
@@ -11,31 +16,48 @@ use crate::water_body::{FAST_SPEED, SLOW_SPEED};
 
 const LATTICE: f32 = 0.6;
 
+/// Material id of rooted plants that bend in the wind (stems, leaf blades).
+pub const MAT_SWAY: u8 = 6;
+/// Material id of floating plants that drift and bob as a unit (lily pads, their flowers).
+pub const MAT_FLOAT: u8 = 7;
+/// Height (m) above the foot at which `params[3]` reaches 255.
+pub const SWAY_REF: f32 = 2.0;
+
 fn h01(h: u32, k: u32) -> f32 {
     (gouache_math::rng::hash_u32(h ^ k.wrapping_mul(0x9e37_79b9)) >> 8) as f32 / 16_777_216.0
 }
 
-fn vtx(p: [f32; 3], n: [f32; 3], c: [u8; 3], translucency: f32) -> Vertex {
+/// How a plant part moves: its material, phase (0..1) and, for swaying parts, the foot height (m).
+#[derive(Clone, Copy)]
+struct Motion {
+    mat: u8,
+    phase: f32,
+    foot: f32,
+}
+
+fn vtx(p: [f32; 3], n: [f32; 3], c: [u8; 3], translucency: f32, mo: Motion) -> Vertex {
+    let w = if mo.mat == MAT_SWAY { ((p[1] - mo.foot) / SWAY_REF).clamp(0.0, 1.0) } else { 1.0 };
     Vertex {
         pos: p,
         normal: n,
         color: [c[0], c[1], c[2], 255],
-        params: [200, (translucency * 255.0) as u8, 0, 0],
+        params: [(mo.phase * 255.0) as u8, (translucency * 255.0) as u8, mo.mat, (w * 255.0).round() as u8],
     }
 }
 
 /// A floating pad: a disc with a notch, at `y`; `flower` adds a small cup of petals.
 fn lily_pad(m: &mut MeshData, c: [f32; 2], y: f32, r: f32, turn: f32, shade: f32, flower: Option<[u8; 3]>) {
     const SEG: usize = 12;
+    let mo = Motion { mat: MAT_FLOAT, phase: turn / std::f32::consts::TAU, foot: y };
     let green = [(62.0 * shade) as u8, (112.0 * shade) as u8, (44.0 * shade) as u8];
     let rim = [(48.0 * shade) as u8, (92.0 * shade) as u8, (38.0 * shade) as u8];
     let base = m.vertices.len() as u32;
-    m.vertices.push(vtx([c[0], y + 0.004, c[1]], [0.0, 1.0, 0.0], green, 0.3));
+    m.vertices.push(vtx([c[0], y + 0.004, c[1]], [0.0, 1.0, 0.0], green, 0.3, mo));
     for k in 0..=SEG {
         // The notch: the first sector is left open.
         let a = turn + 0.5 + (k as f32 / SEG as f32) * (std::f32::consts::TAU - 0.5);
         let p = [c[0] + a.cos() * r, y, c[1] + a.sin() * r];
-        m.vertices.push(vtx(p, [0.0, 1.0, 0.0], rim, 0.3));
+        m.vertices.push(vtx(p, [0.0, 1.0, 0.0], rim, 0.3, mo));
     }
     for k in 0..SEG as u32 {
         m.indices.extend_from_slice(&[base, base + 2 + k, base + 1 + k]);
@@ -44,7 +66,7 @@ fn lily_pad(m: &mut MeshData, c: [f32; 2], y: f32, r: f32, turn: f32, shade: f32
         // Six petals as a shallow cup (two triangles each), centred on the pad.
         let fy = y + 0.02;
         let centre = m.vertices.len() as u32;
-        m.vertices.push(vtx([c[0], fy + 0.03, c[1]], [0.0, 1.0, 0.0], [235, 205, 90], 0.4));
+        m.vertices.push(vtx([c[0], fy + 0.03, c[1]], [0.0, 1.0, 0.0], [235, 205, 90], 0.4, mo));
         for k in 0..6 {
             let a = turn + k as f32 * std::f32::consts::TAU / 6.0;
             let (ca, sa) = (a.cos(), a.sin());
@@ -54,21 +76,21 @@ fn lily_pad(m: &mut MeshData, c: [f32; 2], y: f32, r: f32, turn: f32, shade: f32
             let rr = [c[0] + (a + 0.45).cos() * pr * 0.45, fy + 0.02, c[1] + (a + 0.45).sin() * pr * 0.45];
             let n = [ca * 0.5, 0.85, sa * 0.5];
             let i = m.vertices.len() as u32;
-            m.vertices.push(vtx(l, n, col, 0.5));
-            m.vertices.push(vtx(tip, n, col, 0.5));
-            m.vertices.push(vtx(rr, n, col, 0.5));
+            m.vertices.push(vtx(l, n, col, 0.5, mo));
+            m.vertices.push(vtx(tip, n, col, 0.5, mo));
+            m.vertices.push(vtx(rr, n, col, 0.5, mo));
             m.indices.extend_from_slice(&[centre, i, i + 1, centre, i + 1, i + 2]);
         }
     }
 }
 
 /// A tapered square prism from `a` to `b` (stems, the brown seed head).
-fn prism(m: &mut MeshData, a: [f32; 3], b: [f32; 3], r0: f32, r1: f32, c: [u8; 3]) {
+fn prism(m: &mut MeshData, a: [f32; 3], b: [f32; 3], r0: f32, r1: f32, c: [u8; 3], mo: Motion) {
     let base = m.vertices.len() as u32;
     let off = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]];
     for (p, r) in [(a, r0), (b, r1)] {
         for o in off {
-            m.vertices.push(vtx([p[0] + o[0] * r, p[1], p[2] + o[1] * r], [o[0], 0.0, o[1]], c, 0.2));
+            m.vertices.push(vtx([p[0] + o[0] * r, p[1], p[2] + o[1] * r], [o[0], 0.0, o[1]], c, 0.2, mo));
         }
     }
     for k in 0..4u32 {
@@ -80,7 +102,7 @@ fn prism(m: &mut MeshData, a: [f32; 3], b: [f32; 3], r0: f32, r1: f32, c: [u8; 3
 }
 
 /// A long leaf blade from `foot`, leaning along `lean` (xz) and curving over at the tip.
-fn blade(m: &mut MeshData, foot: [f32; 3], lean: [f32; 2], len: f32, w: f32, c: [u8; 3]) {
+fn blade(m: &mut MeshData, foot: [f32; 3], lean: [f32; 2], len: f32, w: f32, c: [u8; 3], mo: Motion) {
     const SEGS: usize = 4;
     let side = [-lean[1], lean[0]];
     let base = m.vertices.len() as u32;
@@ -90,8 +112,8 @@ fn blade(m: &mut MeshData, foot: [f32; 3], lean: [f32; 2], len: f32, w: f32, c: 
         let p = [foot[0] + lean[0] * out, foot[1] + t * len * (1.0 - 0.15 * t * t), foot[2] + lean[1] * out];
         let half = w * 0.5 * (1.0 - t * 0.9);
         let n = [lean[0] * 0.6, 0.4, lean[1] * 0.6];
-        m.vertices.push(vtx([p[0] - side[0] * half, p[1], p[2] - side[1] * half], n, c, 0.35));
-        m.vertices.push(vtx([p[0] + side[0] * half, p[1], p[2] + side[1] * half], n, c, 0.35));
+        m.vertices.push(vtx([p[0] - side[0] * half, p[1], p[2] - side[1] * half], n, c, 0.35, mo));
+        m.vertices.push(vtx([p[0] + side[0] * half, p[1], p[2] + side[1] * half], n, c, 0.35, mo));
     }
     for k in 0..SEGS as u32 {
         let i = base + 2 * k;
@@ -110,7 +132,9 @@ fn cattails(m: &mut MeshData, c: [f32; 2], g: f32, h: u32) {
         let tilt = [a.cos() * 0.06, a.sin() * 0.06];
         let top = [p[0] + tilt[0] * height, g + height, p[1] + tilt[1] * height];
         let foot = [p[0], g - 0.1, p[1]];
-        prism(m, foot, top, 0.012, 0.007, [96, 122, 54]);
+        // One phase per stem (its blades move with it); the clump's stems differ a little.
+        let mo = Motion { mat: MAT_SWAY, phase: h01(h, 70 + s), foot: foot[1] };
+        prism(m, foot, top, 0.012, 0.007, [96, 122, 54], mo);
         // The seed head sits a little below the tip.
         let at = |t: f32| {
             [
@@ -119,7 +143,7 @@ fn cattails(m: &mut MeshData, c: [f32; 2], g: f32, h: u32) {
                 foot[2] + (top[2] - foot[2]) * t,
             ]
         };
-        prism(m, at(0.72), at(0.86), 0.032, 0.03, [104, 66, 38]);
+        prism(m, at(0.72), at(0.86), 0.032, 0.03, [104, 66, 38], mo);
         // Two blades per stem, leaning out.
         for b in 0..2 {
             let la = a + (b as f32 - 0.5) * 1.6 + h01(h, 40 + s * 2 + b) * 0.6;
@@ -130,6 +154,7 @@ fn cattails(m: &mut MeshData, c: [f32; 2], g: f32, h: u32) {
                 height * (0.75 + h01(h, 60 + s) * 0.3),
                 0.045,
                 [84, 128, 56],
+                mo,
             );
         }
     }
@@ -210,5 +235,20 @@ mod tests {
         assert!(pads(&still) > 0 && pads(&slow) == 0);
         assert!(count(&slow, 0.5) > 0, "cattails stand up");
         assert_eq!(still.vertices, water_plants(&with_body(0.0)).vertices, "deterministic");
+    }
+
+    #[test]
+    fn stems_bend_by_height_and_pads_float() {
+        let m = water_plants(&with_body(0.0));
+        let sway: Vec<_> = m.vertices.iter().filter(|v| v.params[2] == MAT_SWAY).collect();
+        let float: Vec<_> = m.vertices.iter().filter(|v| v.params[2] == MAT_FLOAT).collect();
+        assert!(!sway.is_empty() && !float.is_empty());
+        assert_eq!(sway.len() + float.len(), m.vertices.len(), "every plant vertex moves");
+        // Feet do not move, tops do; higher vertices bend more.
+        assert!(sway.iter().any(|v| v.params[3] <= 13) && sway.iter().any(|v| v.params[3] > 100));
+        let low = sway.iter().filter(|v| v.pos[1] < 0.0).map(|v| v.params[3]).max().unwrap_or(0);
+        let high = sway.iter().filter(|v| v.pos[1] > 0.8).map(|v| v.params[3]).min().unwrap_or(255);
+        assert!(low < high);
+        assert!(float.iter().all(|v| v.params[3] == 255));
     }
 }

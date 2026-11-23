@@ -1,6 +1,6 @@
 # Progress
 
-_Last updated: 2026-11-23 (G5: falls as bodies of water, ADR-080)._ Resume: read this, then DECISIONS.md and LOOKDEV.md.
+_Last updated: 2026-11-23 (G5: plants sway, wind/cursor on the water, ADR-093)._ Resume: read this, then DECISIONS.md and LOOKDEV.md.
 
 ## Current phase: PHASE 1A — G2 terrain & brushes (G1 approved and tagged `g1`, 2026-11-17)
 
@@ -157,7 +157,9 @@ _Last updated: 2026-11-23 (G5: falls as bodies of water, ADR-080)._ Resume: read
    white flecks streak along the current (stage 25), only on a current; still water gets broken reflections, ripple
    rings, floating leaves/petals and a weedy floor (ADR-086, stage 26). Long falls down sloping faces stay one body
    (ADR-087, stage 27); a stroke ending on a drop runs on to the bottom (ADR-088, stage 28); falls clear the taller rocks:
-   worn rock behind falls, clearance from the wall behind (ADR-092, stage 29). Next: plant sway, ducks, uphill-drag editor cost; ref 02 match. Carried from G3/G4: BotW reference frames for a match
+   worn rock behind falls, clearance from the wall behind (ADR-092, stage 29). Water plants sway in the wind and the cursor, pads drift and bob,
+   debris drifts with gusts and is shoved by the cursor, gust patches run over calm water (ADR-093, stage 30); ducks
+   dropped from G5 (user: out of scope). Next: ref 02 match (pond + reeds + small fall), uphill-drag editor cost. Carried from G3/G4: BotW reference frames for a match
    pass (user), stronger mid-range waves, cloud shadows, foliage motion vectors, flower read at mid range.
 2. Perf (ADR-044 done 2026-11-21: editor render scale, shadow cache, screen-density grass, cheaper GI/AO in motion;
    Retina editor 18 → 8-9 ms/frame; ADR-045: TAA un-jitter + denoised sun visibility; ADR-046: F2 render settings screen with presets, every knob live; ADR-047: live GTAO denoise removed the crawling grain in shade; ADR-048: foliage motion vectors + temporal AO, GPU frame time in F2; ADR-049: footprint-sized PCSS, close views 15.7 → 9.9 ms; ADR-050: temporal upscaling, Balanced = 50 % TAAU; ADR-051: AO/GI pixel budget; ADR-052-055: motion vectors in the G-buffer draw, dynamic resolution, packed G-buffer, trees measured cheap). 1080p wall 8.5-11.4 ms vs ≤4 ms working budget (docs/BENCH.md). Next: tree

@@ -4,6 +4,7 @@
 
 use glam::{Mat4, Vec3};
 use gouache_math::mesh::{MeshData, Vertex};
+use gouache_procgen::water_plants::{MAT_FLOAT, MAT_SWAY};
 use gouache_world::{CameraSpec, Look};
 use wgpu::util::DeviceExt;
 
@@ -135,6 +136,8 @@ struct SceneGpu {
     vbuf: wgpu::Buffer,
     ibuf: wgpu::Buffer,
     index_count: u32,
+    /// Moving plants (ADR-093, plants.wgsl): vertex + index buffers and index count, apart from the static scene.
+    plants: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
     center: Vec3,
     radius: f32,
     /// Typical ground height (median vertex y): the floor ground fog is measured from.
@@ -186,6 +189,9 @@ struct Pipelines {
     /// Tree bark per tree, scaled about its base (growth animation).
     gbuffer_tree: wgpu::RenderPipeline,
     shadow_tree: wgpu::RenderPipeline,
+    /// Moving plants (ADR-093): G-buffer with motion vectors, and sun shadow casters.
+    gbuffer_plant: wgpu::RenderPipeline,
+    shadow_plant: wgpu::RenderPipeline,
     canopy_shadow: wgpu::RenderPipeline,
     flowers: wgpu::RenderPipeline,
     flower_shadow: wgpu::RenderPipeline,
@@ -285,8 +291,11 @@ pub struct Renderer {
     water: Option<WaterGpu>,
     /// Baked leaf mask atlas (leaf_atlas.wgsl, ADR-039).
     leaf_atlas: wgpu::TextureView,
-    /// Uniform buffer with the foliage wind and season for the canopy.
+    /// Uniform buffer with the foliage wind, season and push window for canopies, water plants and the water
+    /// (written every frame; the grass has its own).
     canopy_uniforms: wgpu::Buffer,
+    /// Stand-in push field (one zero texel) for passes that read it when there is no grass.
+    push_none: wgpu::TextureView,
     /// Grass disturbances queued for the next frame (x, z, radius, kick), at most `MAX_PUSHERS` (ADR-030).
     impulses: Vec<[f32; 4]>,
     frame_index: u32,
@@ -808,6 +817,14 @@ impl Renderer {
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
+            push_none: view(&tex2d(
+                d,
+                "push_none",
+                1,
+                1,
+                wgpu::TextureFormat::Rgba16Float,
+                wgpu::TextureUsages::TEXTURE_BINDING,
+            )),
             rock_cover: cover_buffer(d, 0),
             rock_cover_n: 0,
             profiler,
@@ -1029,7 +1046,7 @@ impl Renderer {
                 module: &gm,
                 entry_point: Some("vs"),
                 compilation_options: Default::default(),
-                buffers: &[Some(vertex_layout)],
+                buffers: &[Some(vertex_layout.clone())],
             },
             primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() },
             depth_stencil: Some(wgpu::DepthStencilState {
@@ -1083,6 +1100,57 @@ impl Renderer {
                 buffers: &[Some(shadow_layout)],
             },
             // No culling: thin and open geometry (terrain edges) must still cast.
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: wgpu::DepthBiasState { constant: 2, slope_scale: 2.0, clamp: 0.0 },
+            }),
+            multisample: Default::default(),
+            fragment: None,
+            multiview_mask: None,
+            cache: None,
+        });
+        let plm = lib.module(d, "plants.wgsl")?;
+        let gbuffer_plant = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("gbuffer_plant"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &plm,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[Some(vertex_layout.clone())],
+            },
+            // Leaf blades are single strips: both faces (the fragment flips the normal).
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Greater),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &plm,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &GB_MOVING,
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let shadow_plant = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("shadow_plant"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &plm,
+                entry_point: Some("vs_shadow"),
+                compilation_options: Default::default(),
+                buffers: &[Some(vertex_layout.clone())],
+            },
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: DEPTH,
@@ -1605,6 +1673,8 @@ impl Renderer {
             canopy_fall,
             gbuffer_tree,
             shadow_tree,
+            gbuffer_plant,
+            shadow_plant,
             canopy,
             canopy_shadow,
             tuft_spawn,
@@ -2368,11 +2438,19 @@ impl Renderer {
     pub fn set_scene(&mut self, ctx: &GpuContext, meshes: &[MeshData], vol: &SceneVolume) {
         self.static_gen += 1;
         let d = &ctx.device;
+        // Moving plants (materials 6/7, ADR-093) go to their own buffers: they sway, so they are not part of the
+        // static G-buffer draw or the cached static shadow layer.
         let mut all = MeshData::default();
+        let mut plants = MeshData::default();
         for m in meshes {
-            all.append(m);
+            let moving = m.vertices.first().is_some_and(|v| matches!(v.params[2], MAT_SWAY | MAT_FLOAT));
+            if moving { plants.append(m) } else { all.append(m) }
         }
-        let (lo, hi) = all.aabb().unwrap_or((Vec3::ZERO, Vec3::ONE));
+        let bounds = |m: &MeshData| m.aabb();
+        let (lo, hi) = match (bounds(&all), bounds(&plants)) {
+            (Some(a), Some(b)) => (a.0.min(b.0), a.1.max(b.1)),
+            (a, b) => a.or(b).unwrap_or((Vec3::ZERO, Vec3::ONE)),
+        };
         // Median height of a vertex sample: the terrain dominates, so this is the glade floor (ponds and hills aside).
         let mut ys: Vec<f32> = all.vertices.iter().step_by(17).map(|v| v.pos[1]).collect();
         let floor = if ys.is_empty() {
@@ -2392,10 +2470,24 @@ impl Renderer {
             usage: wgpu::BufferUsages::INDEX,
         });
         let gv = self.build_volume_gpu(ctx, vol);
+        let plants = (!plants.indices.is_empty()).then(|| {
+            let vb = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("plant_vertices"),
+                contents: bytemuck::cast_slice(&plants.vertices),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+            let ib = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("plant_indices"),
+                contents: bytemuck::cast_slice(&plants.indices),
+                usage: wgpu::BufferUsages::INDEX,
+            });
+            (vb, ib, plants.indices.len() as u32)
+        });
         self.scene = Some(SceneGpu {
             vbuf,
             ibuf,
             index_count: all.indices.len() as u32,
+            plants,
             center: (lo + hi) * 0.5,
             radius: (hi - lo).length() * 0.5,
             floor,
@@ -2403,6 +2495,11 @@ impl Renderer {
         });
         self.accum = 0;
         self.gi_cursor = 0;
+    }
+
+    /// The current push field (cursor and tools, ADR-021), or a zero texel without grass.
+    fn push_view(&self) -> &wgpu::TextureView {
+        self.grass.as_ref().map_or(&self.push_none, |g| &g.push[g.push_cur.get()])
     }
 
     /// Restart temporal accumulation (call when the scene or look changes).
@@ -2666,6 +2763,17 @@ impl Renderer {
         if !still {
             self.wind_time = time_s;
         }
+        // The world wind now and last frame (plants' previous bend for motion vectors, ADR-048), shared by the grass,
+        // canopies, water plants and the water.
+        let wind_now = {
+            let wind = gouache_world::WindState::at(&look.wind, self.wind_time);
+            [wind.dir[0], wind.dir[1], wind.strength, self.wind_time]
+        };
+        let wind_prev = self.wind_prev.unwrap_or(wind_now);
+        self.wind_prev = Some(wind_now);
+        let motion_on = if self.settings.quality.motion_vectors && !still { 1.0 } else { 0.0 };
+        // Push field window (origin x, z, texel, texels per side; zero without grass).
+        let mut push_area = [0.0f32; 4];
         if let Some(g) = &self.grass {
             let gl = &look.grass;
             let focus = (Vec3::from(cam.target) - Vec3::from(cam.eye)).length();
@@ -2680,10 +2788,6 @@ impl Renderer {
             let side = (2.0 * radius / (gl.spacing * stride)).ceil() as u32 + 1;
             let fside = (2.0 * radius / (gl.flower_spacing * stride)).ceil() as u32 + 1;
             let wl = &look.wind;
-            let wind = gouache_world::WindState::at(wl, self.wind_time);
-            let wind_now = [wind.dir[0], wind.dir[1], wind.strength, self.wind_time];
-            let wind_prev = self.wind_prev.unwrap_or(wind_now);
-            self.wind_prev = Some(wind_now);
             // Screen pixels per metre at 1 m (screen-density cap and shadow casting, ADR-044).
             let px_per_m = h as f32 * 0.5 / (cam.fov_y_deg.to_radians() * 0.5).tan();
             // Push field: a window of whole texels centred on the focus; the spring steps with real time, still
@@ -2710,7 +2814,7 @@ impl Renderer {
             }
             let n_impulses = self.impulses.len();
             self.impulses.clear();
-            let push_area =
+            push_area =
                 [origin[0] as f32 * PUSH_TEXEL, origin[1] as f32 * PUSH_TEXEL, PUSH_TEXEL, PUSH_N as f32];
             let pu = PushUniforms {
                 area: push_area,
@@ -2768,7 +2872,7 @@ impl Renderer {
                     self.settings.quality.grass_spacing_px.max(0.0),
                     self.settings.quality.grass_shadow_share.clamp(0.05, 1.0),
                     self.settings.quality.wind_line_min_px.max(0.0),
-                    if self.settings.quality.motion_vectors && !still { 1.0 } else { 0.0 },
+                    motion_on,
                 ],
                 wind_prev,
             };
@@ -2851,17 +2955,20 @@ impl Renderer {
             p.set_bind_group(0, &fbg, &[]);
             p.dispatch_workgroups(fside.div_ceil(8), fside.div_ceil(8), 1);
         }
-        // Canopy uniforms: the foliage wind and season (same fields as the grass's; ADR-032).
-        if self.trees.is_some() {
+        // Foliage uniforms for canopies, water plants and the water: the wind (now and last frame), season, push
+        // window (same fields as the grass's; ADR-032, ADR-093).
+        {
             let wl = &look.wind;
-            let wind = gouache_world::WindState::at(wl, self.wind_time);
             let s = look.season();
             let u = GrassUniforms {
-                wind: [wind.dir[0], wind.dir[1], wind.strength, self.wind_time],
+                wind: wind_now,
                 wind2: [wl.gust, wl.gust_size, wl.gust_speed, wl.flutter],
                 season: [s.spring, s.summer, s.autumn, s.winter],
                 // Camera focus (see-through cone, ADR-035).
                 lod: [cam.target[0], cam.target[1], cam.target[2], 0.0],
+                push: push_area,
+                quality: [0.0, 0.0, 0.0, motion_on],
+                wind_prev,
                 ..bytemuck::Zeroable::zeroed()
             };
             ctx.queue.write_buffer(&self.canopy_uniforms, 0, bytemuck::bytes_of(&u));
@@ -2916,7 +3023,8 @@ impl Renderer {
             } else {
                 (&self.shadow_near_view, &self.uniforms_near, nvp)
             };
-            let layered = self.trees.is_some() || (cascade == 1 && self.grass.is_some());
+            let layered =
+                self.trees.is_some() || scene.plants.is_some() || (cascade == 1 && self.grass.is_some());
             let key = ShadowKey {
                 view_proj: cvp.to_cols_array(),
                 generation: self.static_gen,
@@ -2987,6 +3095,23 @@ impl Renderer {
                 wgpu::Extent3d { width: SHADOW_RES, height: SHADOW_RES, depth_or_array_layers: 1 },
             );
             let mut p = depth_pass(&mut enc, live, wgpu::LoadOp::Load, None);
+            // Swaying water plants (ADR-093), into both cascades.
+            if let Some((vb, ib, n)) = &scene.plants {
+                let pbg = self.bind(
+                    d,
+                    &self.pipes.shadow_plant.get_bind_group_layout(0),
+                    &[
+                        ub.clone(),
+                        self.canopy_uniforms.as_entire_binding(),
+                        wgpu::BindingResource::TextureView(self.push_view()),
+                    ],
+                );
+                p.set_pipeline(&self.pipes.shadow_plant);
+                p.set_bind_group(0, &pbg, &[]);
+                p.set_vertex_buffer(0, vb.slice(..));
+                p.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                p.draw_indexed(0..*n, 0, 0..1);
+            }
             // Grass casts too (same blades as the camera pass, from the sun), into the near cascade only: in the
             // scene-wide map a texel (~5 cm) is wider than a blade seen from the sun, so it bought little shading for
             // 0.6-1.3 ms (docs/BENCH.md). While profiling it gets its own pass (timestamps only at pass boundaries).
@@ -3211,6 +3336,23 @@ impl Renderer {
                 );
                 p.set_pipeline(&self.pipes.gbuffer_rock);
                 p.set_bind_group(0, &rbg, &[]);
+                p.set_vertex_buffer(0, vb.slice(..));
+                p.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                p.draw_indexed(0..*n, 0, 0..1);
+            }
+            // Swaying water plants (ADR-093): opaque, with their own motion vectors.
+            if let Some((vb, ib, n)) = &scene.plants {
+                let pbg = self.bind(
+                    d,
+                    &self.pipes.gbuffer_plant.get_bind_group_layout(0),
+                    &[
+                        ub.clone(),
+                        self.canopy_uniforms.as_entire_binding(),
+                        wgpu::BindingResource::TextureView(self.push_view()),
+                    ],
+                );
+                p.set_pipeline(&self.pipes.gbuffer_plant);
+                p.set_bind_group(0, &pbg, &[]);
                 p.set_vertex_buffer(0, vb.slice(..));
                 p.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
                 p.draw_indexed(0..*n, 0, 0..1);
@@ -3685,6 +3827,8 @@ impl Renderer {
                     wgpu::BindingResource::Sampler(&self.s_shadow),
                     self.sky_buf.as_entire_binding(),
                     scene.gi.probes.as_entire_binding(),
+                    self.canopy_uniforms.as_entire_binding(),
+                    tv(self.push_view()),
                 ],
             );
             let att = |view| {
@@ -3715,7 +3859,7 @@ impl Renderer {
             p.set_vertex_buffer(0, wg.vbuf.slice(..));
             p.set_index_buffer(wg.ibuf.slice(..), wgpu::IndexFormat::Uint32);
             p.draw_indexed(0..wg.count, 0, 0..1);
-            // Splashes last, blended over the water (ADR-084). They use only these bindings.
+            // Splashes last, blended over the water (ADR-084). They use only these bindings (11/12: the wind, ADR-093).
             if let Some((ob, oc)) = &wg.overlay {
                 let tv = wgpu::BindingResource::TextureView;
                 let entries = [
@@ -3724,6 +3868,8 @@ impl Renderer {
                     (7, tv(&self.shadow_view)),
                     (8, wgpu::BindingResource::Sampler(&self.s_shadow)),
                     (9, self.sky_buf.as_entire_binding()),
+                    (11, self.canopy_uniforms.as_entire_binding()),
+                    (12, tv(self.push_view())),
                 ]
                 .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource });
                 let mbg = d.create_bind_group(&wgpu::BindGroupDescriptor {

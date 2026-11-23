@@ -1691,3 +1691,25 @@ normals view (smooth across the patches: the terrain showing, not the rock's col
 gone (continuous rock with the water hidden).
 **Evidence.** docs/shots/g5/stage29_falls_clear_rocks.png (test2 before | after; teest small fall side before |
 after; teest big fall with the water hidden: patches | fixed).
+
+## ADR-093 Water plants sway; gusts and the cursor move the water's debris; ducks out of scope (accepted, 2026-11-23)
+**Context.** G5 leftovers: lily pads and cattails were static scene meshes (their `params[3]` wind weight was never
+read); floating debris ignored the wind and the cursor; ponds showed no gusts. User: ducks are out of scope (G5's
+"ducks with wake" and the pass criterion's ducks are dropped); do plant sway and water reacting to the world.
+**Decision.** (1) `water_plants` tags its vertices: material 6 (rooted: stems, seed heads, blades) with `params[3]` =
+height above the foot / 2 m, material 7 (floating: pads and their flowers) moving as a unit; `params[0]` (roughness,
+unused by the G-buffer) holds a per-stem / per-pad phase. `set_scene` routes meshes of those materials to their own
+buffers, drawn by `plants.wgsl`: rooted parts bend in the shared foliage wind (`wind_at_state`, stiffness 0.65,
+bend ∝ height², the vertex drops to keep the stem's length) and lean out of the push field like the grass; pads drift
+downwind in gusts (0.12 × the bend), wander and bob, and are shoved by the push field. Motion vectors from last
+frame's wind; they cast into the animated layer of both shadow cascades (a scene with plants is now layered, like one
+with trees). (2) The canopy uniform buffer becomes the foliage uniforms, written every frame (wind now/previous,
+season, push window, motion-vector flag) and bound, with the push field (a zero texel without grass), to the plants
+and the water. (3) Water: debris is carried downwind by gusts and springs back (0.3 × the bend) and shoved by the
+push field, clamped to 0.3 m; gust patches ("cat's paws"): where the meadow's wind wave passes over calm water
+(speed < 0.3-1 m/s, flat), fine ripples squeezed across the wind run downwind at 1.2 m/s and the reflection turns to
+a soft brighter sky sheen (up to 55 %), so a gust reads as a pale ruffled patch moving over the pond; the push field
+presses a shallow dimple into calm water.
+**Cost.** g5_pond_low 1080p: water 9.86 → 10.37 ms, G-buffer 0.84 → 0.87 ms.
+**Evidence.** docs/shots/g5/stage30_plant_wind.png (close pond: calm t=0 | gust t=1.6 | cursor push at t=0;
+calm t=4 | gust t=6 | g5_pond_low before).

@@ -167,3 +167,12 @@ docs/shots/g5/stage29_falls_clear_rocks.png.
 - Dark patches beside falls with the water hidden: not dents (softening them did nothing), not the notch's slope
   threshold; the normals view was smooth across them → terrain showing through: the drape sinks rock along shores,
   and the cliff behind a fall counted as the shore of its water.
+
+## Stage 30: plants sway, the wind and cursor reach the water (2026-11-23, ADR-093)
+User: ducks out of scope; plant sway and water reacting to wind/cursor. Evidence docs/shots/g5/stage30_plant_wind.png.
+- Gust patches were invisible at first: at the scene's wind (~0.25 strength) the patch weight came out ~0.1, and on
+  our low-reflection water a 4 mm ripple alone does not show → wave threshold 0.1-0.6, strength normalised to 0.25,
+  and the patch turns the reflection into a pale sky sheen (forcing the weight to 1 confirmed the path first).
+- The splash pass shares the water module: it needed the two new bindings.
+Remaining: a gust patch is as wide as the meadow's wind wave (14 m), so a small pond is often all in or all out of
+one; the cursor dimple is very subtle; pads drift but do not turn.
