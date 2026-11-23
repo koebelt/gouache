@@ -1404,3 +1404,31 @@ glassy where it leaves the lip); no spray or mist where the body meets the pool;
 binned along one mean direction.
 **Evidence.** docs/shots/g5/stage20_fall_bodies.png (old | new front at t = 1.5 and 1.75 s | old | new lip | old |
 new side | old | new from above).
+
+## ADR-081 Falls start on the river; wet rock behind them; foam where they meet the pool (accepted, 2026-11-23)
+**Context.** User on ADR-080: "better, but the waterfall animation should start earlier in the river; the surface
+behind the waterfall should have some light and texture; the foam at the end should be limited to where the
+waterfall and the river meet."
+**Decision.** (1) Run-in: each stream starts up to 2 m upstream (2 / 1.2 / 0.6 m, the longest that starts on this
+river's water at about the lip level), its front 1.5 cm *above* the river surface; it fades in over its first 0.8 m
+(alpha, blended over the surface) and the river grid is dropped under the body for ±0.5 m around the lip (inner
+streams; the river grid stays flat a cell past where the body starts to fall and showed through its top). Time τ is
+now counted from each stream's departure (negative on the river): ropes grow from 6 % to full over τ −0.45 → 0.1 s,
+white strands from 6 % coverage to the lip's density over τ −0.5 → 0, so the water visibly gathers speed toward the
+edge. Departure = the last point the river surface carried the stream (was: a fixed drop below the start level). (2)
+Wet rock: per stream a box from 0.6 m inside the cliff to where the stream meets the pool, half-way to its neighbours
+(ends: 0.1 m), pool to lip. Drawn last in the water pass at (almost) the far depth, so it only lands where no water
+was drawn (a body in front hides it); the fragment takes the opaque surface at its pixel and shades it only if it lies
+inside the box and behind the water (further in than the body's parabola at that height): darker (wet), a faint sky
+sheen, trickles, and light flickering through the falling water (bright ripples sliding down at 2-3 m/s) — lit from a
+fixed direction with a large shadow offset (per-pixel rock normals and the water's shadow bias drew the rock drape's
+facets as a checker). The rock seen *through* a body (its refracted background) gets the same treatment past the lip.
+A first version wrote the rock's depth from the fragment: that cost the whole water pass its early depth test (11 →
+26 ms) and was dropped. (3) Foam: the streams' pool entry points are returned with the bodies; on the pools' water
+within 10 m, foam = max(1 − smoothstep(0.5, 1.6 m, distance to an entry), 0.2 × the carried foam): a band (and the
+foam clumps) where the fall meets the pool, faint flecks downstream. Cascades and rapids elsewhere are unchanged.
+**Cost.** teest fall close: water pass 11.2 → 12.7 ms GPU, wall 15.3 → 16.7 ms (longer bodies, the boxes).
+**Not yet.** The run-in reads a little darker than the river it lies on; the rock light is blobby rather than a
+caustic network; the wet rock under a body's silhouette shows a slight stair-step (TAA mostly resolves it).
+**Evidence.** docs/shots/g5/stage21_runin_wetrock_foam.png (front before | after; lip before | after at t = 1.5 and
+1.75 s; the hollow behind the big fall; g5_falls foot before | after; from above).

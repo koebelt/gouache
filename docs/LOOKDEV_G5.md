@@ -79,3 +79,22 @@ Top differences vs the previous fall (and what is still missing):
 3. Strands follow the body's flow lines and wrap its rounded lip; they fall and stretch with the water.
 4. Still flat: the sunlit lip in a low or noon sun is a plain light teal band (glassy by design, but lacks variation).
 5. Missing: spray/mist at the foot; the body meets the foam clumps without splash.
+
+## Stage 21: run-in, wet rock behind, foam at the meeting (2026-11-23, ADR-081)
+User on stage 20: animation should start earlier in the river; light and texture behind the fall; foam only where
+the fall meets the river. Evidence docs/shots/g5/stage21_runin_wetrock_foam.png.
+Iterations:
+- Grey patches on the run-in near the lip: a layer debug (surface red, body green, rock blue) showed the river surface
+  poking through the body's top just before the lip → river grid dropped under the body there.
+- The through-body rock light also lit the riverbed under the run-in (bright blobs) → only past the lip.
+- Wet rock writing its depth from the fragment: water pass 11 → 26 ms → drawn last at the far depth instead.
+- A checker band on rock beside the g5 fall: not shadow acne, not normals — the boxes caught rock jutting in front of
+  the fall's side → only rock behind the body's parabola; ends narrowed; fixed-direction light.
+- Without water, the cliff behind the teest fall is a black slot (the river's carve cuts a notch into it): that is
+  the "blank surface" the decal now lights.
+Top differences / still missing:
+1. The water gathers speed on the river: streaks thicken and run faster toward the lip (was: motion began at the edge).
+2. Foam is a band where the fall enters the pool; the pool downstream shows water (was: a white mass over the pool).
+3. The rock behind the fall is wet and lit by moving light, also seen through thin water.
+4. The run-in band is a touch darker/greyer than the river it lies on.
+5. Still no spray or mist.

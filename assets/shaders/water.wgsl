@@ -97,10 +97,10 @@ fn fall_disp(s: f32, tau: f32, t: f32) -> f32 {
     return (rope - 0.5) * 1.3 + (bulge - 0.5) * 0.8 + (fine - 0.5) * 0.3;
 }
 
-// Rope weight of a skin point: its own (sides are rounder) × a fade-in past the lip — the start of a body runs under
-// the river surface and must stay flat there (ropes poking through it drew a sawtooth crown).
+// Rope weight of a skin point: its own (sides are rounder) × the build-up toward the lip (ADR-081: τ counts from the
+// stream's departure, negative on the river) — gentle undulation on the river, full ropes just past the lip.
 fn fall_weight(aux: vec4<f32>) -> f32 {
-    return aux.w * smoothstep(0.1, 0.35, aux.y);
+    return aux.w * mix(0.06, 1.0, smoothstep(-0.45, 0.1, aux.y));
 }
 
 // Skin point of a fall body at time `t` (`aux` = [s, τ, half thickness, rope weight]); never thinner than 30 %.
@@ -132,6 +132,19 @@ fn vs(
     o.extra = extra;
     o.aux = aux;
     let t = frame.params2.w;
+    if (extra.y > 1.5 && extra.y < 2.0) {
+        // Wet-rock box (ADR-081): the fragment shades the rock found inside it. Drawn last at (almost) the far
+        // depth: it passes only where no water was drawn at that pixel, so a body in front of the rock hides it
+        // (writing the rock's depth from the fragment cost the whole pass its early depth test: 11 → 26 ms).
+        o.normal = normal;
+        o.flow = flow;
+        let clip = frame.view_proj * vec4(pos, 1.0);
+        o.cur = clip;
+        o.prev = frame.prev_view_proj * vec4(pos, 1.0);
+        o.clip = vec4(clip.xy + frame.jitter.xy * clip.w, 1e-7 * clip.w, clip.w);
+        o.world = pos;
+        return o;
+    }
     if (extra.y > 0.5 && extra.y < 1.5) {
         // Fall body: ropes and bulges on the skin (shaded per pixel from the same function).
         let p = fall_at(pos, normal, aux, t);
@@ -397,6 +410,76 @@ fn reflection(origin: vec3<f32>, dir: vec3<f32>, noise: f32, sun: vec3<f32>, sun
     return mix(fallback, screen, w_screen);
 }
 
+// Rock behind a falling body of water (ADR-081): wet (darker), a sky sheen, trickles running down it and light
+// flickering through the falling water — bright ripples sliding down, stretched along the fall. `across` is a
+// horizontal direction along the lip (patterns are world-anchored, so the rock seen through the body and around it
+// match). Returns [light to add (premultiplied), how much of the rock's own colour it hides].
+fn wet_rock(g: vec3<f32>, n: vec3<f32>, v: vec3<f32>, across: vec3<f32>, sun: vec3<f32>, sun_rad: vec3<f32>)
+    -> vec4<f32> {
+    let t = frame.params2.w;
+    let u = dot(g, across);
+    let tr = smoothstep(0.72, 0.8, vnoise3(vec3(u * 11.0, g.y * 0.5 + t * 0.9, 3.0)))
+        * (0.6 + 0.4 * vnoise3(vec3(u * 3.0, g.y * 2.0 + t * 3.0, 5.0)));
+    let c1 = vnoise3(vec3(u * 2.2, g.y * 0.9 + t * 2.4, t * 0.4));
+    let c2 = vnoise3(vec3(u * 4.1 + 7.0, g.y * 1.7 + t * 3.1, t * 0.7 + 3.0));
+    let caust = smoothstep(0.5, 0.72, c1 * 0.6 + c2 * 0.4);
+    var sh: array<vec4<f32>, 9>;
+    for (var k = 0u; k < 9u; k++) { sh[k] = sky[k]; }
+    // Lit from a fixed direction (the light comes through the water, not off the rock's facets: per-pixel normals
+    // drew the rock drape's facets as a checker).
+    let amb = sh9_irradiance(sh, normalize(vec3(across.z, 0.6, -across.x))) * frame.params.w * frame.sun_color.w
+        * frame.ambient_tint.rgb;
+    // A generous normal offset: the water surface's bias drew shadow acne on faceted rock under a low sun.
+    let vis = surface_sun(g + n * 0.3, 0.5);
+    let light_in = amb + sun_rad / PI * vis * 0.6;
+    let rr = reflect(-v, n);
+    let sheen = sky_seen(normalize(vec3(rr.x, max(rr.y, 0.02), rr.z)), sun, sun_rad) * 0.04;
+    let l = sheen + light_in * (FALL_LIGHT * 2.6 * caust + vec3(0.6, 0.7, 0.72) * tr * 0.5);
+    return vec4(l, 0.35);
+}
+
+// Wet-rock decal fragment (ADR-081): the opaque surface at this pixel, if it lies inside this stream's box (frame:
+// normal = lip point, flow = [dir, reach, pool], aux = [half widths, lip]), soft toward the top, the pool and the
+// outer end.
+fn shade_wet_rock(i: VsOut, ground_d: f32, sun: vec3<f32>, sun_rad: vec3<f32>) -> FsOut {
+    let uv = i.clip.xy * frame.resolution.zw;
+    let g = world_from_depth(uv, ground_d, frame.inv_view_proj);
+    let d = i.flow.xy;
+    let rel = g.xz - i.normal.xz;
+    let a = dot(rel, d);
+    let across = dot(rel, vec2(-d.y, d.x));
+    let reach = i.flow.z;
+    let pool = i.flow.w;
+    let lip = i.aux.z;
+    if (across < -i.aux.x || across >= i.aux.y || a < -0.6 || a > reach + 0.3 || g.y < pool || g.y > lip) {
+        discard;
+    }
+    let w = (1.0 - smoothstep(lip - 0.45, lip - 0.05, g.y)) * smoothstep(pool, pool + 0.15, g.y)
+        * (1.0 - smoothstep(reach - 0.2, reach + 0.3, a)) * smoothstep(-0.6, -0.35, a);
+    // Only rock behind the water: the body is about reach·√(fallen / drop) out from the lip at this height (the
+    // parabola); rock further out (jutting in front of the fall's side) is dry.
+    let behind = reach * sqrt(clamp((lip - g.y) / max(lip - pool, 0.1), 0.0, 1.0));
+    let w_b = w * (1.0 - smoothstep(behind - 0.25, behind + 0.05, a));
+    if (w_b <= 0.001) { discard; }
+    let px = vec2<i32>(i.clip.xy);
+    let n = gb_unpack(textureLoad(t_normal, px, 0)).xyz;
+    let facing = w_b / w;
+    let v = normalize(frame.camera_pos.xyz - g);
+    let r = wet_rock(g, n, v, vec3(-d.y, 0.0, d.x), sun, sun_rad);
+    var o: FsOut;
+    // Blended src·α + dst·(1 − α): the light is divided by α so the sum is dst·(1 − α) + light.
+    var lit = r.rgb * w * facing;
+    // Added light fades with the haze like the surface it lands on (the haze colour itself is already in dst).
+    if (frame.debug.x == 0u || frame.debug.x == 5u) {
+        lit = apply_haze(lit, g, sun, sun_rad) - apply_haze(vec3(0.0), g, sun, sun_rad);
+    }
+    o.color = vec4(lit / (r.a * w * facing), r.a * w * facing);
+    let cu = frame.view_proj * vec4(g, 1.0);
+    let pv = frame.prev_view_proj * vec4(g, 1.0);
+    o.motion = vec4(vec2(pv.x / pv.w * 0.5 + 0.5, 0.5 - pv.y / pv.w * 0.5) - vec2(cu.x / cu.w * 0.5 + 0.5, 0.5 - cu.y / cu.w * 0.5), 0.0, 0.0);
+    return o;
+}
+
 // A fall body (ADR-080), shaded by the water it holds: per-pixel normal from the rope/bulge field, the local
 // thickness along the view (thinnest at its rounded edges) absorbs the refracted cliff behind it and scatters the
 // water's own colour; aerated water (white) gathers on rope crests and surges, a little at the lip, more and more
@@ -440,7 +523,17 @@ fn shade_fall(i: VsOut, nb: vec3<f32>, v: vec3<f32>, noise: f32, ground_d: f32, 
     var quv = q.xy;
     let qd = textureLoad(t_depth, clamp(vec2<i32>(quv * frame.resolution.xy), vec2(0), res - 1), 0);
     if (any(quv < vec2(0.0)) || any(quv > vec2(1.0)) || qd > i.clip.z) { quv = uv; }
-    let bg = textureSampleLevel(t_radiance, s_lin, quv, 0.0).rgb;
+    var bg = textureSampleLevel(t_radiance, s_lin, quv, 0.0).rgb;
+    // The rock seen through the body is wet and lit through the falling water (ADR-081).
+    let qpx = clamp(vec2<i32>(quv * frame.resolution.xy), vec2(0), res - 1);
+    let bd = textureLoad(t_depth, qpx, 0);
+    if (bd > 0.0 && trans > 0.03 && tau > -0.05) {
+        let gb = world_from_depth(quv, bd, frame.inv_view_proj);
+        let wr = wet_rock(gb, gb_unpack(textureLoad(t_normal, qpx, 0)).xyz, v, t3, sun, sun_rad);
+        // Only past the lip: on the run-in the body lies over the riverbed, not a cliff.
+        let past = smoothstep(-0.05, 0.25, tau);
+        bg = mix(bg, bg * (1.0 - wr.a) + wr.rgb, past);
+    }
 
     // Light on the water: form-shaded (wrap), the sun partly carried into the water rather than lit off its skin.
     var sh: array<vec4<f32>, 9>;
@@ -461,8 +554,9 @@ fn shade_fall(i: VsOut, nb: vec3<f32>, v: vec3<f32>, noise: f32, ground_d: f32, 
     let ph = tau - t;
     let streak = vnoise3(vec3(s * 8.0, ph * 1.2, 4.0)) * 0.55 + vnoise3(vec3(s * 19.0 + 3.0, ph * 2.5, 6.0)) * 0.3
         + vnoise3(vec3(s * 41.0 + 9.0, ph * 5.0, 8.0)) * 0.15;
-    let cover = mix(mix(0.55, 0.22, smoothstep(0.03, 0.35, prog)), 0.6, smoothstep(0.6, 0.95, prog))
-        + (crest - 0.5) * 0.35 + (1.0 - i.aux.w) * 0.2;
+    // On the river before the lip (τ < 0) a few streaks only, gathering toward the edge.
+    let cover = mix(0.06, mix(mix(0.55, 0.22, smoothstep(0.03, 0.35, prog)), 0.6, smoothstep(0.6, 0.95, prog)),
+        smoothstep(-0.5, 0.02, tau)) + (crest - 0.5) * 0.35 + (1.0 - i.aux.w) * 0.2;
     let thr = 1.0 - clamp(cover, 0.02, 0.95);
     let white_amt = smoothstep(thr, thr + 0.025, streak);
     let band = smoothstep(thr - 0.06, thr - 0.045, streak);
@@ -497,7 +591,8 @@ fn shade_fall(i: VsOut, nb: vec3<f32>, v: vec3<f32>, noise: f32, ground_d: f32, 
         col = n * 0.5 + 0.5;
     }
     var o: FsOut;
-    o.color = vec4(col, 1.0);
+    // Fades in over the river at the start of its run-in (flow.w).
+    o.color = vec4(col, i.flow.w);
     let cu = vec2(i.cur.x / i.cur.w * 0.5 + 0.5, 0.5 - i.cur.y / i.cur.w * 0.5);
     let pu = vec2(i.prev.x / i.prev.w * 0.5 + 0.5, 0.5 - i.prev.y / i.prev.w * 0.5);
     o.motion = vec4(pu - cu, 0.0, 0.0);
@@ -512,6 +607,11 @@ fn fs(i: VsOut) -> FsOut {
     let footprint = max(length(fwidth(i.world.xz)), 1e-4);
     // Manual depth test against the opaque scene (reversed Z: larger is nearer); the bank hides the plane.
     let ground_d = textureLoad(t_depth, px, 0);
+    if (i.extra.y > 1.5 && i.extra.y < 2.0) {
+        // Wet-rock box: shades the opaque surface itself (its own depth is a far placeholder).
+        if (ground_d <= 0.0 || (frame.debug.x != 0u && frame.debug.x != 5u)) { discard; }
+        return shade_wet_rock(i, ground_d, frame.sun_dir.xyz, sky[9].rgb * frame.sun_color.rgb * frame.sun_color.w);
+    }
     if (ground_d > i.clip.z) { discard; }
     // Analysis views: the ground under the water (indirect, AO, shadow) or the water normal.
     let dbg = frame.debug.x;

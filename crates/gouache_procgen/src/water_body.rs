@@ -1284,22 +1284,54 @@ pub fn bodies_mesh(hf: &Heightfield, bodies: &[WaterBody], mesh: &mut WaterMesh)
     let inside = |k: usize| wet[k];
     // Falls are closed bodies of their own (ADR-080); the surface lays their face at the pool below.
     let mut falls = WaterMesh::default();
-    let under = crate::waterfall::fall_bodies(hf, &hits, r, &wet, &mut falls);
-    // Opaque layers sort in the water depth; the translucent chutes of the surface draw first.
-    emit_surface(hf, &hits, r, &inside, &under, mesh);
+    let mut decals = WaterMesh::default();
+    let found = crate::waterfall::fall_bodies(hf, &hits, r, &wet, &mut falls, &mut decals);
+    // Foam below a fall belongs where it meets the pool (ADR-081): within ~1.5 m of the streams' entry points; the
+    // foam the water carries on downstream is cut to faint flecks (it covered the whole pool in a white mass).
+    if !found.impacts.is_empty() {
+        let (lo, hi) = found.impacts.iter().fold(([f32::MAX; 2], [f32::MIN; 2]), |(lo, hi), p| {
+            ([lo[0].min(p[0]), lo[1].min(p[1])], [hi[0].max(p[0]), hi[1].max(p[1])])
+        });
+        for j in 0..h {
+            for i in 0..w {
+                let Some(hit) = hits[j * w + i].as_mut() else { continue };
+                let (x, z) =
+                    (hf.origin[0] + (r.x0 + i) as f32 * hf.cell, hf.origin[1] + (r.z0 + j) as f32 * hf.cell);
+                if x < lo[0] - 10.0 || x > hi[0] + 10.0 || z < lo[1] - 10.0 || z > hi[1] + 10.0 {
+                    continue;
+                }
+                // Only the water of these pools (not a cascade or a river elsewhere in the box).
+                let d = found
+                    .impacts
+                    .iter()
+                    .filter(|p| (p[2] - hit.surface).abs() < 0.35)
+                    .map(|p| (p[0] - x).hypot(p[1] - z))
+                    .fold(f32::MAX, f32::min);
+                if d < 10.0 {
+                    let near = 1.0 - smoothstep(0.5, 1.6, d);
+                    hit.foam = near.max(hit.foam * 0.2);
+                }
+            }
+        }
+    }
+    // Opaque layers sort in the water depth; the translucent chutes of the surface draw first; the wet-rock decals
+    // last (they test the depth of what is already drawn).
+    emit_surface(hf, &hits, r, &inside, &found.under, &found.hidden, mesh);
     foam_clumps(hf, &hits, r, &inside, mesh);
     mesh.append(&falls);
+    mesh.append(&decals);
 }
 
 /// The surface grid: a vertex at every sample of a cell that touches the water, at its level — at the pool level
 /// under a fall body (`under`), whose face the body replaces; quads climbing from that pool to the river above
-/// are left out.
+/// are left out, and so are quads touching river the body covers around its lip (`hidden`).
 fn emit_surface(
     hf: &Heightfield,
     hits: &[Option<WaterHit>],
     r: DirtyRect,
     inside: &dyn Fn(usize) -> bool,
     under: &[Option<f32>],
+    hidden: &[bool],
     mesh: &mut WaterMesh,
 ) {
     let (w, h) = (r.x1 - r.x0 + 1, r.z1 - r.z0 + 1);
@@ -1353,7 +1385,7 @@ fn emit_surface(
                 continue;
             }
             let cells = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)].map(|(a, b)| b * w + a);
-            if !cells.iter().any(|&k| inside(k)) {
+            if !cells.iter().any(|&k| inside(k)) || cells.iter().any(|&k| hidden[k]) {
                 continue;
             }
             // From a fall's pool up to the river above it: the body is there instead.

@@ -14,6 +14,8 @@ use std::collections::VecDeque;
 
 /// Fall bodies' `kind` in [`WaterMesh::extra`].
 pub const KIND_FALL: f32 = 1.0;
+/// Wet-rock boxes behind the falls (ADR-081): screen-space decals on the cliff the water falls past.
+pub const KIND_WET_ROCK: f32 = 1.75;
 /// Smallest drop that makes a fall body (m); smaller steps (cascades of pools, ADR-070) stay chutes of the surface.
 const MIN_DROP: f32 = 1.2;
 /// Spacing of the streams across the lip (m).
@@ -26,10 +28,14 @@ const H0: f32 = 0.2;
 const CAP: usize = 6;
 /// Gravity (m/s²).
 const G: f32 = 9.81;
-/// How far upstream of the face a stream starts (m): under the river surface, so the body grows out of it.
-const RUN_IN: f32 = 0.6;
-/// The front skin sits this far under the river surface while the water is still on it (no z-fight).
-const UNDER: f32 = 0.02;
+/// How far upstream of the face a stream starts (m, longest first where the river allows): the body lies on the
+/// river and its motion builds up toward the lip (ADR-081; 0.6 m started the animation at the edge).
+const RUN_IN: [f32; 3] = [2.0, 1.2, 0.6];
+/// Distance (m) over which the body fades in at the start of its run-in, over the river surface.
+const FADE_IN: f32 = 0.8;
+/// The front skin sits this far under the river surface while the water is on it (negative: just above it — the
+/// body draws over the surface there and fades in from the start of its run-in).
+const UNDER: f32 = -0.015;
 
 /// The highest face sample of a bin across the fall: (x, z), level, sheet direction, speed.
 type Top = ([f32; 2], f32, [f32; 2], f32);
@@ -46,6 +52,19 @@ struct Stream {
     foot: f32,
     /// Launch speed (m/s).
     v0: f32,
+    /// Arc length at which it leaves the river (last point the river surface carried it).
+    dep: f32,
+}
+
+/// What the falls add besides their bodies.
+pub struct Falls {
+    /// For every grid sample of a falling face the bodies replace, the pool level below it (see [`fall_bodies`]).
+    pub under: Vec<Option<f32>>,
+    /// Where the streams enter the pool: (x, z, pool level). Foam belongs there (ADR-081).
+    pub impacts: Vec<[f32; 3]>,
+    /// River samples the body covers around its lip (the river grid stays flat a cell past where the body starts
+    /// to fall and showed through its top): the surface leaves them out.
+    pub hidden: Vec<bool>,
 }
 
 /// Water level at (x, z) from the merged grid (bilinear where the four samples have water, else the nearest).
@@ -113,13 +132,14 @@ fn throw(
         return None;
     }
     let drop = lip - foot;
-    let support = |a: f32, h: f32, y: f32| -> f32 {
+    let support = |a: f32, h: f32, y: f32| -> (f32, bool) {
         let [x, z] = at(a);
-        // On the river above the fall the body rides under its surface (the bed may cut through it out of sight: a
-        // shallow river under a thick body pushed its front up through the surface). Below, the ground holds it.
+        // On the river above the fall the body rides with its front at the surface (the bed may cut through it out
+        // of sight: a shallow river under a thick body pushed its front up through the surface). Below, the ground
+        // holds it.
         match level_at(hf, hits, r, x, z) {
-            Some(l) if y > foot + 0.5 && l > foot + 0.4 => l - h - UNDER,
-            _ => hf.sample(x, z) + h * 0.9,
+            Some(l) if y > foot + 0.5 && l > foot + 0.4 => (l - h - UNDER, true),
+            _ => (hf.sample(x, z) + h * 0.9, false),
         }
     };
     let dt = 0.004;
@@ -127,14 +147,15 @@ fn throw(
     let (mut a, mut y, mut va, mut vy, mut t) = (0.0f32, lip - h_lip - UNDER, v0, 0.0f32, 0.0f32);
     let mut path = vec![[a, y, t, v0]];
     let mut since = 0.0f32;
+    let (mut len, mut dep) = (0.0f32, 0.0f32);
     for _ in 0..1500 {
         let speed = va.hypot(vy);
         let h = half_thickness(v0, speed, drop);
         vy -= G * dt;
         let (na, ny) = (a + va * dt, y + vy * dt);
-        let s = support(na, h, ny);
+        let (s, river) = support(na, h, ny);
         let e = 0.05;
-        let slope = (support(na + e, h, s) - support(na - e, h, s)) / (2.0 * e);
+        let slope = (support(na + e, h, s).0 - support(na - e, h, s).0) / (2.0 * e);
         // Held up where the support is above the next step, unless it drops away steeper than 45°: there the water
         // leaves it and falls freely (redirecting the speed down a cliff-edge ramp made it slide down the rock).
         let held = ny < s && slope > -1.0;
@@ -148,7 +169,12 @@ fn throw(
         } else {
             (na, ny)
         };
-        since += (na - a).hypot(ny - y);
+        let step = (na - a).hypot(ny - y);
+        since += step;
+        len += step;
+        if held && river {
+            dep = len;
+        }
         a = na;
         y = ny;
         t += dt;
@@ -175,7 +201,7 @@ fn throw(
         }
     }
     path.push([a, y, t, va.hypot(vy)]);
-    (path.len() > 3).then_some(Stream { start, dir, path, lip, foot, v0 })
+    (path.len() > 3).then_some(Stream { start, dir, path, lip, foot, v0, dep })
 }
 
 /// Cumulative arc length along a stream's path.
@@ -185,13 +211,6 @@ fn arc_lengths(path: &[[f32; 4]]) -> Vec<f32> {
         len[i] = len[i - 1] + (path[i][0] - path[i - 1][0]).hypot(path[i][1] - path[i - 1][1]);
     }
     len
-}
-
-/// Arc length at which a stream leaves the river surface (drops clear of the level it rode under).
-fn departure(s: &Stream, len: &[f32]) -> f32 {
-    let h = half_thickness(s.v0, s.v0, s.lip - s.foot);
-    let i = s.path.iter().position(|p| p[1] < s.lip - h - UNDER - 0.03).unwrap_or(0);
-    len[i.saturating_sub(1)]
 }
 
 /// Point at arc length `target` along a stream (clamped to its ends): (a, y, time, speed).
@@ -230,13 +249,15 @@ fn smooth_run<T: Copy>(v: &mut [T], get: impl Fn(&T) -> [f32; 3], set: impl Fn(&
 /// `mesh` and returns, for every grid sample of a falling face the bodies replace, the pool level below it: the
 /// surface lays those samples at the pool (water behind and under the fall, the upper ones buried in the cliff)
 /// and drops its quads that would climb from the pool to the river (the old sheet).
+/// Wet-rock decal boxes go to `decals` (drawn after everything else in the water pass).
 pub fn fall_bodies(
     hf: &Heightfield,
     hits: &[Option<WaterHit>],
     r: DirtyRect,
     wet: &[bool],
     mesh: &mut WaterMesh,
-) -> Vec<Option<f32>> {
+    decals: &mut WaterMesh,
+) -> Falls {
     let (w, h) = (r.x1 - r.x0 + 1, r.z1 - r.z0 + 1);
     let cell = hf.cell;
     let lvl = |i: usize, j: usize| hits[j * w + i].map(|c| c.surface);
@@ -291,6 +312,8 @@ pub fn fall_bodies(
         groups.push(members);
     }
     let mut covered: Vec<Option<f32>> = vec![None; w * h];
+    let mut impacts = Vec::new();
+    let mut hidden = vec![false; w * h];
     let wpos =
         |k: usize| [hf.origin[0] + (r.x0 + k % w) as f32 * cell, hf.origin[1] + (r.z0 + k / w) as f32 * cell];
     for members in &groups {
@@ -377,8 +400,25 @@ pub fn fall_bodies(
                         }
                         q = [q[0] - dir[0] * 0.05, q[1] - dir[1] * 0.05];
                     }
-                    let start = [q[0] - dir[0] * RUN_IN, q[1] - dir[1] * RUN_IN];
-                    throw(hf, hits, wet, r, start, dir, s.clamp(1.6, 3.0))
+                    // The longest run-in that still starts on this river's water.
+                    let wet_at = |p: [f32; 2]| {
+                        let i = ((p[0] - hf.origin[0]) / cell).round() as isize - r.x0 as isize;
+                        let j = ((p[1] - hf.origin[1]) / cell).round() as isize - r.z0 as isize;
+                        i >= 0
+                            && j >= 0
+                            && i < w as isize
+                            && j < h as isize
+                            && wet[j as usize * w + i as usize]
+                    };
+                    let lip_here = level_at(hf, hits, r, q[0], q[1]);
+                    RUN_IN.iter().find_map(|&run| {
+                        let start = [q[0] - dir[0] * run, q[1] - dir[1] * run];
+                        let ok = wet_at(start)
+                            && level_at(hf, hits, r, start[0], start[1])
+                                .zip(lip_here)
+                                .is_some_and(|(l, k)| (l - k).abs() < 0.3);
+                        if ok { throw(hf, hits, wet, r, start, dir, s.clamp(1.6, 3.0)) } else { None }
+                    })
                 })
                 .collect();
             // Streams cut short (they ran off the water at the fall's ragged sides) take the path of the nearest
@@ -416,7 +456,8 @@ pub fn fall_bodies(
                     path
                 };
                 if path.len() > 3 {
-                    part.push(Stream { path, foot: st.foot.min(src.foot + dy), ..*st });
+                    let dep = if full(i) { st.dep } else { src.dep };
+                    part.push(Stream { path, foot: st.foot.min(src.foot + dy), dep, ..*st });
                 }
             }
             // At least three streams (0.6 m): two made shards.
@@ -425,20 +466,41 @@ pub fn fall_bodies(
                 for &k in members {
                     covered[k] = Some(covered[k].map_or(pool, |p| p.min(pool)));
                 }
-                skin(&part, mesh);
+                // Hide the river under the body around its lip (inner streams: the rounded sides sink into the
+                // river and need it there).
+                for st in &part[1..part.len() - 1] {
+                    let lens = arc_lengths(&st.path);
+                    let a_dep = along(&st.path, &lens, st.dep)[0];
+                    let mut a = a_dep - 0.5;
+                    while a <= a_dep + 0.5 {
+                        let x = st.start[0] + st.dir[0] * a;
+                        let z = st.start[1] + st.dir[1] * a;
+                        let i = ((x - hf.origin[0]) / cell).round() as isize - r.x0 as isize;
+                        let j = ((z - hf.origin[1]) / cell).round() as isize - r.z0 as isize;
+                        if i >= 0 && j >= 0 && i < w as isize && j < h as isize {
+                            hidden[j as usize * w + i as usize] = true;
+                        }
+                        a += cell * 0.5;
+                    }
+                }
+                skin(&part, mesh, decals, &mut impacts);
             }
         }
     }
-    covered
+    Falls { under: covered, impacts, hidden }
 }
 
 /// Skin a run of streams into one closed body: rings (front across, rounded side, back across, rounded side)
 /// every `ROW` down the fall, joined ring to ring. Rings line up where the streams leave the river (each ring is
 /// the same distance past every stream's lip: sampling each stream by its own fraction folded the lip into humps).
-fn skin(streams: &[Stream], mesh: &mut WaterMesh) {
+fn skin(streams: &[Stream], mesh: &mut WaterMesh, decals: &mut WaterMesh, impacts: &mut Vec<[f32; 3]>) {
     let n = streams.len();
     let lens: Vec<Vec<f32>> = streams.iter().map(|s| arc_lengths(&s.path)).collect();
-    let deps: Vec<f32> = streams.iter().zip(&lens).map(|(s, l)| departure(s, l)).collect();
+    let deps: Vec<f32> = streams.iter().zip(&lens).map(|(s, l)| s.dep.min(l[l.len() - 1])).collect();
+    // Time is counted from each stream's departure (negative on the river): the shader builds the motion up toward
+    // the lip from it.
+    let t_dep: Vec<f32> =
+        streams.iter().zip(&lens).zip(&deps).map(|((s, l), &d)| along(&s.path, l, d)[2]).collect();
     let pre = deps.iter().copied().fold(0.0, f32::max);
     let post = lens.iter().zip(&deps).map(|(l, d)| l[l.len() - 1] - d).fold(0.0, f32::max);
     let rows_pre = (pre / ROW).ceil() as usize;
@@ -446,6 +508,7 @@ fn skin(streams: &[Stream], mesh: &mut WaterMesh) {
     // Centres (smoothed across the fall per row), time, speed, half thickness.
     let mut c = vec![[0.0f32; 3]; n * (rows + 1)];
     let mut tsv = vec![[0.0f32; 3]; n * (rows + 1)];
+    let mut fade = vec![0.0f32; n * (rows + 1)];
     // Edge streams are thinner (the body rounds off at its sides).
     let width = (n as f32 - 1.0) * BIN;
     for (b, s) in streams.iter().enumerate() {
@@ -455,7 +518,8 @@ fn skin(streams: &[Stream], mesh: &mut WaterMesh) {
             let target = deps[b] + (row as f32 - rows_pre as f32) * ROW;
             let [a, y, t, v] = along(&s.path, &lens[b], target);
             c[row * n + b] = [s.start[0] + s.dir[0] * a, y, s.start[1] + s.dir[1] * a];
-            tsv[row * n + b] = [t, v, half_thickness(s.v0, v, s.lip - s.foot) * taper];
+            tsv[row * n + b] = [t - t_dep[b], v, half_thickness(s.v0, v, s.lip - s.foot) * taper];
+            fade[row * n + b] = (target / FADE_IN).clamp(0.0, 1.0);
         }
     }
     for row in 0..=rows {
@@ -501,7 +565,7 @@ fn skin(streams: &[Stream], mesh: &mut WaterMesh) {
                 let prog = ((s.lip - cc[1]) / (s.lip - s.foot)).clamp(0.0, 1.0);
                 let emit = |mesh: &mut WaterMesh, nrm: [f32; 3], u: f32, wgt: f32| {
                     let p = [cc[0] + nrm[0] * hh, cc[1] + nrm[1] * hh, cc[2] + nrm[2] * hh];
-                    let i = mesh.push(p, nrm, [s.dir[0], s.dir[1], v, s.v0]) as usize;
+                    let i = mesh.push(p, nrm, [s.dir[0], s.dir[1], v, fade[row * n + b]]) as usize;
                     mesh.extra[i] = [prog, KIND_FALL];
                     mesh.aux[i] = [u, t, hh, wgt];
                 };
@@ -525,6 +589,53 @@ fn skin(streams: &[Stream], mesh: &mut WaterMesh) {
         for k in 0..ring as u32 {
             let k1 = (k + 1) % ring as u32;
             mesh.indices.extend_from_slice(&[r0 + k, r1 + k, r1 + k1, r0 + k, r1 + k1, r0 + k1]);
+        }
+    }
+    // Where the streams enter the pool (the last ring).
+    for (b, s) in streams.iter().enumerate() {
+        let e = c[rows * n + b];
+        impacts.push([e[0], e[2], s.foot]);
+    }
+    wet_rock(streams, &lens, &deps, decals);
+}
+
+/// Wet-rock boxes behind a body (ADR-081): one box per stream, from just inside the cliff (0.6 m behind the lip) out
+/// to where the stream meets the pool, across half the way to its neighbours, from the pool up to the lip. The shader
+/// shades the opaque surface found inside a box: wet and darker, a sky sheen, trickles and light flickering through
+/// the falling water. Vertices carry the box frame: normal = the lip point (x, ·, z), flow = [dir, reach, pool],
+/// aux = [half width back, half width forward, lip level, 0].
+fn wet_rock(streams: &[Stream], lens: &[Vec<f32>], deps: &[f32], decals: &mut WaterMesh) {
+    let n = streams.len();
+    let lip_xz = |b: usize| {
+        let s = &streams[b];
+        let a = along(&s.path, &lens[b], deps[b])[0];
+        [s.start[0] + s.dir[0] * a, s.start[1] + s.dir[1] * a]
+    };
+    let pts: Vec<[f32; 2]> = (0..n).map(lip_xz).collect();
+    let half = |p: [f32; 2], q: [f32; 2]| (p[0] - q[0]).hypot(p[1] - q[1]) * 0.5;
+    for (b, s) in streams.iter().enumerate() {
+        let o = pts[b];
+        let d = s.dir;
+        let t = [-d[1], d[0]];
+        // The end boxes stop at the body's rounded side (rock beside a fall is not wet).
+        let hw0 = if b > 0 { half(o, pts[b - 1]) } else { 0.1 };
+        let hw1 = if b + 1 < n { half(o, pts[b + 1]) } else { 0.1 };
+        let reach = s.path.last().map_or(0.0, |p| p[0]) - along(&s.path, &lens[b], deps[b])[0];
+        let (a0, a1) = (-0.6, reach + 0.3);
+        let (y0, y1) = (s.foot, s.lip + 0.1);
+        let base = decals.positions.len() as u32;
+        for k in 0..8 {
+            let a = if k & 1 == 0 { a0 } else { a1 };
+            let u = if k & 2 == 0 { -hw0 } else { hw1 };
+            let y = if k & 4 == 0 { y0 } else { y1 };
+            let p = [o[0] + d[0] * a + t[0] * u, y, o[1] + d[1] * a + t[1] * u];
+            let i = decals.push(p, [o[0], 0.0, o[1]], [d[0], d[1], reach, s.foot]) as usize;
+            decals.extra[i] = [0.0, KIND_WET_ROCK];
+            decals.aux[i] = [hw0, hw1, s.lip, 0.0];
+        }
+        for f in [[0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]] {
+            let q = f.map(|k| base + k);
+            decals.indices.extend_from_slice(&[q[0], q[1], q[2], q[0], q[2], q[3]]);
         }
     }
 }
