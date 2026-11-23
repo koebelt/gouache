@@ -66,9 +66,9 @@ impl Default for BoulderSpec {
         Self {
             enabled: true,
             slope_deg: [50.0, 60.0],
-            size: [6.5, 12.0],
-            protrude: [0.5, 2.4],
-            cell: [4.6, 3.8],
+            size: [5.5, 10.0],
+            protrude: [0.25, 1.0],
+            cell: [4.0, 3.6],
             seed: 7,
         }
     }
@@ -102,6 +102,8 @@ pub struct Boulder {
     pub frame: Mat3,
     /// Shape seed.
     pub seed: u32,
+    /// No part rises above this height (m): cliff boulders on a plateau's rim end flush under its top surface.
+    pub cap: f32,
 }
 
 /// Icosphere subdivision for placed rocks (2562 vertices) and cliff boulders (642).
@@ -168,7 +170,7 @@ impl Shape {
         }
         planes.push((Vec3::NEG_Y, -BOTTOM));
         // Big facets cutting the upper corners and edges: the chunky, broken look of a real block.
-        let cuts = 4 + (r.next_u32() % 5) as usize;
+        let cuts = 6 + (r.next_u32() % 5) as usize;
         for _ in 0..cuts {
             let mut d;
             loop {
@@ -179,7 +181,7 @@ impl Shape {
                 }
             }
             let n = d.normalize();
-            planes.push((n, r.range(0.62, 0.9)));
+            planes.push((n, r.range(0.55, 0.85)));
         }
         // Chips bitten out of edges and corners.
         let mut chips = Vec::new();
@@ -187,7 +189,7 @@ impl Shape {
             let d = Vec3::new(r.jitter(1.0), r.range(0.0, 1.0), r.jitter(1.0)).normalize_or(Vec3::Y);
             chips.push((d * r.range(0.95, 1.15), r.range(0.12, 0.28)));
         }
-        Self { planes, chips, k: r.range(0.05, 0.09), salt: (hash_u32(seed) & 0x7fff) as i32, dings: 1.0 }
+        Self { planes, chips, k: r.range(0.018, 0.035), salt: (hash_u32(seed) & 0x7fff) as i32, dings: 1.0 }
     }
 
     fn sdf(&self, p: Vec3) -> f32 {
@@ -197,13 +199,13 @@ impl Shape {
             d = if d == f32::MIN { v } else { smax(d, v, self.k) };
         }
         // No spikes where many cuts miss a corner.
-        d = smax(d, p.length() - 1.3, 0.2);
+        d = smax(d, p.length() - 1.4, 0.1);
         for (c, r) in &self.chips {
             d = smax(d, r - (p - *c).length(), 0.05);
         }
         // Dings: dents and bumps at two scales plus sharp fracture creases.
         let s = self.salt;
-        let dent = 0.022 * vnoise3(p * 3.3, s) + 0.011 * vnoise3(p * 7.9, s + 1);
+        let dent = 0.012 * vnoise3(p * 3.3, s) + 0.006 * vnoise3(p * 7.9, s + 1);
         let crease = (1.0 - vnoise3(p * 1.9 + Vec3::splat(4.1), s + 2).abs()).powi(10);
         d + self.dings * (dent + 0.018 * crease)
     }
@@ -347,8 +349,12 @@ pub fn place_unit_rock(u: &UnitRock, b: &Boulder, look: &BoulderLook, out: &mut 
         + Vec3::new(j2 * 0.6, j2 * 0.5, j2 * 0.2) * look.jitter;
     let v0 = out.vertices.len() as u32;
     for i in 0..u.pos.len() {
-        let p = b.center + b.frame * u.pos[i];
-        let n = (nm * u.grad[i]).normalize_or(Vec3::Y);
+        let mut p = b.center + b.frame * u.pos[i];
+        let mut n = (nm * u.grad[i]).normalize_or(Vec3::Y);
+        if p.y > b.cap {
+            p.y = b.cap;
+            n = Vec3::Y;
+        }
         let dust = smooth(0.75, 0.97, n.y) * look.dust_amount;
         let c = base.lerp(Vec3::from(look.dust), dust).clamp(Vec3::splat(0.02), Vec3::splat(0.98));
         out.vertices.push(Vertex {
@@ -394,7 +400,7 @@ pub fn placed_boulder(r: &RockIntent, ground: &dyn Fn(f32, f32) -> f32) -> Bould
     let up = Vec3::Y.lerp(n, 0.35).normalize();
     let frame = frame_on(up, r.yaw_deg.to_radians(), scale);
     let center = Vec3::new(x, low, z) - frame * Vec3::new(0.0, BOTTOM, 0.0) - up * (0.25 * scale.y);
-    Boulder { center, frame, seed: r.seed }
+    Boulder { center, frame, seed: r.seed, cap: f32::INFINITY }
 }
 
 /// Mesh every placed rock.
@@ -504,9 +510,10 @@ impl Heightfield {
         let (hx, hz) = self.grad_at(p.x, p.z);
         let n = Vec3::new(-hx, 1.0, -hz).normalize();
         // Blocks wider along the contour than up the face (ledges and strata, not round cobbles), a little tilt so
-        // the faces catch the light differently, and the top edge leaning out a touch.
+        // the faces catch the light differently. The long axis stays in the face: tipped out of it, the end of a long
+        // block stands off the cliff as a thin fin.
         let size = r.range(b.size[0], b.size[1].max(b.size[0]));
-        let across = size * 0.5 * r.range(0.85, 1.25);
+        let across = size * 0.5 * r.range(0.8, 1.05);
         let up_face = size * 0.5 * r.range(0.55, 0.85);
         // The terrain cuts the boulder at unit height -cut .. below its middle, where the block is widest: the face
         // shows a big rock, not its rounded cap.
@@ -514,14 +521,26 @@ impl Heightfield {
         let cut = r.range(0.0, 0.35);
         let thick = protrude / (0.95 + cut);
         let side = if n.y.abs() > 0.99 { Vec3::X } else { Vec3::Y.cross(n).normalize() };
-        let tilt = Vec3::new(r.jitter(0.18), r.range(0.0, 0.15), r.jitter(0.18));
+        let tilt = Vec3::new(r.jitter(0.1), r.range(0.0, 0.08), r.jitter(0.1));
         let up = (n + tilt).normalize();
-        let along = (side + up * r.jitter(0.15)).normalize();
+        let along = side;
         let x = (along - up * along.dot(up)).normalize();
         let z = x.cross(up);
         let frame = Mat3::from_cols(x * across, up * thick, z * up_face);
         let center = p + n * (cut * thick);
-        Some(Boulder { center, frame, seed: h })
+        // Cap at the highest ground across the boulder's reach, a few centimetres under it: along a plateau's rim the
+        // block ends in a flat top just below the grass (the cliff meets the top surface instead of a row of rocks
+        // sticking up); lower on the face the ground within reach is far above the boulder, so nothing changes.
+        let reach = across.max(up_face);
+        let mut top = p.y;
+        for ring in 1..=3 {
+            let rr = reach * ring as f32 / 3.0;
+            for k in 0..8 {
+                let a = (k as f32 + 0.5 * ring as f32) * std::f32::consts::FRAC_PI_4;
+                top = top.max(self.sample(p.x + rr * a.cos(), p.z + rr * a.sin()));
+            }
+        }
+        Some(Boulder { center, frame, seed: h, cap: top - 0.04 })
     }
 }
 

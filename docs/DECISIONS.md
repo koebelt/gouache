@@ -1586,3 +1586,12 @@ became a pillow with ~0.5 m of relief on a 47 m wall — and the crack AO was pa
 cover buffer (grass is hidden inside them, which reads as grass at the foot); trees and grass ignore placed rocks.
 **Evidence.** docs/shots/g2/rocks/cliff_boulders_adr089.png (test2 overview before | after; close before | after),
 docs/shots/g2/rocks/rock_tool_adr089.png (scene g2_rock_tool, bookmark g2_rock_tool).
+**Amendment 1 (2026-11-23, user: "they stick out too much, need to be more angular, and on a plateau they should
+meet the top surface, not stick out").** Protrusion 0.25-1.0 m (was 0.5-2.4); sharper shapes: edge rounding
+0.018-0.035 (was 0.05-0.09), 6-10 corner facets cut deeper, half the dents, weaker spherical rounding. Each cliff
+boulder carries a `cap`: the highest ground across its reach (3 rings × 8 samples around its anchor) less 4 cm; no
+vertex rises above it (capped vertices take an up normal), so rim boulders end in a flat top just under the plateau's
+grass. A first per-vertex cap (ground within 1.2 m of each vertex) sliced the parts standing off the face into black
+shelves — rejected. Blocks keep their long axis in the face and tilt half as much (0.1): a long block tipped out of a
+curved face stood off it as a thin fin at the silhouette; blocks are also shorter along the contour (5.5-10 m, ×0.8-1.05).
+Evidence docs/shots/g2/rocks/cliff_boulders_adr089_am1.png (ADR-089 vs amendment: overview, rim, close).
