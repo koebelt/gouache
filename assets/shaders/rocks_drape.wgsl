@@ -180,6 +180,9 @@ fn voronoi(p: vec3<f32>) -> Cell {
 }
 
 // Polynomial smooth minimum (softened break between a slab face and its chamfer).
+/// Height of a rock's lip over the ground where it ends at the top of a face (m).
+const ROCK_LIP: f32 = 0.07;
+
 fn smin(a: f32, b: f32, k: f32) -> f32 {
     let h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
     return mix(b, a, h) - k * h * (1.0 - h);
@@ -246,19 +249,27 @@ fn rock_point(xz: vec2<f32>) -> RockPoint {
     let crease = pow(1.0 - abs(vnoise3(p * 0.45, 87u)), 8.0);
     let ding = ru.form.w * (dent - 1.2 * crease) * smoothstep(0.0, rim, edge);
     let disp_rock = smin(top + ding, chamfer, 0.04);
-    let disp = mix(-ru.misc.z, disp_rock, rock) - ru.misc.y * m.z - ru.misc.x * path;
-    var rp: RockPoint;
-    rp.pos = p + n * disp;
-    // Meet the top surface smoothly (ADR-089 am. 5): the rock never rises above the highest ground just uphill of it
-    // (within 2.5 m), eased in by a smooth minimum. At a plateau's rim the rocks roll into the top surface instead of
-    // sticking up past it; lower on a face the ground uphill is far above, so nothing changes.
-    var ceil_h = height_at(rp.pos.xz);
+    var disp = mix(-ru.misc.z, disp_rock, rock) - ru.misc.y * m.z - ru.misc.x * path;
+    // The highest ground just uphill (within 2.5 m): the top of whatever this rock clads.
+    var ceil_h = h;
     for (var k = 0; k < 8; k++) {
         let a = f32(k) * 0.7853982;
         let d = vec2(cos(a), sin(a));
-        ceil_h = max(ceil_h, max(height_at(rp.pos.xz + d * 1.0), height_at(rp.pos.xz + d * 2.5)));
+        ceil_h = max(ceil_h, max(height_at(xz + d * 1.0), height_at(xz + d * 2.5)));
     }
-    rp.pos.y = smin(rp.pos.y, ceil_h - 0.2, 0.8);
+    // Lip (ADR-089 am. 6): at the top of a rock face, where the rock thins out onto gentle ground, it ends as a slab
+    // standing ROCK_LIP above the ground with a short steep edge, out to where the rock zone ends (the grass rule clears
+    // that far). Sinking it under the ground there left a band of bare ground and a jagged grazing intersection.
+    // Only at tops (ground uphill within 0.5 m): at a cliff's foot rocks keep diving into the ground.
+    let at_top = 1.0 - smoothstep(0.3, 0.6, ceil_h - h);
+    let lip_w = smoothstep(0.0, 0.05, max(m.x, whole)) * (1.0 - path) * (1.0 - smoothstep(0.0, 0.1, m.w)) * at_top;
+    disp = max(disp, mix(-ru.misc.z, ROCK_LIP, lip_w));
+    var rp: RockPoint;
+    rp.pos = p + n * disp;
+    // Meet the top surface smoothly (ADR-089 am. 5): the rock never rises above that ground plus the lip, eased in by
+    // a smooth minimum. At a plateau's rim the rocks roll over into the lip instead of sticking up past the top;
+    // lower on a face the ground uphill is far above, so nothing changes.
+    rp.pos.y = smin(rp.pos.y, ceil_h + ROCK_LIP, 0.4);
     rp.id = c.id;
     rp.profile = clamp(edge / rim, 0.0, 1.0);
     // Crack shading band (ADR-089): a narrow strip in metres (never narrower than two samples along the surface),

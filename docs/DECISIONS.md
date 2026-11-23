@@ -1628,3 +1628,11 @@ applied by a smooth minimum (k 0.8 m). At a plateau's rim the rocks roll under t
 over them (a 5 cm ceiling with k 0.35 left a flat rock kerb at grass level); lower on a face the ground uphill is far
 above, so nothing changes. Evidence docs/shots/g2/rocks/drape_rim_adr089_am5.png (rim before | after; sunlit face
 before | after).
+**Amendment 6 (2026-11-23, user screenshot of a plateau rim: "the seam is not aesthetic; the rocks should make a tiny
+lip to cover it").** Am. 5 sank the rock under the grass edge, leaving a band of bare ground (the grass rule clears
+around strong rock) and a jagged grazing intersection. Now at the top of a rock face (highest ground within 2.5 m less
+than ~0.5 m above the point), wherever the rock zone reaches (smoothed mask > 0, not on paths or water) the surface is
+at least `ROCK_LIP` = 7 cm above the ground, falling to the sink with a short steep edge where the zone ends; the
+ceiling becomes ground + lip (smooth min k 0.4). The grass meets the lip directly. Cliff feet are unchanged (rocks
+still dive into the ground there). Evidence docs/shots/g2/rocks/drape_lip_adr089_am6.png (grazing rim view before |
+after; rim before | after).
