@@ -61,6 +61,8 @@ struct VsOut {
     @location(3) normal: vec3<f32>,
     // [dir × speed xz (m/s), speed, foam]: zero on ponds (ADR-060).
     @location(4) flow: vec4<f32>,
+    // [fall progress (0 lip .. 1 foot, −1 off falls), kind (0 surface, 1 inner sheet, ≥ 2 foam clump + phase)].
+    @location(5) extra: vec2<f32>,
 };
 
 // Living shape (ADR-078). Falling sheets sway in and out of the cliff with slow noise travelling down them; the foam
@@ -86,10 +88,47 @@ fn shape_at(pos: vec3<f32>, normal: vec3<f32>, foam: f32, t: f32) -> vec3<f32> {
     return p;
 }
 
+// Foam clumps (ADR-079): each lump churns — its vertices pushed in and out by drifting noise over the sphere (a
+// boiling surface), the whole clump breathing and bobbing on its own phase. `size` is the clump radius.
+fn clump_at(pos: vec3<f32>, dir: vec3<f32>, size: f32, phase: f32, t: f32) -> vec3<f32> {
+    let tt = t * 0.9 + phase * 37.0;
+    let boil = vnoise3(dir * 2.2 + vec3(0.0, -tt, phase * 11.0)) * 0.65 + vnoise3(dir * 4.7 + vec3(tt * 0.6, 3.0, phase))
+        * 0.35;
+    let breathe = 0.85 + 0.15 * sin(tt * 1.3 + phase * 6.28);
+    let r = size * (0.7 + 0.6 * boil) * breathe;
+    let centre = pos - dir * vec3(size, size * 0.7, size);
+    return centre + dir * vec3(r, r * 0.7, r) + vec3(0.0, 0.08 * size * sin(tt * 2.1), 0.0);
+}
+
 @vertex
-fn vs(@location(0) pos: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) flow: vec4<f32>) -> VsOut {
+fn vs(
+    @location(0) pos: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) flow: vec4<f32>,
+    @location(3) extra: vec2<f32>,
+) -> VsOut {
     var o: VsOut;
+    o.extra = extra;
     let t = frame.params2.w;
+    if (extra.y >= 2.0) {
+        let phase = fract(extra.y);
+        let p = clump_at(pos, normal, extra.x, phase, t);
+        // Normal from the boiled neighbours along two tangents.
+        let tb = basis(normal);
+        let e = 0.25;
+        let pa = clump_at(pos, normalize(normal + tb[0] * e), extra.x, phase, t);
+        let pb = clump_at(pos, normalize(normal + tb[1] * e), extra.x, phase, t);
+        var nn = normalize(cross(pa - p, pb - p));
+        if (dot(nn, normal) < 0.0) { nn = -nn; }
+        o.normal = nn;
+        o.flow = flow;
+        let clip = frame.view_proj * vec4(p, 1.0);
+        o.cur = clip;
+        o.prev = frame.prev_view_proj * vec4(clump_at(pos, normal, extra.x, phase, t - 1.0 / 60.0), 1.0);
+        o.clip = vec4(clip.xy + frame.jitter.xy * clip.w, clip.zw);
+        o.world = p;
+        return o;
+    }
     let p = shape_at(pos, normal, flow.w, t);
     // Normal of the displaced shape (finite differences on the foam mound; sheets keep their own normal).
     var n = normal;
@@ -355,6 +394,30 @@ fn fs(i: VsOut) -> FsOut {
     let sun = frame.sun_dir.xyz;
     let sun_rad = sky[9].rgb * frame.sun_color.rgb * frame.sun_color.w;
 
+    // ---- Foam clumps (ADR-079): solid white lumps, wrap-lit with soft cel steps, darker toward their underside and
+    // the water (occlusion), cool in shade.
+    if (i.extra.y >= 2.0) {
+        var shc: array<vec4<f32>, 9>;
+        for (var k = 0u; k < 9u; k++) { shc[k] = sky[k]; }
+        let amb = sh9_irradiance(shc, n_geo) * frame.params.w * frame.sun_color.w * frame.ambient_tint.rgb;
+        let vis_c = surface_sun(p + n_geo * 0.05, noise);
+        let wrap = max((dot(n_geo, sun) + 0.45) / 1.45, 0.0);
+        let cel = mix(0.55, 1.0, smoothstep(0.35, 0.55, wrap));
+        let occl = mix(0.55, 1.0, smoothstep(-0.6, 0.5, n_geo.y));
+        let lump = vnoise3(p * 3.0 + vec3(0.0, -t * 0.7, 0.0));
+        var cc = vec3(0.93, 0.96, 0.97) * (sun_rad / PI * cel * vis_c + amb * 1.4 + fill_light(frame, n_geo))
+            * occl * mix(0.88, 1.0, smoothstep(0.4, 0.6, lump));
+        if (dbg == 0u || dbg == 5u) { cc = apply_haze(cc, p, sun, sun_rad); }
+        var oc: FsOut;
+        oc.color = vec4(cc, 1.0);
+        let cu = vec2(i.cur.x / i.cur.w * 0.5 + 0.5, 0.5 - i.cur.y / i.cur.w * 0.5);
+        let pu = vec2(i.prev.x / i.prev.w * 0.5 + 0.5, 0.5 - i.prev.y / i.prev.w * 0.5);
+        oc.motion = vec4(pu - cu, 0.0, 0.0);
+        return oc;
+    }
+    let inner = i.extra.y > 0.5;
+    var out_alpha = 1.0;
+
     // ---- Refraction: the ground below, along the (bent) view ray.
     let uv = i.clip.xy * frame.resolution.zw;
     let ground_ok = ground_d > 0.0;
@@ -435,43 +498,52 @@ fn fs(i: VsOut) -> FsOut {
     // Whitewater (ADR-060/061): strands on falls, a solid foam mass at their foot, flecks drifting downstream.
     let foam_amt = clamp(max(i.flow.w, smoothstep(0.35, 0.8, steep)), 0.0, 1.0);
     if (foam_amt > 0.0) {
-        let st = streaks(p, i.flow.xy, speed, steep, t, n_geo);
+        // The inner sheet draws its own, independent strands (another layer of water behind the outer one).
+        let st = streaks(p + select(vec3(0.0), vec3(13.7, 0.0, 5.1), inner), i.flow.xy, speed, steep, t, n_geo);
         // Falling sheet from ~30° (a chute) up; flatter water with foam is the foot or the flecks downstream.
         let fall = smoothstep(0.1, 0.3, steep);
         // Coverage: about half on a falling sheet (blue between the strands), almost all at the foot (foam ~1),
         // a few flecks where the foam has decayed downstream.
-        let cover = mix(clamp(pow(foam_amt, 0.9) * 1.05, 0.0, 1.0), 0.47, fall);
+        // Strand density down the fall (ADR-079): dense at the lip (water breaking over the edge), sparse in the
+        // middle, dense again at the foot (where it hits the pool).
+        let pg = i.extra.x;
+        var fall_cover = 0.47;
+        if (pg >= 0.0) {
+            fall_cover = mix(mix(0.62, 0.22, smoothstep(0.02, 0.35, pg)), 0.7, smoothstep(0.6, 0.95, pg));
+        }
+        if (inner) { fall_cover *= 0.55; }
+        let cover = mix(clamp(pow(foam_amt, 0.9) * 1.05, 0.0, 1.0), fall_cover, fall);
         let thr = 1.0 - cover;
         // Falling sheet (ADR-075/076): three tones in the water's own colours — body, lighter streaks just below the
         // white strands, white strands.
         let band = smoothstep(thr - 0.13, thr - 0.11, st);
         let sheet_col = mix(FALL_BLUE, FALL_LIGHT, band) * in_light * 1.15;
-        // A fluid, not a solid (ADR-077): the body between strands is translucent — the cliff behind shows through,
-        // tinted and refracted sideways by the strands (each strand a lens, so the background wobbles as they fall);
-        // lighter streaks are denser, white strands opaque.
-        let wob = (st - 0.5) * 0.03 + (vnoise3(vec3(p.xz * 3.0, p.y * 0.6 + t * 3.0)) - 0.5) * 0.006;
-        let buv = clamp(uv + vec2(wob, 0.0), vec2(0.0), vec2(1.0));
-        let bpx = clamp(vec2<i32>(buv * frame.resolution.xy), vec2(0), res - 1);
-        let bd = textureLoad(t_depth, bpx, 0);
-        // Only what is behind the sheet (not a reed or bank in front of it).
-        let behind = select(floor_rad, textureSampleLevel(t_radiance, s_lin, buv, 0.0).rgb, bd > 0.0 && bd < i.clip.z);
-        // Thin water between strands, open gaps (wet rock) in the thinnest parts, dense streaks next to the strands.
+        // A fluid with a body (ADR-077/079): the outer sheet is translucent (blended over what is behind it — the
+        // inner sheet, then the cliff), the inner sheet darker and nearly opaque; thinnest parts of the outer sheet
+        // open into gaps; lighter streaks denser; white strands opaque.
         let gap = 1.0 - smoothstep(thr - 0.42, thr - 0.36, st);
-        let alpha = mix(mix(0.38, 0.85, band), 0.08, gap);
-        var sheet = mix(behind * CLEAR_TINT * 0.85, sheet_col, alpha);
+        var alpha = mix(mix(0.45, 0.88, band), 0.1, gap);
+        var sheet = sheet_col;
+        if (inner) {
+            sheet = sheet_col * 0.7;
+            alpha = 0.93;
+        }
         // Light on moving water: the sky reflected (view-dependent) and a sheen sliding down the strands.
-        sheet = mix(sheet, refl, fres * 0.8 * (1.0 - gap));
+        sheet = mix(sheet, refl, fres * 0.8 * (1.0 - gap) * select(1.0, 0.3, inner));
         let down = p.y + 5.0 * t;
         let sheen = smoothstep(0.62, 0.7, vnoise3(vec3(p.x * 4.0 + p.z * 4.0, down * 0.5, t * 0.2)))
             * smoothstep(thr - 0.2, thr - 0.05, st);
         sheet += white * 0.25 * sheen;
         color = mix(color, sheet, fall);
+        out_alpha = mix(1.0, alpha, fall);
         w = max(w, smoothstep(thr, thr + 0.025, st));
     }
     // Lumpy shading on the foam (soft cel steps), so a foam mass reads as churned water, not a flat sheet.
     let lump = vnoise3(p * 2.2 + vec3(0.0, -t * 0.8, 0.0)) * 0.6 + vnoise3(p * 5.1) * 0.4;
     let white_lit = white * mix(0.8, 1.0, smoothstep(0.42, 0.58, lump));
-    color = mix(color, white_lit, clamp(w, 0.0, 1.0) * f32(ground_ok || foam_amt > 0.0));
+    let wf = clamp(w, 0.0, 1.0) * f32(ground_ok || foam_amt > 0.0);
+    color = mix(color, white_lit, wf);
+    out_alpha = mix(out_alpha, 1.0, wf);
 
     if (dbg == 0u || dbg == 5u) {
         color = apply_haze(color, p, sun, sun_rad);
@@ -479,7 +551,7 @@ fn fs(i: VsOut) -> FsOut {
         color = n * 0.5 + 0.5;
     }
     var o: FsOut;
-    o.color = vec4(color, 1.0);
+    o.color = vec4(color, out_alpha);
     let cu = vec2(i.cur.x / i.cur.w * 0.5 + 0.5, 0.5 - i.cur.y / i.cur.w * 0.5);
     let pu = vec2(i.prev.x / i.prev.w * 0.5 + 0.5, 0.5 - i.prev.y / i.prev.w * 0.5);
     o.motion = vec4(pu - cu, 0.0, 0.0);

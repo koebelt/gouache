@@ -23,6 +23,8 @@ pub struct WaterMesh {
     pub normals: Vec<[f32; 3]>,
     /// Flow: [dir x × speed, dir z × speed (m/s, horizontal), speed (m/s), foam 0..1]. Zero on ponds.
     pub flow: Vec<[f32; 4]>,
+    /// [fall progress 0 (lip) .. 1 (foot), −1 off falls; kind: 0 surface, 1 inner sheet, 2 foam clump (+ phase)].
+    pub extra: Vec<[f32; 2]>,
     /// Triangle list.
     pub indices: Vec<u32>,
 }
@@ -38,16 +40,18 @@ impl WaterMesh {
         self.positions.push(p);
         self.normals.push(n);
         self.flow.push(flow);
+        self.extra.push([-1.0, 0.0]);
         (self.positions.len() - 1) as u32
     }
 
-    /// Interleaved vertex data for upload: position, normal, flow (10 floats per vertex).
+    /// Interleaved vertex data for upload: position, normal, flow, extra (12 floats per vertex).
     pub fn interleaved(&self) -> Vec<f32> {
-        let mut v = Vec::with_capacity(self.positions.len() * 10);
+        let mut v = Vec::with_capacity(self.positions.len() * 12);
         for i in 0..self.positions.len() {
             v.extend_from_slice(&self.positions[i]);
             v.extend_from_slice(&self.normals[i]);
             v.extend_from_slice(&self.flow[i]);
+            v.extend_from_slice(&self.extra[i]);
         }
         v
     }

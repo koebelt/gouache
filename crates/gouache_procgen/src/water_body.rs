@@ -157,6 +157,8 @@ pub struct WaterHit {
     /// How far a falling sheet has left the cliff here (m, horizontal along `dir`): the parabola of water leaving
     /// the lip, `v·√(2·drop/g)` (ADR-078). Zero off falls.
     pub arc: f32,
+    /// Progress down a fall: 0 at the lip, 1 at the foot; −1 off falls (ADR-079: strand density along the fall).
+    pub prog: f32,
 }
 
 /// The surface of water already at (x, z) (bodies' water width, legacy pond discs), the lowest if several.
@@ -784,6 +786,51 @@ impl WaterBody {
                 arc_d[k] = if l > 1e-4 { [d[0] / l, d[1] / l] } else { dirv[k] };
             }
         }
+        // Progress down each fall (ADR-079): the level between the highest and lowest water within 5 m (the lip and
+        // the pool of a cliff are a few metres apart horizontally), on the falling face only.
+        let r5 = (5.0 / cell).ceil() as isize;
+        let filt = |src: &[f32], hi: bool| -> Vec<f32> {
+            let mut cur = src.to_vec();
+            for horizontal in [true, false] {
+                let prev = cur.clone();
+                for j in 0..h {
+                    for i in 0..w {
+                        let k = j * w + i;
+                        if prev[k].is_nan() {
+                            continue;
+                        }
+                        let mut v = prev[k];
+                        for o in -r5..=r5 {
+                            let (ii, jj) = if horizontal {
+                                (i as isize + o, j as isize)
+                            } else {
+                                (i as isize, j as isize + o)
+                            };
+                            if ii < 0 || jj < 0 || ii >= w as isize || jj >= h as isize {
+                                continue;
+                            }
+                            let q = prev[jj as usize * w + ii as usize];
+                            if !q.is_nan() {
+                                v = if hi { v.max(q) } else { v.min(q) };
+                            }
+                        }
+                        cur[k] = v;
+                    }
+                }
+            }
+            cur
+        };
+        let (top, bot) = (filt(&level, true), filt(&level, false));
+        let prog: Vec<f32> = (0..w * h)
+            .map(|k| {
+                let span = top[k] - bot[k];
+                if level[k].is_nan() || arc_s[k] <= 0.0 || span < 0.6 {
+                    -1.0
+                } else {
+                    ((top[k] - level[k]) / span).clamp(0.0, 1.0)
+                }
+            })
+            .collect();
         let base_depth = self.depth.iter().copied().fold(0.0, f32::max);
         let out: Vec<Option<WaterHit>> = (0..w * h)
             .map(|k| {
@@ -802,6 +849,7 @@ impl WaterBody {
                 // The sheet leaves the lip with the current's speed (at least 1.4 m/s) and falls freely: offset
                 // along the flow by v·√(2·drop/g) on the falling face (not on the lip nor the pool below it).
                 hit.arc = arc_s[k];
+                hit.prog = prog[k];
                 if arc_s[k] > 0.0 {
                     hit.dir = arc_d[k];
                 }
@@ -937,6 +985,7 @@ impl WaterBody {
             falls: if t < 0.5 { self.falls[i] } else { self.falls[j] },
             body: 0,
             arc: 0.0,
+            prog: -1.0,
         }
     }
 
@@ -1096,7 +1145,6 @@ pub fn bodies_mesh(hf: &Heightfield, bodies: &[WaterBody], mesh: &mut WaterMesh)
     let maps: Vec<_> = bodies.iter().filter_map(|b| b.level_map(hf)).collect();
     let Some(r) = maps.iter().map(|(r, _)| *r).reduce(|a, b| a.union(b)) else { return };
     let (w, h) = (r.x1 - r.x0 + 1, r.z1 - r.z0 + 1);
-    let at = |x: usize, z: usize| [hf.origin[0] + x as f32 * hf.cell, hf.origin[1] + z as f32 * hf.cell];
     let mut hits: Vec<Option<WaterHit>> = vec![None; w * h];
     for (bi, (br, map)) in maps.iter().enumerate() {
         let bw = br.x1 - br.x0 + 1;
@@ -1234,20 +1282,44 @@ pub fn bodies_mesh(hf: &Heightfield, bodies: &[WaterBody], mesh: &mut WaterMesh)
         wet
     };
     let inside = |k: usize| wet[k];
+    // Draw order matters for the translucent sheets (ADR-079): the inner sheet first, then the foam clumps, then the
+    // surface (its translucent fall over what is already drawn; the water pass sorts the rest with its own depth).
+    emit_layer(hf, &hits, r, &inside, 0.4, 1.0, true, mesh);
+    foam_clumps(hf, &hits, r, &inside, mesh);
+    emit_layer(hf, &hits, r, &inside, 1.0, 0.0, false, mesh);
+}
+
+/// One layer of the surface grid: falling sheets displaced by `arc_scale × arc` (ADR-078/079); `kind` 0 = the surface,
+/// 1 = the inner sheet (only cells on a fall).
+#[allow(clippy::too_many_arguments)]
+fn emit_layer(
+    hf: &Heightfield,
+    hits: &[Option<WaterHit>],
+    r: DirtyRect,
+    inside: &dyn Fn(usize) -> bool,
+    arc_scale: f32,
+    kind: f32,
+    falls_only: bool,
+    mesh: &mut WaterMesh,
+) {
+    let (w, h) = (r.x1 - r.x0 + 1, r.z1 - r.z0 + 1);
+    let at = |x: usize, z: usize| [hf.origin[0] + x as f32 * hf.cell, hf.origin[1] + z as f32 * hf.cell];
     let mut vid = vec![u32::MAX; w * h];
-    // Falling sheets arc away from the cliff (ADR-078): positions displaced along the flow by `arc`; normals from the
-    // displaced neighbours.
     let pos = |i: usize, j: usize| -> Option<[f32; 3]> {
         let h = hits[j * w + i]?;
         let [wx, wz] = at(r.x0 + i, r.z0 + j);
-        Some([wx + h.dir[0] * h.arc, h.surface, wz + h.dir[1] * h.arc])
+        let a = h.arc * arc_scale;
+        Some([wx + h.dir[0] * a, h.surface, wz + h.dir[1] * a])
     };
+    let on_fall = |k: usize| hits[k].is_some_and(|h| h.prog >= 0.0 && h.arc > 0.05);
     for j in 0..h {
         for i in 0..w {
             let Some(hit) = hits[j * w + i] else { continue };
-            // Only vertices of cells that touch the footprint.
-            let near = (j.saturating_sub(1)..=(j + 1).min(h - 1))
-                .any(|jj| (i.saturating_sub(1)..=(i + 1).min(w - 1)).any(|ii| inside(jj * w + ii)));
+            // Only vertices of cells that touch the footprint (the inner sheet: the fall).
+            let near = (j.saturating_sub(1)..=(j + 1).min(h - 1)).any(|jj| {
+                (i.saturating_sub(1)..=(i + 1).min(w - 1))
+                    .any(|ii| inside(jj * w + ii) && (!falls_only || on_fall(jj * w + ii)))
+            });
             if !near {
                 continue;
             }
@@ -1268,11 +1340,13 @@ pub fn bodies_mesh(hf: &Heightfield, bodies: &[WaterBody], mesh: &mut WaterMesh)
                 nrm = [-nrm[0], -nrm[1], -nrm[2]];
             }
             let l = (nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2]).sqrt().max(1e-6);
-            vid[j * w + i] = mesh.push(
+            let v = mesh.push(
                 c,
                 [nrm[0] / l, nrm[1] / l, nrm[2] / l],
                 [hit.dir[0] * hit.speed, hit.dir[1] * hit.speed, hit.speed, hit.foam],
             );
+            mesh.extra[v as usize] = [hit.prog, kind];
+            vid[j * w + i] = v;
         }
     }
     for j in 0..h - 1 {
@@ -1281,13 +1355,133 @@ pub fn bodies_mesh(hf: &Heightfield, bodies: &[WaterBody], mesh: &mut WaterMesh)
             if q.contains(&u32::MAX) {
                 continue;
             }
-            let touches =
-                [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)].iter().any(|&(a, b)| inside(b * w + a));
+            let cells = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)];
+            let touches = if falls_only {
+                cells.iter().all(|&(a, b)| on_fall(b * w + a))
+            } else {
+                cells.iter().any(|&(a, b)| inside(b * w + a))
+            };
             if touches {
                 mesh.indices.extend_from_slice(&[q[0], q[3], q[2], q[0], q[2], q[1]]);
             }
         }
     }
+}
+
+/// Foam clumps at the foot of falls (ADR-079): real 3D lumps (subdivided icospheres, 42 vertices) on a jittered 0.6 m
+/// lattice where the foam is thick and the water flat, sized by the foam; `kind` = 2 + a random phase (the vertex
+/// shader churns them).
+fn foam_clumps(
+    hf: &Heightfield,
+    hits: &[Option<WaterHit>],
+    r: DirtyRect,
+    inside: &dyn Fn(usize) -> bool,
+    mesh: &mut WaterMesh,
+) {
+    let (verts, tris) = icosphere();
+    let w = r.x1 - r.x0 + 1;
+    let step = (0.6 / hf.cell).round().max(1.0) as usize;
+    let h01 = |a: u32, b: u32| {
+        (gouache_math::rng::hash_u32(a ^ b.wrapping_mul(0x9e37_79b9)) >> 8) as f32 / 16_777_216.0
+    };
+    for gz in (r.z0..=r.z1).step_by(step) {
+        for gx in (r.x0..=r.x1).step_by(step) {
+            let seed = gouache_math::rng::hash2(gx as i32, gz as i32);
+            let jx = ((h01(seed, 1) * step as f32) as usize).min(r.x1 - gx);
+            let jz = ((h01(seed, 2) * step as f32) as usize).min(r.z1 - gz);
+            let (x, z) = (gx + jx, gz + jz);
+            let k = (z - r.z0) * w + (x - r.x0);
+            let Some(hit) = hits[k] else { continue };
+            if !inside(k) || hit.foam < 0.45 || hit.prog >= 0.0 || hit.arc > 0.05 {
+                continue;
+            }
+            let ground = hf.h[z * hf.n + x];
+            if hit.surface - ground < 0.15 {
+                continue;
+            }
+            let size = (0.25 + 0.55 * h01(seed, 3)) * (0.6 + 0.6 * hit.foam);
+            let c = [
+                hf.origin[0] + x as f32 * hf.cell,
+                hit.surface + size * (0.05 + 0.25 * h01(seed, 4)),
+                hf.origin[1] + z as f32 * hf.cell,
+            ];
+            let phase = h01(seed, 5);
+            let base = mesh.positions.len() as u32;
+            for v in &verts {
+                // Squashed a little (foam heaps, not balls).
+                let p = [c[0] + v[0] * size, c[1] + v[1] * size * 0.7, c[2] + v[2] * size];
+                let i = mesh.push(p, *v, [0.0, 0.0, 0.0, hit.foam]);
+                mesh.extra[i as usize] = [size, 2.0 + phase];
+            }
+            mesh.indices.extend(tris.iter().map(|t| base + t));
+        }
+    }
+}
+
+/// A unit icosphere subdivided once (42 vertices, 80 triangles).
+fn icosphere() -> (Vec<[f32; 3]>, Vec<u32>) {
+    let t = (1.0 + 5f32.sqrt()) / 2.0;
+    let mut v: Vec<[f32; 3]> = vec![
+        [-1.0, t, 0.0],
+        [1.0, t, 0.0],
+        [-1.0, -t, 0.0],
+        [1.0, -t, 0.0],
+        [0.0, -1.0, t],
+        [0.0, 1.0, t],
+        [0.0, -1.0, -t],
+        [0.0, 1.0, -t],
+        [t, 0.0, -1.0],
+        [t, 0.0, 1.0],
+        [-t, 0.0, -1.0],
+        [-t, 0.0, 1.0],
+    ];
+    let norm = |p: [f32; 3]| {
+        let l = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
+        [p[0] / l, p[1] / l, p[2] / l]
+    };
+    for p in v.iter_mut() {
+        *p = norm(*p);
+    }
+    let faces: [[u32; 3]; 20] = [
+        [0, 11, 5],
+        [0, 5, 1],
+        [0, 1, 7],
+        [0, 7, 10],
+        [0, 10, 11],
+        [1, 5, 9],
+        [5, 11, 4],
+        [11, 10, 2],
+        [10, 7, 6],
+        [7, 1, 8],
+        [3, 9, 4],
+        [3, 4, 2],
+        [3, 2, 6],
+        [3, 6, 8],
+        [3, 8, 9],
+        [4, 9, 5],
+        [2, 4, 11],
+        [6, 2, 10],
+        [8, 6, 7],
+        [9, 8, 1],
+    ];
+    let mut mid = std::collections::BTreeMap::new();
+    let mut tris = Vec::with_capacity(80 * 3);
+    let mut midpoint = |a: u32, b: u32, v: &mut Vec<[f32; 3]>| -> u32 {
+        let key = (a.min(b), a.max(b));
+        *mid.entry(key).or_insert_with(|| {
+            let (p, q) = (v[a as usize], v[b as usize]);
+            v.push(norm([(p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0, (p[2] + q[2]) / 2.0]));
+            (v.len() - 1) as u32
+        })
+    };
+    for f in faces {
+        let (a, b, c) = (f[0], f[1], f[2]);
+        let ab = midpoint(a, b, &mut v);
+        let bc = midpoint(b, c, &mut v);
+        let ca = midpoint(c, a, &mut v);
+        tris.extend_from_slice(&[a, ab, ca, b, bc, ab, c, ca, bc, ab, bc, ca]);
+    }
+    (v, tris)
 }
 
 #[cfg(test)]
@@ -1571,7 +1765,8 @@ mod tests {
         let mut m = WaterMesh::default();
         bodies_mesh(&hf, std::slice::from_ref(&b), &mut m);
         assert!(!m.is_empty());
-        assert!(m.normals.iter().all(|n| n[1] > 0.0));
+        // Surface and sheet layers face up (foam clumps, kind ≥ 2, are closed lumps).
+        assert!(m.normals.iter().zip(&m.extra).filter(|(_, e)| e[1] < 2.0).all(|(n, _)| n[1] > 0.0));
         assert!(m.positions.iter().all(|p| b.nearest(p[0], p[2], 1.0).is_some()));
     }
 }

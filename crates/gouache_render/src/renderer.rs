@@ -95,6 +95,9 @@ struct Targets {
     ao_hd: [wgpu::TextureView; 2],
     /// Screen motion of moving foliage (rg previous − current uv, b previous view depth, a valid), ADR-048.
     velocity: wgpu::TextureView,
+    /// The water pass's own depth (ADR-079): its layers (inner sheet, foam clumps, surface) sort among themselves; the
+    /// opaque scene's depth is tested in the shader.
+    water_depth: wgpu::TextureView,
     /// Sun visibility: raw PCSS and denoised (ADR-045).
     sun_raw: wgpu::TextureView,
     sun: wgpu::TextureView,
@@ -902,6 +905,7 @@ impl Renderer {
             gi_filt: [half("gi_filt0", HDR), half("gi_filt1", HDR)],
             gi_geo: half("gi_geo", HDR),
             depth: view(&tex2d(d, "depth", w, h, DEPTH, rt)),
+            water_depth: view(&tex2d(d, "water_depth", w, h, DEPTH, U::RENDER_ATTACHMENT)),
             albedo: view(&tex2d(d, "albedo", w, h, wgpu::TextureFormat::Rgba8UnormSrgb, rt)),
             normal: view(&tex2d(d, "normal", w, h, GB_NORMAL, rt)),
             ao: half("ao", HDR),
@@ -1297,16 +1301,29 @@ impl Renderer {
                 module: &wm,
                 entry_point: Some("vs"),
                 compilation_options: Default::default(),
-                // Position, normal, flow ([dir × speed xz, speed, foam]; `WaterMesh::interleaved`).
+                // Position, normal, flow ([dir × speed xz, speed, foam]), extra ([fall progress, kind]);
+                // `WaterMesh::interleaved`.
                 buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: 40,
+                    array_stride: 48,
                     step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4],
+                    attributes: &wgpu::vertex_attr_array![
+                        0 => Float32x3,
+                        1 => Float32x3,
+                        2 => Float32x4,
+                        3 => Float32x2
+                    ],
                 })],
             },
             primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
-            // Depth-tested in the shader against the opaque scene (it also reads that depth).
-            depth_stencil: None,
+            // Depth-tested in the shader against the opaque scene (it also reads that depth); its own layers sort in
+            // the water depth (reversed Z).
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Greater),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
             multisample: Default::default(),
             fragment: Some(wgpu::FragmentState {
                 module: &wm,
@@ -1315,7 +1332,9 @@ impl Renderer {
                 targets: &[
                     Some(wgpu::ColorTargetState {
                         format: HDR,
-                        blend: None,
+                        // Falling sheets are translucent over what is behind them (ADR-079); everything else
+                        // writes alpha 1.
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
                         write_mask: wgpu::ColorWrites::ALL,
                     }),
                     Some(wgpu::ColorTargetState {
@@ -3523,7 +3542,14 @@ impl Renderer {
                 label: Some("water"),
                 timestamp_writes: self.profiler.as_ref().map(|p| p.render(slot::WATER)),
                 color_attachments: &[att(&t.hdr), att(&t.velocity)],
-                depth_stencil_attachment: None,
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &t.water_depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });

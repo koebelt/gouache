@@ -1351,3 +1351,20 @@ in only on flat water (lifting the sheet's bottom row tore spikes).
 **Not yet.** Small white shards remain where the sheet meets the pool; the lip edge is still sawtoothed; a true
 volumetric foam (raymarched density or billboard clumps) would be its own pass.
 **Evidence.** docs/shots/g5/stage18_arc_and_mound.png (teest fall front | side (curve + hollow) | close | wide).
+
+## ADR-079 Waterfalls with a body; 3D foam clumps; strand density along the fall (accepted, 2026-11-23)
+**Context.** User on ADR-078: "still feels very cheap — the water has no volume, it's a sheet, and the surface behind
+is blank; the foam is flat, no volume; the foam strands are uniform where they should be more at the very top,
+sparser in the middle and more at the bottom."
+**Decision.** (1) Body: an inner sheet (same grid, 0.4 × the arc, only fall cells, darker, ~opaque, its own strands)
+fills the hollow; the outer sheet is now truly translucent (alpha-blended over the inner sheet and the scene, gaps
+α 0.1) instead of compositing a copy of the scene. The water pass has its own depth buffer (reversed Z, cleared per
+frame) so layers, clumps and surface sort; the opaque depth is still tested in the shader. Draw order inner → clumps →
+surface for the blend. (2) Foam clumps: subdivided icospheres on a jittered 0.6 m lattice where foam ≥ 0.45 on flat
+water, sized by foam (0.15-0.8 m), squashed; the vertex shader boils each (noise over the sphere, breathing, bobbing,
+own phase), normals from displaced neighbours; shaded solid white with wrap/cel lighting and underside occlusion.
+(3) Fall progress per vertex (level between the highest and lowest water within 5 m): strand coverage 0.62 at the lip
+→ 0.22 mid-fall → 0.7 at the foot. Vertex format 48 B (+ [progress, kind]).
+**Cost.** teest fall close (1080p wall): 8.97 → 12.72 ms with water (was ~+1 ms before this ADR) — clump count and
+the inner layer; next perf item.
+**Evidence.** docs/shots/g5/stage19_volume.png (front | side: two layers + foam heaps | close | wide).
