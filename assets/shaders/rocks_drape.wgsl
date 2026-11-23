@@ -195,6 +195,8 @@ fn voronoi(p: vec3<f32>) -> Cell {
 // Polynomial smooth minimum (softened break between a slab face and its chamfer).
 /// Height of a rock's lip over the ground where it ends at the top of a face (m).
 const ROCK_LIP: f32 = 0.07;
+/// Height over which a rock face rounds into its top (m).
+const ROCK_ROUND: f32 = 1.5;
 
 fn smin(a: f32, b: f32, k: f32) -> f32 {
     let h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
@@ -262,7 +264,6 @@ fn rock_point(xz: vec2<f32>) -> RockPoint {
     let crease = pow(1.0 - abs(vnoise3(p * 0.45, 87u)), 8.0);
     let ding = ru.form.w * (dent - 1.2 * crease) * smoothstep(0.0, rim, edge);
     let disp_rock = smin(top + ding, chamfer, 0.04);
-    var disp = mix(-ru.misc.z, disp_rock, rock) - ru.misc.y * m.z - ru.misc.x * path;
     // The highest ground just uphill (within 2.5 m): the top of whatever this rock clads.
     var ceil_h = h;
     for (var k = 0; k < 8; k++) {
@@ -270,6 +271,12 @@ fn rock_point(xz: vec2<f32>) -> RockPoint {
         let d = vec2(cos(a), sin(a));
         ceil_h = max(ceil_h, max(height_at(xz + d * 1.0), height_at(xz + d * 2.5)));
     }
+    // Bullnose (ADR-090 am. 1): over the last ROCK_ROUND metres below a top the rock thins on a quarter circle, so a
+    // face rounds back into its rim. At full thickness it jutted out as a shelf whose sharp front edge ran across the
+    // face, where the grid's rows are coarsest: saw teeth however the edge was smoothed.
+    let tb = clamp((ceil_h - h) / ROCK_ROUND, 0.0, 1.0);
+    let bull = sqrt(tb * (2.0 - tb));
+    var disp = mix(-ru.misc.z, disp_rock * bull, rock) - ru.misc.y * m.z - ru.misc.x * path;
     // Lip (ADR-089 am. 6): at the top of a rock face, where the rock thins out onto gentle ground, it ends as a slab
     // standing ROCK_LIP above the ground with a short steep edge, out to where the rock zone ends (the grass rule clears
     // that far). Sinking it under the ground there left a band of bare ground and a jagged grazing intersection.
@@ -278,7 +285,16 @@ fn rock_point(xz: vec2<f32>) -> RockPoint {
     let lip_w = smoothstep(0.0, 0.05, max(m.x, whole)) * (1.0 - path) * (1.0 - smoothstep(0.0, 0.1, m.w)) * at_top;
     disp = max(disp, mix(-ru.misc.z, ROCK_LIP, lip_w));
     var rp: RockPoint;
-    rp.pos = p + n * disp;
+    // Displaced along a smoothed normal (ADR-090 am. 1): at a convex rim the terrain normal swings from horizontal to
+    // vertical within half a metre, and up to ~2 m of displacement fanned neighbouring vertices metres apart around the
+    // corner — the crease between a rim's top and its face came out as saw teeth. Averaged over ~1.5 m, the swing is
+    // spread over many samples.
+    var ns = vec3(0.0);
+    for (var k = 0; k < 9; k++) {
+        let o = vec2(f32(k % 3) - 1.0, f32(k / 3) - 1.0) * 0.75;
+        ns += terrain_normal(xz + o);
+    }
+    rp.pos = p + normalize(ns) * disp;
     // Meet the top surface smoothly (ADR-089 am. 5): the rock never rises above that ground plus the lip, eased in by
     // a smooth minimum. At a plateau's rim the rocks roll over into the lip instead of sticking up past the top;
     // lower on a face the ground uphill is far above, so nothing changes.

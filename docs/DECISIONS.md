@@ -1652,3 +1652,12 @@ where their vertices land. The editor recomputes it on the background rebuild af
 crack-free while a stroke runs). `GOUACHE_ROCK_WARP=0` disables it in CLI shots. Test
 `warp_gathers_samples_on_the_cliff_and_leaves_flat_ground_alone`.
 **Evidence.** docs/shots/g2/rocks/drape_warp_adr090.png (test2 sunlit cliff: unwarped | warped).
+**Amendment 1 (2026-11-23, user editor shot on g2_base: "the effect is still there").** The remaining teeth were on
+the crease along a plateau rim (normals view: geometry, not shading). At a rim the thick steep-face rock (am. 4) was
+pushed out ~1.8 m horizontally while the top was held at the ceiling (ADR-089 am. 5-6): a shelf whose sharp front edge
+ran across the face where the grid rows are coarsest, so every column cut the corner at a different height. Wider
+ceiling rounding did not help (and sank the lip). Now (1) rocks thin on a quarter circle over the last 1.5 m below a top
+(`ROCK_ROUND`: the face rounds back into its rim, no shelf) and (2) the displacement follows a normal averaged over
+~1.5 m (the raw normal swings from horizontal to vertical within half a metre and fanned the vertices metres apart
+around the corner). Joints crossing the rows at shallow angles can still show faint fine teeth up close.
+Evidence docs/shots/g2/rocks/drape_bullnose_adr090_am1.png (g2_base rim: unwarped | warped | warped + bullnose).
