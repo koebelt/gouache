@@ -1309,3 +1309,15 @@ function of the across coordinate only, so nothing moved down the sheet.
 slide down each strand out of step with their neighbours; their ends are smooth curves (both inputs are 1D noise:
 no 2D-lattice polygons), the strand edges stay vertical, nothing repeats.
 **Evidence.** docs/shots/g5/stage15_falling_strands.png (teest fall at t = 0, 0.25, 0.5 s | close).
+
+## ADR-075 Waterfall style: three-tone blue sheet, foam at the foot only (accepted, 2026-11-23)
+**Context.** User (two style references: a teal/blue sheet with white jagged strands, a solid white foam mass at the
+foot, flecks downstream): "depending on the camera angle the top of the waterfall is covered in foam — not expected;
+add foam at the bottom of the waterfall rather than the top". Causes: the shoreline rim ("water shallower than 6 cm
+behind this pixel") read the cliff edge just behind the lip from some angles; derived foam was born at the steepest
+point (the lip) and carried down.
+**Decision.** (1) Rim and flecks only on calm water (fade out by steep 0.02-0.08). (2) Foam is born at the foot: where
+the level fell > 0.6 m within 2 m and the water is no longer steep (plunge pool), plus a little on rapids (never on
+the face); carried downhill as before. (3) Falling sheet: saturated blue body, light-blue streaks just below the white
+strands, white strands (~47 % coverage), lit like the water; ponds keep the natural colour.
+**Evidence.** docs/shots/g5/stage16_fall_style.png (teest fall from three angles incl. above the lip | plateau fall).

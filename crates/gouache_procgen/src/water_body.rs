@@ -625,11 +625,50 @@ impl WaterBody {
                 }
             }
         }
-        // Foam: falls (and cascade steps), carried downhill and along pools with a decay over ~2.5 R.
-        let mut foam: Vec<f32> = slope
-            .iter()
-            .map(|&s| {
-                smoothstep(FALL_SLOPE * 0.8, FALL_SLOPE * 1.5, s).max(smoothstep(0.2, FALL_SLOPE, s) * 0.4)
+        // Plunge pools: how far the water fell within 2 m (max filter of the level over the footprint).
+        let rp = (2.0 / cell).ceil() as isize;
+        let mut up = level.clone();
+        for horizontal in [true, false] {
+            let src = up.clone();
+            for j in 0..h {
+                for i in 0..w {
+                    let k = j * w + i;
+                    if src[k].is_nan() {
+                        continue;
+                    }
+                    let mut v = src[k];
+                    for o in -rp..=rp {
+                        let (ii, jj) = if horizontal {
+                            (i as isize + o, j as isize)
+                        } else {
+                            (i as isize, j as isize + o)
+                        };
+                        if ii >= 0 && jj >= 0 && ii < w as isize && jj < h as isize {
+                            let s2 = src[jj as usize * w + ii as usize];
+                            if !s2.is_nan() {
+                                v = v.max(s2);
+                            }
+                        }
+                    }
+                    up[k] = v;
+                }
+            }
+        }
+        // Foam (ADR-075): born at the foot of a fall — where the level fell more than 0.6 m within 2 m and the water
+        // is no longer steep (the plunge pool) — plus a little on rapids; never on the lip or the falling face (the
+        // sheet's own strands draw that). Carried downhill and along pools with a decay over ~1.2 R.
+        let mut foam: Vec<f32> = (0..w * h)
+            .map(|k| {
+                if level[k].is_nan() {
+                    return 0.0;
+                }
+                let foot =
+                    smoothstep(0.6, 2.0, up[k] - level[k]) * (1.0 - smoothstep(0.3, FALL_SLOPE, slope[k]));
+                foot.max(
+                    smoothstep(0.2, FALL_SLOPE, slope[k])
+                        * 0.4
+                        * (1.0 - smoothstep(FALL_SLOPE, 0.9, slope[k])),
+                )
             })
             .collect();
         let decay1 = (-cell / (1.2 * r0).max(0.5)).exp();
@@ -658,35 +697,6 @@ impl WaterBody {
                             }
                         }
                     }
-                }
-            }
-        }
-        // Plunge pools: how far the water fell within 2 m (max filter of the level over the footprint).
-        let rp = (2.0 / cell).ceil() as isize;
-        let mut up = level.clone();
-        for horizontal in [true, false] {
-            let src = up.clone();
-            for j in 0..h {
-                for i in 0..w {
-                    let k = j * w + i;
-                    if src[k].is_nan() {
-                        continue;
-                    }
-                    let mut v = src[k];
-                    for o in -rp..=rp {
-                        let (ii, jj) = if horizontal {
-                            (i as isize + o, j as isize)
-                        } else {
-                            (i as isize, j as isize + o)
-                        };
-                        if ii >= 0 && jj >= 0 && ii < w as isize && jj < h as isize {
-                            let s2 = src[jj as usize * w + ii as usize];
-                            if !s2.is_nan() {
-                                v = v.max(s2);
-                            }
-                        }
-                    }
-                    up[k] = v;
                 }
             }
         }

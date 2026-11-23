@@ -41,6 +41,9 @@ const CLEAR_PATH: f32 = 1.8;
 // Water depth (m) of the white rim along banks, rocks and stems.
 const RIM_DEPTH: f32 = 0.06;
 const F0: f32 = 0.02;
+// Falling sheets (user references): saturated blue body and light-blue streaks (linear).
+const FALL_BLUE: vec3<f32> = vec3(0.008, 0.26, 0.5);
+const FALL_LIGHT: vec3<f32> = vec3(0.2, 0.62, 0.82);
 // Reflections are kept but toned down (stylised, not a mirror).
 const REFL_SCALE: f32 = 0.6;
 // Glint roughness (GGX alpha): a broad soft highlight on rippled water, not a pinpoint.
@@ -385,12 +388,15 @@ fn fs(i: VsOut) -> FsOut {
     let rim_n = vnoise3(vec3(p.xz * 2.6, t * 0.35)) * 0.6 + vnoise3(vec3(p.xz * 7.0, t * 0.6)) * 0.4;
     // Wide swings (0.1-1.3 ×) so the rim pinches out in places instead of a continuous band.
     let rim_edge = RIM_DEPTH * max(1.6 * rim_n - 0.3, 0.0);
-    var w = 1.0 - smoothstep(rim_edge - 0.008, rim_edge + 0.008, depth_v);
+    // Not on sloping or falling water (ADR-075): there the ground right behind a pixel (the cliff edge seen past the
+    // lip) says nothing about depth, and the rim lit the top of every fall depending on the camera.
+    let calm = 1.0 - smoothstep(0.02, 0.08, steep);
+    var w = (1.0 - smoothstep(rim_edge - 0.008, rim_edge + 0.008, depth_v)) * calm;
     // Flecks: sparse specks, denser near the rim.
     let near_rim = 1.0 - smoothstep(RIM_DEPTH, RIM_DEPTH * 5.0, depth_v);
     let fleck_n = vnoise3(vec3(p.xz * 6.5, t * 0.8));
     let fleck_thr = mix(0.93, 0.8, near_rim);
-    w = max(w, smoothstep(fleck_thr, fleck_thr + 0.01, fleck_n) * (1.0 - smoothstep(0.08, 0.3, footprint)));
+    w = max(w, smoothstep(fleck_thr, fleck_thr + 0.01, fleck_n) * (1.0 - smoothstep(0.08, 0.3, footprint)) * calm);
     // Whitewater (ADR-060/061): strands on falls, a solid foam mass at their foot, flecks drifting downstream.
     let foam_amt = clamp(max(i.flow.w, smoothstep(0.35, 0.8, steep)), 0.0, 1.0);
     if (foam_amt > 0.0) {
@@ -399,11 +405,13 @@ fn fs(i: VsOut) -> FsOut {
         let fall = smoothstep(0.1, 0.3, steep);
         // Coverage: about half on a falling sheet (blue between the strands), almost all at the foot (foam ~1),
         // a few flecks where the foam has decayed downstream.
-        let cover = mix(clamp(pow(foam_amt, 0.9) * 1.05, 0.0, 1.0), 0.5, fall);
+        let cover = mix(clamp(pow(foam_amt, 0.9) * 1.05, 0.0, 1.0), 0.47, fall);
         let thr = 1.0 - cover;
+        // Falling sheet (user references, ADR-075): three tones — saturated blue, light-blue streaks just below the
+        // white strands, white strands.
+        let sheet = mix(FALL_BLUE, FALL_LIGHT, smoothstep(thr - 0.13, thr - 0.11, st)) * in_light * 1.15;
+        color = mix(color, sheet, fall);
         w = max(w, smoothstep(thr, thr + 0.025, st));
-        // Falling sheets are a lighter, more opaque blue.
-        color = mix(color, mix(SHALLOW, DEEP, 0.45) * in_light * 1.3, fall * 0.9);
     }
     // Lumpy shading on the foam (soft cel steps), so a foam mass reads as churned water, not a flat sheet.
     let lump = vnoise3(p * 2.2 + vec3(0.0, -t * 0.8, 0.0)) * 0.6 + vnoise3(p * 5.1) * 0.4;
