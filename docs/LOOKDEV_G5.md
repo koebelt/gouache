@@ -107,3 +107,10 @@ from the sides — not added effects. Evidence docs/shots/g5/stage22_cliff_behin
   face is now plain ground: the cliff continues behind the water, lit like its sides.
 - ADR-081's wet-rock decal removed; the body is clearer so that lit cliff reads through it.
 Remaining: the run-in on the river is a touch darker than the river; no spray or mist.
+
+## Stage 23: mist (2026-11-23, ADR-083)
+User: mist at the bottom of the waterfall. Evidence docs/shots/g5/stage23_mist.png.
+- First pass (two puffs per stream, around the entry point): barely visible — most puffs sat behind the body or the
+  foam clumps → three per stream, in front of the entry, larger, rising higher, denser.
+- Per-pixel lighting cost +1.8 ms in a close view → per-puff lighting in the vertex shader: +1.05 ms, same look.
+Remaining: mist is a loop of puffs per stream (not a simulated spray); small falls in the evening scene get little.

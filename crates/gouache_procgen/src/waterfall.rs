@@ -14,6 +14,8 @@ use std::collections::VecDeque;
 
 /// Fall bodies' `kind` in [`WaterMesh::extra`].
 pub const KIND_FALL: f32 = 1.0;
+/// Mist puffs' `kind` (ADR-083): camera-facing billboards in [`WaterMesh::overlay`].
+pub const KIND_MIST: f32 = 3.0;
 /// Smallest drop that makes a fall body (m); smaller steps (cascades of pools, ADR-070) stay chutes of the surface.
 const MIN_DROP: f32 = 1.2;
 /// Spacing of the streams across the lip (m).
@@ -591,6 +593,40 @@ fn skin(streams: &[Stream], mesh: &mut WaterMesh, impacts: &mut Vec<[f32; 3]>) {
     for (b, s) in streams.iter().enumerate() {
         let e = c[rows * n + b];
         impacts.push([e[0], e[2], s.foot]);
+    }
+    mist(streams, &c[rows * n..], mesh);
+}
+
+/// Mist where a body meets its pool (ADR-083): three puffs per stream, jittered around and in front of its entry
+/// point (behind the body they are hidden), sized and
+/// lifted by the drop; the vertex shader rises, swells, drifts each one away from the fall and fades it over its own
+/// cycle. Every puff is a quad of four vertices at its base point: normal = [dir x, size, dir z], flow = [corner x,
+/// corner y, rise, phase], aux = [drift, 0, 0, 0].
+fn mist(streams: &[Stream], ends: &[[f32; 3]], mesh: &mut WaterMesh) {
+    let h01 = |a: u32, b: u32| {
+        (gouache_math::rng::hash_u32(a ^ b.wrapping_mul(0x9e37_79b9)) >> 8) as f32 / 16_777_216.0
+    };
+    for (b, (s, e)) in streams.iter().zip(ends).enumerate() {
+        let drop = (s.lip - s.foot).max(0.0);
+        let scale = (drop / 4.0).clamp(0.35, 1.2);
+        let seed = gouache_math::rng::hash2((e[0] * 8.0) as i32, (e[2] * 8.0) as i32) ^ b as u32;
+        let t = [-s.dir[1], s.dir[0]];
+        for k in 0..3u32 {
+            let j = |m: u32| h01(seed, k * 8 + m);
+            let (u, a) = ((j(1) - 0.5) * 0.6, 0.15 + j(2) * 0.9);
+            let p = [e[0] + t[0] * u + s.dir[0] * a, s.foot + 0.05, e[2] + t[1] * u + s.dir[1] * a];
+            let size = (0.6 + 0.6 * j(3)) * scale;
+            let rise = (0.8 + 1.2 * j(4)) * scale;
+            let phase = j(5);
+            let base = mesh.positions.len() as u32;
+            for corner in [[-1.0f32, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]] {
+                let i =
+                    mesh.push(p, [s.dir[0], size, s.dir[1]], [corner[0], corner[1], rise, phase]) as usize;
+                mesh.extra[i] = [0.0, KIND_MIST];
+                mesh.aux[i] = [0.4 + 0.8 * j(6), 0.0, 0.0, 0.0];
+            }
+            mesh.overlay.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        }
     }
 }
 

@@ -195,6 +195,8 @@ struct Pipelines {
     wind_lines: wgpu::RenderPipeline,
     /// Water surface over the lit image (ADR-058).
     water: wgpu::RenderPipeline,
+    /// Fall mist (ADR-083): translucent puffs over the water, no depth or motion writes.
+    mist: wgpu::RenderPipeline,
     gi_update: wgpu::ComputePipeline,
     /// Shadow map → min-depth map (ADR-025).
     shadow_reduce: wgpu::ComputePipeline,
@@ -555,6 +557,8 @@ struct WaterGpu {
     vbuf: wgpu::Buffer,
     ibuf: wgpu::Buffer,
     count: u32,
+    /// Mist quads (`WaterMesh::overlay`), drawn with the mist pipeline.
+    overlay: Option<(wgpu::Buffer, u32)>,
 }
 
 struct TreeGpu {
@@ -1348,6 +1352,55 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
+        let mist = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("mist"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &wm,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: 64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![
+                        0 => Float32x3,
+                        1 => Float32x3,
+                        2 => Float32x4,
+                        3 => Float32x2,
+                        4 => Float32x4
+                    ],
+                })],
+            },
+            primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+            // Hidden by water in front of it (a fall body), never hides anything itself.
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Greater),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &wm,
+                entry_point: Some("fs_mist"),
+                compilation_options: Default::default(),
+                targets: &[
+                    Some(wgpu::ColorTargetState {
+                        format: HDR,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    }),
+                    Some(wgpu::ColorTargetState {
+                        format: GB_MOTION,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::empty(),
+                    }),
+                ],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
         let cm = lib.module(d, "canopy.wgsl")?;
         let canopy = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("canopy"),
@@ -1545,6 +1598,7 @@ impl Renderer {
             grass_push: compute(lib, "grass_push.wgsl")?,
             wind_lines,
             water,
+            mist,
             flower_spawn,
             flowers,
             flower_shadow,
@@ -2218,7 +2272,15 @@ impl Renderer {
             contents: bytemuck::cast_slice(&mesh.indices),
             usage: wgpu::BufferUsages::INDEX,
         });
-        self.water = Some(WaterGpu { vbuf, ibuf, count: mesh.indices.len() as u32 });
+        let overlay = (!mesh.overlay.is_empty()).then(|| {
+            let b = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("water_overlay"),
+                contents: bytemuck::cast_slice(&mesh.overlay),
+                usage: wgpu::BufferUsages::INDEX,
+            });
+            (b, mesh.overlay.len() as u32)
+        });
+        self.water = Some(WaterGpu { vbuf, ibuf, count: mesh.indices.len() as u32, overlay });
     }
 
     /// Brush cursor ring drawn on surfaces: (world x, z, radius), or `None` to hide it.
@@ -3559,6 +3621,27 @@ impl Renderer {
             p.set_vertex_buffer(0, wg.vbuf.slice(..));
             p.set_index_buffer(wg.ibuf.slice(..), wgpu::IndexFormat::Uint32);
             p.draw_indexed(0..wg.count, 0, 0..1);
+            // Mist last, blended over the water (ADR-083). Its fragment uses only these bindings.
+            if let Some((ob, oc)) = &wg.overlay {
+                let tv = wgpu::BindingResource::TextureView;
+                let entries = [
+                    (0, self.uniforms.as_entire_binding()),
+                    (1, tv(&t.depth)),
+                    (7, tv(&self.shadow_view)),
+                    (8, wgpu::BindingResource::Sampler(&self.s_shadow)),
+                    (9, self.sky_buf.as_entire_binding()),
+                ]
+                .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource });
+                let mbg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("mist"),
+                    layout: &self.pipes.mist.get_bind_group_layout(0),
+                    entries: &entries,
+                });
+                p.set_pipeline(&self.pipes.mist);
+                p.set_bind_group(0, &mbg, &[]);
+                p.set_index_buffer(ob.slice(..), wgpu::IndexFormat::Uint32);
+                p.draw_indexed(0..*oc, 0, 0..1);
+            }
         }
         // Temporal accumulation.
         let (src, dst) = ((self.frame_index as usize + 1) % 2, self.frame_index as usize % 2);

@@ -30,6 +30,8 @@ pub struct WaterMesh {
     pub aux: Vec<[f32; 4]>,
     /// Triangle list.
     pub indices: Vec<u32>,
+    /// Translucent overlay triangles drawn after the rest without writing depth (fall mist, ADR-083).
+    pub overlay: Vec<u32>,
 }
 
 impl WaterMesh {
@@ -57,6 +59,7 @@ impl WaterMesh {
         self.extra.extend_from_slice(&other.extra);
         self.aux.extend_from_slice(&other.aux);
         self.indices.extend(other.indices.iter().map(|i| i + base));
+        self.overlay.extend(other.overlay.iter().map(|i| i + base));
     }
 
     /// Interleaved vertex data for upload: position, normal, flow, extra, aux (16 floats per vertex).

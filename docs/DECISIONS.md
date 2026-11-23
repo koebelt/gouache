@@ -1448,3 +1448,17 @@ the lit cliff behind shows through a typical 0.4 m path, refracted and tinted, i
 commit itself went 12.7 → 18.4 ms), i.e. a little cheaper than ADR-081.
 **Evidence.** docs/shots/g5/stage22_cliff_behind_falls.png (water hidden before | after; with water before | after;
 the hollow without water before | after; with water ADR-081 | now; teest small fall).
+
+## ADR-083 Mist at the foot of falls (accepted, 2026-11-23)
+**Context.** User: "add mist at the bottom of the waterfall".
+**Decision.** Soft camera-facing puffs where each fall body enters its pool: three per stream (0.2 m apart),
+jittered 0.15-1.05 m in front of the entry point and ±0.3 m across (puffs behind the body are hidden), size 0.6-1.2 m
+and rise 0.8-2 m, both × the drop / 4 (0.35-1.2). The vertex shader runs each puff through its own ~3 s cycle (phase
+per puff): rises, swells to 1.45 ×, drifts away from the fall, wobbles, fades in and out (no pop at the loop). The
+fragment is a gaussian disc broken into wisps by noise drifting upward, faded softly where it meets the opaque scene
+(0.6 m), lit like the world — sky from above and the sun with its shadow, computed once per puff in the vertex
+shader, plus forward scattering when looking toward the sun. Puffs are `WaterMesh::overlay` triangles drawn last in
+the water pass by their own pipeline: alpha-blended, tested against the water depth (a body in front hides them),
+writing neither depth nor motion (so TAA keeps tracking what is behind).
+**Cost.** teest fall close: water pass 11.5 → 12.55 ms GPU (lighting per pixel cost +1.8 ms; per puff +1.05 ms).
+**Evidence.** docs/shots/g5/stage23_mist.png (before | mist at two moments | small fall | side | g5_falls evening).
