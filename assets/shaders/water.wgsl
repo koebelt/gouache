@@ -165,10 +165,20 @@ fn strand_on_axis(p: vec3<f32>, k: f32, steps: f32, t: f32) -> f32 {
     let ang = ka / steps * 2.0 * PI;
     let u = dot(p.xz, vec2(-sin(ang), cos(ang)));
     let seed = ka * 17.31;
+    // Across: strand widths and spacing (1D in u: straight vertical edges).
     let a = vnoise3(vec3(u * 3.7 + seed, 0.0, t * 0.13));
     let b = vnoise3(vec3(u * 8.3 + 3.1 + seed, 0.0, t * 0.17 + 1.7));
     let c = vnoise3(vec3(u * 17.9 + 7.3 + seed, 0.0, 4.1));
-    return a * 0.5 + b * 0.3 + c * 0.2;
+    let across = a * 0.5 + b * 0.3 + c * 0.2;
+    // Falling: breaks and bright streaks sliding down each strand at ~4 m/s. A 1D noise along the fall, offset per
+    // strand by a 1D noise of u, so the moving ends are smooth curves (never 2D-lattice polygons) and neighbouring
+    // strands fall out of step. Two scales: long slow surges and short fast flecks.
+    let down = p.y + 4.0 * t;
+    let off = vnoise3(vec3(u * 2.3 + seed + 40.0, 0.0, 0.0)) * 9.0;
+    let off2 = vnoise3(vec3(u * 6.1 + seed + 70.0, 0.0, 0.0)) * 9.0;
+    let surge = vnoise3(vec3(down * 0.45 + off, seed + 3.0, 0.0)) - 0.5;
+    let fleck = vnoise3(vec3(down * 1.6 + off2, seed + 9.0, 0.0)) - 0.5;
+    return across + surge * 0.32 + fleck * 0.16;
 }
 
 // Whitewater 0..1 on a fall or below it, scrolling downstream. Constant coordinate factors (an interpolated

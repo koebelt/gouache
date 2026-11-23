@@ -1300,3 +1300,12 @@ cross-fades their patterns; each axis's strands are a 1D function of the across 
 at unrelated frequencies, per-axis seed, slow time drift) — edges straight down within ~6° of the fall line on any
 face, no period, the sine pulse removed.
 **Evidence.** docs/shots/g5/stage14_organic_strands.png (teest fall, three views | plateau fall).
+
+## ADR-074 Waterfall strands fall (accepted, 2026-11-23)
+**Context.** User on ADR-073: "the strands are static vertical lines now — not what I expected". Strands were a
+function of the across coordinate only, so nothing moved down the sheet.
+**Decision.** Each axis's strands add two moving terms: a 1D noise along the fall (`y + 4 t`, ~4 m/s) at two scales
+(long surges, short flecks), offset per strand by a 1D noise of the across coordinate. Breaks and bright streaks
+slide down each strand out of step with their neighbours; their ends are smooth curves (both inputs are 1D noise:
+no 2D-lattice polygons), the strand edges stay vertical, nothing repeats.
+**Evidence.** docs/shots/g5/stage15_falling_strands.png (teest fall at t = 0, 0.25, 0.5 s | close).
