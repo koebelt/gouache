@@ -249,6 +249,16 @@ fn rock_point(xz: vec2<f32>) -> RockPoint {
     let disp = mix(-ru.misc.z, disp_rock, rock) - ru.misc.y * m.z - ru.misc.x * path;
     var rp: RockPoint;
     rp.pos = p + n * disp;
+    // Meet the top surface smoothly (ADR-089 am. 5): the rock never rises above the highest ground just uphill of it
+    // (within 2.5 m), eased in by a smooth minimum. At a plateau's rim the rocks roll into the top surface instead of
+    // sticking up past it; lower on a face the ground uphill is far above, so nothing changes.
+    var ceil_h = height_at(rp.pos.xz);
+    for (var k = 0; k < 8; k++) {
+        let a = f32(k) * 0.7853982;
+        let d = vec2(cos(a), sin(a));
+        ceil_h = max(ceil_h, max(height_at(rp.pos.xz + d * 1.0), height_at(rp.pos.xz + d * 2.5)));
+    }
+    rp.pos.y = smin(rp.pos.y, ceil_h - 0.2, 0.8);
     rp.id = c.id;
     rp.profile = clamp(edge / rim, 0.0, 1.0);
     // Crack shading band (ADR-089): a narrow strip in metres (never narrower than two samples along the surface),

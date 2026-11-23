@@ -1622,3 +1622,9 @@ chamfer is narrower (≥ 8 samples along the surface, was 14). Limit: on near-ve
 per row up the face, so low cliff faces look smeared in grazing light.
 Evidence docs/shots/g2/rocks/drape_relief_adr089_am4.png (test2 before any change | now | sunlit face; g2_rocks
 before | now).
+**Amendment 5 (2026-11-23, user: "where the rocks meet the top surface they still stick out; they should meet it
+smoothly").** The drape gets a ceiling: the highest ground within 2.5 m of a point (16 taps on two rings) less 0.2 m,
+applied by a smooth minimum (k 0.8 m). At a plateau's rim the rocks roll under the grass edge and the top surface flows
+over them (a 5 cm ceiling with k 0.35 left a flat rock kerb at grass level); lower on a face the ground uphill is far
+above, so nothing changes. Evidence docs/shots/g2/rocks/drape_rim_adr089_am5.png (rim before | after; sunlit face
+before | after).
