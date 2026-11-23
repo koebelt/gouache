@@ -46,6 +46,8 @@ pub struct WaterBody {
     pub speed: Vec<f32>,
     /// Foam per point 0..1 (falls, decaying downstream; rapids).
     pub foam: Vec<f32>,
+    /// Number of fall edges before each point (a fall lies between i and j when these differ).
+    pub falls: Vec<u16>,
     /// Flat core of the bank profile (× radius).
     pub hardness: f32,
     chunks: Vec<[f32; 4]>,
@@ -87,6 +89,10 @@ pub struct WaterHit {
     pub foam: f32,
     /// Bed below the surface (m).
     pub depth: f32,
+    /// Position along the course (point index + fraction).
+    pub along: f32,
+    /// Fall edges before this position (see `WaterBody::falls`).
+    pub falls: u16,
 }
 
 /// The surface of water already at (x, z) (bodies' water width, legacy pond discs), the lowest if several.
@@ -328,7 +334,15 @@ impl WaterBody {
             dep.push(depth * (1.0 + 0.6 * pool));
         }
         let points = pts.iter().zip(&s).map(|(p, &y)| [p[0], y, p[1]]).collect();
-        Some(Self::new(points, rad, dep, dir, speed, foam, hardness))
+        let mut body = Self::new(points, rad, dep, dir, speed, foam, hardness);
+        let mut n = 0u16;
+        for i in 0..m {
+            body.falls[i] = n;
+            if cut.get(i).copied().unwrap_or(false) {
+                n += 1;
+            }
+        }
+        Some(body)
     }
 
     /// A body from its course and per-point attributes (builds the query chunks).
@@ -362,7 +376,8 @@ impl WaterBody {
             }
             c = end;
         }
-        Self { points, radius, depth, dir, speed, foam, hardness, chunks, lookup: None }
+        let falls = vec![0; points.len()];
+        Self { points, radius, depth, dir, speed, foam, falls, hardness, chunks, lookup: None }
     }
 
     /// Bounding box [x0, z0, x1, z1] of the carved footprint.
@@ -373,14 +388,29 @@ impl WaterBody {
     }
 
     /// Build the lookup grid on `hf`'s samples (after carving; the answers do not depend on the heights).
+    /// The levels are blurred once here (`blur_levels`), so the drawn surface, the masks, the plants and later
+    /// strokes all read the same smooth level, and redrawing the water does not redo it for unchanged bodies.
     pub fn build_lookup(&mut self, hf: &Heightfield) {
-        self.lookup = hf.box_rect(self.bounds(), LOOKUP_REACH).map(|rect| Lookup {
-            origin: hf.origin,
-            cell: hf.cell,
-            rect,
-            reach: LOOKUP_REACH,
-            hits: self.nearest_map(hf, rect, LOOKUP_REACH),
+        self.lookup = hf.box_rect(self.bounds(), LOOKUP_REACH).map(|rect| {
+            let mut hits = self.nearest_map(hf, rect, LOOKUP_REACH);
+            blur_levels(&mut hits, rect.x1 - rect.x0 + 1, rect.z1 - rect.z0 + 1, hf.cell);
+            Lookup { origin: hf.origin, cell: hf.cell, rect, reach: LOOKUP_REACH, hits }
         });
+    }
+
+    /// The body's (blurred) answers over its own grid rectangle on `hf`: the lookup grid when it matches `hf`, else
+    /// computed now.
+    fn level_map(&self, hf: &Heightfield) -> Option<(DirtyRect, std::borrow::Cow<'_, [Option<WaterHit>]>)> {
+        if let Some(l) = &self.lookup
+            && l.origin == hf.origin
+            && l.cell == hf.cell
+        {
+            return Some((l.rect, std::borrow::Cow::Borrowed(&l.hits)));
+        }
+        let rect = hf.box_rect(self.bounds(), LOOKUP_REACH)?;
+        let mut hits = self.nearest_map(hf, rect, LOOKUP_REACH);
+        blur_levels(&mut hits, rect.x1 - rect.x0 + 1, rect.z1 - rect.z0 + 1, hf.cell);
+        Some((rect, std::borrow::Cow::Owned(hits)))
     }
 
     /// The body at (x, z): nearest course point within `reach` m beyond the carve radius, or `None`. With a lookup
@@ -441,6 +471,8 @@ impl WaterBody {
             speed: lerp(self.speed[i], self.speed[j]),
             foam: lerp(self.foam[i], self.foam[j]),
             depth: lerp(self.depth[i], self.depth[j]),
+            along: i as f32 + t,
+            falls: if t < 0.5 { self.falls[i] } else { self.falls[j] },
         }
     }
 
@@ -479,6 +511,54 @@ impl WaterBody {
                 (d <= hit.radius + reach).then_some(hit)
             })
             .collect()
+    }
+}
+
+/// One level per place (ADR-068): a stroke that doubles back (painted back and forth) lays passes side by side, each
+/// with the level of the ground along its own route, and each sample took its nearest pass's level — the surface
+/// jumped wherever the nearest pass changed (straight stair lines across the water). Blur one body's levels over its
+/// grid (`w` × `h` samples, `cell` m; separable Gaussian, σ = 3 m, two rounds) so neighbouring samples never differ
+/// by more than the ground's own slope; never across a fall (two samples close along the course with a fall edge
+/// between them), so falls stay crisp.
+fn blur_levels(hits: &mut [Option<WaterHit>], w: usize, h: usize, cell: f32) {
+    let sig = 3.0 / cell;
+    let reach = (2.0 * sig).ceil() as isize;
+    let kernel: Vec<f32> = (0..=reach).map(|k| (-0.5 * (k as f32 / sig).powi(2)).exp()).collect();
+    // Horizontal, vertical, twice: close to an isotropic Gaussian, no axis-aligned creases.
+    for round in 0..4 {
+        let horizontal = round % 2 == 0;
+        let src: Vec<Option<WaterHit>> = hits.to_vec();
+        for j in 0..h {
+            for i in 0..w {
+                let k = j * w + i;
+                let Some(c) = src[k] else { continue };
+                let (mut sum, mut wsum) = (c.surface, 1.0f32);
+                for dir in [-1isize, 1] {
+                    for (t, &kw) in kernel.iter().enumerate().skip(1) {
+                        let o = dir * t as isize;
+                        let (ii, jj) = if horizontal {
+                            (i as isize + o, j as isize)
+                        } else {
+                            (i as isize, j as isize + o)
+                        };
+                        if ii < 0 || jj < 0 || ii >= w as isize || jj >= h as isize {
+                            break;
+                        }
+                        let Some(v) = src[jj as usize * w + ii as usize] else { break };
+                        // Samples far apart along the course are other passes of a stroke that doubles back: those
+                        // blend. Close along the course with a fall edge between them: a fall, keep it.
+                        if v.falls != c.falls && (v.along - c.along).abs() < 8.0 {
+                            break;
+                        }
+                        sum += v.surface * kw;
+                        wsum += kw;
+                    }
+                }
+                if let Some(hit) = hits[k].as_mut() {
+                    hit.surface = sum / wsum;
+                }
+            }
+        }
     }
 }
 
@@ -533,14 +613,12 @@ impl Heightfield {
 /// case; flow and foam per vertex; normals from the grid. Cells cover 0.8 × the carve radius (the water reaches
 /// ≈ 0.64 ×); the ground's depth cuts the true waterline.
 pub fn bodies_mesh(hf: &Heightfield, bodies: &[WaterBody], mesh: &mut WaterMesh) {
-    let rects: Vec<DirtyRect> = bodies.iter().filter_map(|b| hf.box_rect(b.bounds(), hf.cell)).collect();
-    let Some(r) = rects.iter().copied().reduce(|a, b| a.union(b)) else { return };
+    let maps: Vec<_> = bodies.iter().filter_map(|b| b.level_map(hf)).collect();
+    let Some(r) = maps.iter().map(|(r, _)| *r).reduce(|a, b| a.union(b)) else { return };
     let (w, h) = (r.x1 - r.x0 + 1, r.z1 - r.z0 + 1);
     let at = |x: usize, z: usize| [hf.origin[0] + x as f32 * hf.cell, hf.origin[1] + z as f32 * hf.cell];
     let mut hits: Vec<Option<WaterHit>> = vec![None; w * h];
-    for b in bodies {
-        let Some(br) = hf.box_rect(b.bounds(), hf.cell) else { continue };
-        let map = b.nearest_map(hf, br, hf.cell * 1.5);
+    for (br, map) in &maps {
         let bw = br.x1 - br.x0 + 1;
         for z in br.z0..=br.z1 {
             for x in br.x0..=br.x1 {
@@ -549,8 +627,6 @@ pub fn bodies_mesh(hf: &Heightfield, bodies: &[WaterBody], mesh: &mut WaterMesh)
             }
         }
     }
-    // The surface spans the water width plus a margin the banks hide (not the whole carve: at a fall the sheet would
-    // stand in front of the cliff at the sides).
     // Where the water actually is (ADR-067): flood outward from the course through samples whose ground is below the
     // surface, within 0.8 R. Water never jumps a bank: a wide river along a hillside does not reappear on the slope
     // beyond its downhill bank (the fixed-width footprint drew a flat sheet there, cut by straight edges — the
@@ -711,6 +787,31 @@ mod tests {
         assert!(still * 10 < b.speed.len(), "{still} of {} still", b.speed.len());
         let max_step = b.points.windows(2).map(|w| (w[0][1] - w[1][1]).abs()).fold(0.0, f32::max);
         assert!(max_step < 0.1, "{max_step}");
+    }
+
+    #[test]
+    fn a_stroke_painted_back_and_forth_is_one_continuous_surface() {
+        // Three passes 2.5 m apart over ground sloping across them: each pass's own level differs, and the surface
+        // used to jump wherever the nearest pass changed.
+        let hf = field(|x, z| -0.05 * x - 0.06 * z);
+        let mut path = Vec::new();
+        for (k, z) in [-2.5f32, 0.0, 2.5].iter().enumerate() {
+            let xs: Vec<f32> = (0..=40).map(|i| -12.0 + i as f32 * 0.6).collect();
+            let xs: Vec<f32> = if k % 2 == 0 { xs } else { xs.into_iter().rev().collect() };
+            path.extend(xs.into_iter().map(|x| [x, *z]));
+        }
+        let b = WaterBody::layout(&hf, &path, 6.0, 1.0, 0.3).unwrap();
+        let mut hf = hf;
+        hf.carve_body(&b);
+        let mut m = WaterMesh::default();
+        bodies_mesh(&hf, std::slice::from_ref(&b), &mut m);
+        let worst = m
+            .indices
+            .chunks(3)
+            .flat_map(|t| [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])])
+            .map(|(a, c)| (m.positions[a as usize][1] - m.positions[c as usize][1]).abs())
+            .fold(0.0, f32::max);
+        assert!(worst < 0.035, "surface jumps {worst} m between neighbouring vertices");
     }
 
     #[test]

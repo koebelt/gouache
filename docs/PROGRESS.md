@@ -135,7 +135,8 @@ _Last updated: 2026-11-21 (G4 closed, ADR-057; G5 water started)._ Resume: read 
    the shoreline, wet ground and plants (no relayout: it drained the water down after a lowering brush). ADR-065 (user): surface
    parallel to the ground (smoothed bank profile), current from its angle, falls only past slope 0.6. ADR-066 (user): falls/slope from the course's centreline ground,
    banks only cap the level (wide hand-drawn rivers made false-fall staircases). ADR-067 (user): no "never climbs"
-   pools (still pools behind humps read as stairs); water drawn only where it reaches from the course. Next: mist, plant sway, ducks, uphill-drag editor cost; ref 02 match. Carried from G3/G4: BotW reference frames for a match
+   pools (still pools behind humps read as stairs); water drawn only where it reaches from the course. ADR-068 (user):
+   one smooth level per place (strokes painted back and forth jumped between passes), blurred once per body. Next: mist, plant sway, ducks, uphill-drag editor cost; ref 02 match. Carried from G3/G4: BotW reference frames for a match
    pass (user), stronger mid-range waves, cloud shadows, foliage motion vectors, flower read at mid range.
 2. Perf (ADR-044 done 2026-11-21: editor render scale, shadow cache, screen-density grass, cheaper GI/AO in motion;
    Retina editor 18 → 8-9 ms/frame; ADR-045: TAA un-jitter + denoised sun visibility; ADR-046: F2 render settings screen with presets, every knob live; ADR-047: live GTAO denoise removed the crawling grain in shade; ADR-048: foliage motion vectors + temporal AO, GPU frame time in F2; ADR-049: footprint-sized PCSS, close views 15.7 → 9.9 ms; ADR-050: temporal upscaling, Balanced = 50 % TAAU; ADR-051: AO/GI pixel budget; ADR-052-055: motion vectors in the G-buffer draw, dynamic resolution, packed G-buffer, trees measured cheap). 1080p wall 8.5-11.4 ms vs ≤4 ms working budget (docs/BENCH.md). Next: tree
@@ -146,7 +147,8 @@ _Last updated: 2026-11-21 (G4 closed, ADR-057; G5 water started)._ Resume: read 
 5. G0 leftovers: CI once a remote exists. 0.4 observation still PARTIAL (terrain-brush sequence would help G2).
 
 ### Known issues
-- Editor: dragging a long water stroke uphill re-derives the whole body every move (~35 ms/frame CPU at radius 8).
+- Editor: dragging water next to a large existing body costs ~64 ms/frame CPU (grass/rock mask refresh over the
+  re-derived area); the stroke itself ~5 ms per move.
 - Rock drape on near-vertical pond pit walls: jagged white teeth and smears seen from low cameras (g5_pond_low).
 - Low-sun sunlit ground too dark vs walls (needs G3 grass blades); faint warm crease lines on far terrain (SSGI).
 - Editor window colour (non-sRGB present) verified by reasoning + smoke test only, not by eye.

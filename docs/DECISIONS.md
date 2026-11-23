@@ -1200,3 +1200,23 @@ below the surface, within 0.8 R: water never jumps a bank. Masks (wet/silt) and 
 the side banks). Test `gentle_humps_do_not_make_still_pools` (fails on the ADR-066 layout: 10 of 61 points still).
 **Evidence.** docs/shots/g5/stage8_parallel_no_pools.png (hillside 8 m stroke from the editor | two wide rivers |
 plateau fall).
+
+## ADR-068 One smooth level per place: no jumps in the water surface (accepted, 2026-11-23)
+**Context.** User (scene saved to g2_base.json): "still staircases"; "I want no jumps at all, surface smooth, any jump
+breaks the illusion". The saved stroke is one long zigzag (8 m radius, 100 points painted back and forth, passes
+~2 m apart). Its profile along the course was smooth, but each pass took the level of the ground along its own
+route, and every drawn sample took its *nearest* pass's level: wherever the nearest pass changed the surface jumped
+— 2,440 mesh edges with a jump > 8 cm, up to 1.0 m (straight stair lines across the water).
+**Decision.** Each body's levels are blurred over its lookup grid when the stroke is laid (`blur_levels`: separable
+Gaussian σ = 3 m, two horizontal+vertical rounds), never across a fall: `WaterHit` carries its position along the
+course and the count of fall edges before it, and a neighbour is excluded when it is close along the course
+(< 4 m) with a fall edge between. Passes far apart along the course (a stroke doubling back) blend into one level.
+Blurring stays within a body (a pond keeps its own flat level; bodies still meet by `pick`). The mesh, masks, plants
+and later strokes all read the blurred lookup; drawing combines the stored per-body grids (user scene 18 → 1.2 ms).
+**Result.** User scene: no mesh edge outside falls steps more than 3.1 cm per 0.25 m cell (the ground's own slope
+there); falls unchanged. Test `a_stroke_painted_back_and_forth_is_one_continuous_surface` (< 3.5 cm; 18 cm on the
+ADR-067 code).
+**Cost / not yet.** ~5 ms per mouse move for the stroke being dragged (layout, carve, blur); a water drag next to the
+user's large stroke still measures 64 ms/frame CPU, dominated by the grass/rock mask refresh over the large
+re-derived area — next perf item.
+**Evidence.** docs/shots/g5/stage9_one_level_per_place.png (user scene | plateau fall | pond | wide rivers).
