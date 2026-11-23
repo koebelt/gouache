@@ -1328,3 +1328,11 @@ strands, white strands (~47 % coverage), lit like the water; ponds keep the natu
 shallow tone (`FALL_BLUE`/`FALL_LIGHT` derived from `SHALLOW`/`DEEP`), so falls match ponds and streams; the
 three-tone structure, white strands and foam at the foot are unchanged. Evidence docs/shots/g5/stage16_fall_style.png
 (updated).
+
+## ADR-077 Waterfall sheet reads as a fluid: translucent body, gaps, sheen (accepted, 2026-11-23)
+**Context.** User: "the waterfall feels opaque, solid, not like a fluid."
+**Decision.** On falling sheets the body between strands is translucent (α 0.38, the cliff behind shows through,
+tinted, refracted sideways by the strands and a falling wobble — only what lies behind the sheet), the thinnest parts
+open into gaps (α 0.08: wet rock), streaks next to the strands stay denser (0.85), white strands opaque. The sky is
+reflected on the sheet (Fresnel) and a sheen slides down the strands (5 m/s). Colours unchanged (the water's own).
+**Evidence.** docs/shots/g5/stage17_fluid_sheet.png (teest fall, three views | plateau fall); motion only live.

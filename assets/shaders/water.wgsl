@@ -410,7 +410,27 @@ fn fs(i: VsOut) -> FsOut {
         let thr = 1.0 - cover;
         // Falling sheet (ADR-075/076): three tones in the water's own colours — body, lighter streaks just below the
         // white strands, white strands.
-        let sheet = mix(FALL_BLUE, FALL_LIGHT, smoothstep(thr - 0.13, thr - 0.11, st)) * in_light * 1.15;
+        let band = smoothstep(thr - 0.13, thr - 0.11, st);
+        let sheet_col = mix(FALL_BLUE, FALL_LIGHT, band) * in_light * 1.15;
+        // A fluid, not a solid (ADR-077): the body between strands is translucent — the cliff behind shows through,
+        // tinted and refracted sideways by the strands (each strand a lens, so the background wobbles as they fall);
+        // lighter streaks are denser, white strands opaque.
+        let wob = (st - 0.5) * 0.03 + (vnoise3(vec3(p.xz * 3.0, p.y * 0.6 + t * 3.0)) - 0.5) * 0.006;
+        let buv = clamp(uv + vec2(wob, 0.0), vec2(0.0), vec2(1.0));
+        let bpx = clamp(vec2<i32>(buv * frame.resolution.xy), vec2(0), res - 1);
+        let bd = textureLoad(t_depth, bpx, 0);
+        // Only what is behind the sheet (not a reed or bank in front of it).
+        let behind = select(floor_rad, textureSampleLevel(t_radiance, s_lin, buv, 0.0).rgb, bd > 0.0 && bd < i.clip.z);
+        // Thin water between strands, open gaps (wet rock) in the thinnest parts, dense streaks next to the strands.
+        let gap = 1.0 - smoothstep(thr - 0.42, thr - 0.36, st);
+        let alpha = mix(mix(0.38, 0.85, band), 0.08, gap);
+        var sheet = mix(behind * CLEAR_TINT * 0.85, sheet_col, alpha);
+        // Light on moving water: the sky reflected (view-dependent) and a sheen sliding down the strands.
+        sheet = mix(sheet, refl, fres * 0.8 * (1.0 - gap));
+        let down = p.y + 5.0 * t;
+        let sheen = smoothstep(0.62, 0.7, vnoise3(vec3(p.x * 4.0 + p.z * 4.0, down * 0.5, t * 0.2)))
+            * smoothstep(thr - 0.2, thr - 0.05, st);
+        sheet += white * 0.25 * sheen;
         color = mix(color, sheet, fall);
         w = max(w, smoothstep(thr, thr + 0.025, st));
     }
