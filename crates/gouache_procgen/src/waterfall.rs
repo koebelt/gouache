@@ -29,9 +29,10 @@ const CAP: usize = 6;
 /// How far a fall may reach horizontally (m): its pool is looked for and its streams fly this far (a 10-12 m limit
 /// cut a 40 m fall down a sloping face in two, ADR-087).
 const REACH: f32 = 40.0;
-/// How far out a body sliding down a steep (rocky) face is held from the terrain, along the face's normal (m): the
-/// rock surface stands up to ~0.85 m proud (ADR-087).
-const ROCK_CLEAR: f32 = 0.85;
+/// How far the rock behind a fall stands out of the terrain (m): the drape keeps its thinnest slabs where a fall wears
+/// it (ADR-092: `Look.rocks.thickness[1]` 0.6 × the drape's cap 1.4 × `RELIEF_MIN` 0.5, mirrored from
+/// rocks_drape.wgsl) plus room for the dings on the slab tops.
+const ROCK_CLEAR: f32 = 0.6 * 1.4 * 0.5 + 0.2;
 /// Gravity (m/s²).
 const G: f32 = 9.81;
 /// How far upstream of the face a stream starts (m, longest first where the river allows): the body lies on the
@@ -96,11 +97,6 @@ fn level_at(hf: &Heightfield, hits: &[Option<WaterHit>], r: DirtyRect, x: f32, z
     }
 }
 
-fn smooth01(e0: f32, e1: f32, x: f32) -> f32 {
-    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
 /// Half thickness of a stream moving at `speed` after leaving the lip at `v0` down a fall of `drop` m: continuity
 /// thins it as it accelerates (∝ v0 / v), held back to a stylised ≥ 55 % so the body keeps its volume to the foot;
 /// small steps (cascades) carry thinner water than a cliff (a full-size body on a 0.8 m step read as a pipe).
@@ -153,15 +149,23 @@ fn throw(
             _ => (hf.sample(x, z) + h * 0.9, false),
         }
     };
-    // The surface of a steep face a stream must stay in front of (ADR-087): the ground plus the rock standing up to
-    // ~0.85 m proud of it, measured along the face's normal (vertical offset × √(1 + slope²), capped).
+    // The surface of a steep face a stream must stay in front of (ADR-087/092): the terrain profile in the stream's
+    // plane pushed out by the rock on it — rock stands out of the wall *behind* the stream (on a vertical cliff the
+    // ground under the stream is the pool), so it is the highest steep ground within `ROCK_CLEAR` behind it.
     let face_at = |a: f32, h: f32| -> f32 {
-        let [x, z] = at(a);
-        let [xb, zb] = at(a - 0.15);
-        let [xf, zf] = at(a + 0.15);
-        let sl = (hf.sample(xb, zb) - hf.sample(xf, zf)).abs() / 0.3;
-        let clear = ROCK_CLEAR * smooth01(0.6, 1.2, sl) * (1.0 + sl * sl).sqrt();
-        hf.sample(x, z) + h * 0.9 + clear.min(3.0)
+        let gr = |a: f32| {
+            let [x, z] = at(a);
+            hf.sample(x, z)
+        };
+        let mut f = gr(a);
+        for k in 1..=8 {
+            let b = a - ROCK_CLEAR * k as f32 / 8.0;
+            let sl = (gr(b - 0.15) - gr(b + 0.15)) / 0.3;
+            if sl > 0.6 {
+                f = f.max(gr(b));
+            }
+        }
+        f + h * 0.9
     };
     let dt = 0.004;
     let h_lip = half_thickness(v0, v0, drop);
@@ -188,7 +192,11 @@ fn throw(
         if ny < s && !held && ny < foot + 1.0 {
             break;
         }
-        let (na, ny) = if ny < s && !held {
+        // Past the lip, a falling stream that reaches the rock standing out of the face (not only the bare ground
+        // behind it) is on the face (ADR-092: the drape's rocks grew with the cliff's height and the falls passed
+        // through them).
+        let in_rock = !held && !river && ny < lip - h - 0.3 && ny > foot + 1.0 && ny < face_at(na, h);
+        let (na, ny) = if (ny < s && !held) || in_rock {
             // A face falls away along the stream; a channel's side wall falls away across it — there the stream ends
             // (pushed on along its way it drew a spike out over the grass).
             let [x, z] = at(na);
@@ -199,10 +207,11 @@ fn throw(
                 break;
             }
             let mut a2 = na;
-            while face_at(a2, h) > ny && a2 < na + 1.3 {
+            let reach = ROCK_CLEAR * 1.6 + 0.5;
+            while face_at(a2, h) > ny && a2 < na + reach {
                 a2 += 0.02;
             }
-            // Further than the rock clearance (~0.9 m out on a 3:1 face): a side wall of its channel — it ends here
+            // Further than the rock clearance: a side wall of its channel — it ends here
             // (and borrows a neighbour's path).
             if face_at(a2, h) > ny {
                 break;

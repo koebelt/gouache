@@ -151,10 +151,12 @@ pub fn boulder_look(doc: &SceneDoc) -> gouache_procgen::BoulderLook {
     }
 }
 
-/// The rock drape's field over the rock zone, per terrain sample: [warp x, warp z, relief, 0] (empty when rocks are
+/// The rock drape's field over the rock zone, per terrain sample: [warp x, warp z, relief, worn] (empty when rocks are
 /// off). Warp (ADR-090): where the drape samples the terrain so steep faces get vertices spread over their real
 /// surface. Relief (ADR-091): the height of the cliff a point belongs to — the ground's rise and fall within
-/// `RELIEF_REACH` m, smoothed — so rocks stand out in proportion to the cliff they clad. `warp: false` leaves the
+/// `RELIEF_REACH` m, smoothed — so rocks stand out in proportion to the cliff they clad. Worn (ADR-092): 1 under and
+/// within `WORN_REACH` m of a waterfall's falling face, blurred — water wears its rock smooth, and the drape keeps its
+/// thinnest slabs there so the fall clears them. `warp: false` leaves the
 /// warp at zero (A/B shots).
 pub fn rock_field(doc: &SceneDoc, hf: &Heightfield, warp: bool) -> Vec<[f32; 4]> {
     let Some(r) = rock_rect(doc, hf) else { return Vec::new() };
@@ -170,6 +172,7 @@ pub fn rock_field(doc: &SceneDoc, hf: &Heightfield, warp: bool) -> Vec<[f32; 4]>
         vec![[0.0; 2]; nc * nc]
     };
     let rc = relief(&hc, nc, ((RELIEF_REACH / (hf.cell * f as f32)).round() as usize).max(1));
+    let worn = worn(hf, nc, f);
     let mut out = vec![[0.0f32; 4]; hf.n * hf.n];
     for z in 0..hf.n {
         for x in 0..hf.n {
@@ -185,11 +188,57 @@ pub fn rock_field(doc: &SceneDoc, hf: &Heightfield, warp: bool) -> Vec<[f32; 4]>
                 bil(&|x, z| wc[z * nc + x][0]),
                 bil(&|x, z| wc[z * nc + x][1]),
                 bil(&|x, z| rc[z * nc + x]),
-                0.0,
+                bil(&|x, z| worn[z * nc + x]),
             ];
         }
     }
     out
+}
+
+/// How far around a falling face the rock is worn smooth (m).
+const WORN_REACH: f32 = 3.0;
+
+/// Worn weight per sample of the coarse `nc`×`nc` grid (every `f`-th terrain sample): the falling faces
+/// (`TerrainFeatures::falling_at`), grown by `WORN_REACH` (max filter) and box-blurred over half of it.
+fn worn(hf: &Heightfield, nc: usize, f: usize) -> Vec<f32> {
+    let step = hf.cell * f as f32;
+    let mut w: Vec<f32> = (0..nc * nc)
+        .map(|i| {
+            let (x, z) = (hf.origin[0] + (i % nc) as f32 * step, hf.origin[1] + (i / nc) as f32 * step);
+            hf.features.falling_at(x, z)
+        })
+        .collect();
+    if w.iter().all(|&v| v == 0.0) {
+        return w;
+    }
+    let r = ((WORN_REACH / step).round() as usize).max(1);
+    let pass = |src: &[f32], horiz: bool, r: usize, op: &dyn Fn(&mut f32, f32, &mut f32)| -> Vec<f32> {
+        let mut out = vec![0.0; nc * nc];
+        for z in 0..nc {
+            for x in 0..nc {
+                let (mut v, mut c) = (0.0, 0.0);
+                for k in 0..=2 * r {
+                    let o = (k as i64 - r as i64) + if horiz { x } else { z } as i64;
+                    if o < 0 || o >= nc as i64 {
+                        continue;
+                    }
+                    let o = o as usize;
+                    op(&mut v, if horiz { src[z * nc + o] } else { src[o * nc + x] }, &mut c);
+                }
+                out[z * nc + x] = if c > 0.0 { v / c } else { v };
+            }
+        }
+        out
+    };
+    let max = |v: &mut f32, s: f32, _: &mut f32| *v = v.max(s);
+    let sum = |v: &mut f32, s: f32, c: &mut f32| {
+        *v += s;
+        *c += 1.0;
+    };
+    w = pass(&pass(&w, true, r, &max), false, r, &max);
+    let b = (r / 2).max(1);
+    w = pass(&pass(&w, true, b, &sum), false, b, &sum);
+    w
 }
 
 /// Ground relief per sample of an `n`×`n` grid: max − min height in a (2r+1)² window (separable), blurred twice.

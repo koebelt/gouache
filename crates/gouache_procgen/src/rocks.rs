@@ -158,12 +158,26 @@ impl TerrainFeatures {
 
     /// How much (x, z) lies under the falling face of a fall 0..1 (ADR-082): the water there falls past the ground in
     /// front of it, it does not cover it.
+    ///
+    /// Also within ~1.5 m of that face (ADR-092): the walls of the notch a river carves into its cliff lie under the
+    /// falling water's level too and were shaded as riverbed — dark silt beside the fall, once the rock over them was
+    /// worn thin.
     pub fn falling_at(&self, x: f32, z: f32) -> f32 {
-        self.bodies
+        if self.bodies.is_empty() {
+            return 0.0;
+        }
+        let at = |x: f32, z: f32| {
+            self.bodies
+                .iter()
+                .filter_map(|b| b.nearest(x, z, 0.0))
+                .filter(|h| h.prog >= 0.0)
+                .map(|h| smooth(0.05, 0.3, h.arc))
+                .fold(0.0, f32::max)
+        };
+        let d = 1.5;
+        [(0.0, 0.0), (d, 0.0), (-d, 0.0), (0.0, d), (0.0, -d)]
             .iter()
-            .filter_map(|b| b.nearest(x, z, 0.0))
-            .filter(|h| h.prog >= 0.0)
-            .map(|h| smooth(0.05, 0.3, h.arc))
+            .map(|&(a, b)| at(x + a, z + b))
             .fold(0.0, f32::max)
     }
 
@@ -236,6 +250,9 @@ impl Heightfield {
         let water = water * (1.0 - cliff);
         let submerged = smooth(0.0, 0.05, depth) * (1.0 - cliff);
         let wet = smooth(-0.15, 0.0, depth) * (1.0 - cliff);
+        // Nor a shore: the drape sinks rock along shores, and the thin worn rock beside a fall sank under the ground in
+        // patches (ADR-092).
+        let shore = shore * (1.0 - cliff);
         if !spec.enabled {
             return RockSample { amount: 0.0, path, shore: 0.0, water, submerged, wet };
         }

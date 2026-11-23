@@ -250,7 +250,9 @@ fn rock_point(xz: vec2<f32>) -> RockPoint {
     // How far rocks stand out is proportional to the height of the cliff they clad (ADR-091; was steepness, ADR-089
     // am. 4): × relief / RELIEF_REF, clamped. A low bank gets thin slabs, a tall cliff big proud rocks; joints are real
     // grooves that catch shadow (no painted joint darkness).
-    let steep = clamp(field_at(xz).z / RELIEF_REF, RELIEF_MIN, RELIEF_MAX);
+    // Worn smooth behind and beside a waterfall (ADR-092, field.w): the thinnest slabs, so the fall clears them.
+    let fld = field_at(xz);
+    let steep = mix(clamp(fld.z / RELIEF_REF, RELIEF_MIN, RELIEF_MAX), RELIEF_MIN, clamp(fld.w, 0.0, 1.0));
     let thick = mix(ru.shape.x, ru.shape.y, r) * steep;
     let plane = dot(a + na * thick - p, face) / max(dot(n, face), 0.35);
     // Kept between a floor (never dips under the ground: no holes) and a cap (no fins where the hill flattens).
@@ -273,7 +275,10 @@ fn rock_point(xz: vec2<f32>) -> RockPoint {
     let dent = 0.6 * vnoise3(p * 0.8, 81u) + 0.4 * vnoise3(p * 1.9, 83u);
     let crease = pow(1.0 - abs(vnoise3(p * 0.45, 87u)), 8.0);
     let ding = ru.form.w * (dent - 1.2 * crease) * smoothstep(0.0, rim, edge);
-    let disp_rock = smin(top + ding, chamfer, 0.04);
+    // Water-worn rock (ADR-092) is smooth and never dips under the ground: thin slabs with full dents and joints let
+    // the bare terrain show through in patches beside the falls.
+    let worn = clamp(fld.w, 0.0, 1.0);
+    let disp_rock = mix(smin(top + ding, chamfer, 0.04), max(smin(top + ding * 0.3, chamfer, 0.04), 0.05), worn);
     // The highest ground just uphill (within 2.5 m): the top of whatever this rock clads.
     var ceil_h = h;
     for (var k = 0; k < 8; k++) {

@@ -1672,3 +1672,22 @@ thickness, its clamp and the chamfer height by `clamp(relief / 10 m, 0.5, 4)` (`
 rocks_drape.wgsl), read at the warped sample: a 10 m cliff keeps the look's thickness, a 47 m cliff gets 4×, a 3 m
 bank half. Renderer API `set_rock_field` (was `set_rock_warp`); the editor recomputes the field on the rebuild thread.
 **Evidence.** docs/shots/g2/rocks/relief_adr091.png (test2 sunlit cliff before | after; g2_rocks before | after).
+
+## ADR-092 Falls clear the rock: worn rock behind falls, clearance from the wall behind (accepted, 2026-11-23)
+**Context.** User: "there has been a change in the terrain rocks and now some waterfalls won't clear them." ADR-089
+am. 4 and ADR-091 made the drape's rocks stand out with steepness and with the cliff's height (up to ~3.4 m on test2's
+47 m cliff); the falls assumed a fixed 0.85 m (ADR-087) and tested it against the ground *under* the stream (in front of
+a vertical cliff that is the pool). test2's fall ran in its river's notch with 3 m rocks standing in front of its
+sides (strips of water between rocks); teest's small fall was half inside its cliff.
+**Decision.** (1) Worn rock: the drape field's spare channel (`scene_build::rock_field`, [warp, relief, worn]) is 1
+under a fall's falling face (`TerrainFeatures::falling_at`) grown 3 m and blurred; the drape uses the thinnest slabs
+there (relief scale → `RELIEF_MIN`), softens the dings (× 0.3) and keeps worn rock ≥ 5 cm above the ground — water
+wears its rock smooth. (2) Falls clear that rock (`ROCK_CLEAR` = 0.6 × 1.4 × 0.5 + 0.2 m, mirrored from the drape): the
+face a stream stays in front of is the highest steep ground within `ROCK_CLEAR` *behind* it in its plane; a stream
+past the lip that reaches it (not only the bare ground) slides on in front of it. (3) The cliff behind a fall is no
+shore either (`falling_at` reaches 1.5 m around the face; `rock_at` clears water, submerged, wet *and* shore there):
+the drape sinks rock along shores, and the thin worn rock sank under the ground in dark patches — found with the
+normals view (smooth across the patches: the terrain showing, not the rock's colour). The black slot behind falls is
+gone (continuous rock with the water hidden).
+**Evidence.** docs/shots/g5/stage29_falls_clear_rocks.png (test2 before | after; teest small fall side before |
+after; teest big fall with the water hidden: patches | fixed).

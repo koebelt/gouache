@@ -158,3 +158,12 @@ User: draw a waterfall to the bottom. Evidence docs/shots/g5/stage28_fall_to_the
   side walls end a stream.
 - Tried and reverted: a stricter "borrow a neighbour's path" rule (changed teest's falls, did not fix the spike).
 Remaining: the channel's notch at the foot of the mound reads as a dark slot beside the fall.
+
+## Stage 29: falls clear the new rocks (2026-11-23, ADR-092)
+User: after the rock changes (ADR-089-091) some falls don't clear the rocks. Evidence
+docs/shots/g5/stage29_falls_clear_rocks.png.
+- A relief-scaled clearance alone left test2's fall in strips: the rocks beside its notch stood 3 m proud → worn rock
+  near falls (thinnest slabs).
+- Dark patches beside falls with the water hidden: not dents (softening them did nothing), not the notch's slope
+  threshold; the normals view was smooth across them → terrain showing through: the drape sinks rock along shores,
+  and the cliff behind a fall counted as the shore of its water.
