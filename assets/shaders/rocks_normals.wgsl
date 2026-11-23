@@ -56,7 +56,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     albedo = mix(albedo, ru.dust.rgb, smoothstep(0.75, 0.97, n.y) * ru.dust.w);
     albedo = clamp(albedo, vec3(0.02), vec3(0.98));
     // Joints read through a narrow AO strip (pass 1's `crack`, metres wide); the screen-space AO adds the depth.
-    let ao = mix(0.5, 1.0, crack);
+    let ao = mix(0.85, 1.0, crack);
     out_v[o + 3u] = bitcast<u32>(n.x);
     out_v[o + 4u] = bitcast<u32>(n.y);
     out_v[o + 5u] = bitcast<u32>(n.z);

@@ -1605,3 +1605,11 @@ Cells 6 × 5.2 m (near the drape's 7 × 10 m layout the user liked), blocks 8-14
 2562 vertices (the clip needs the density), 32 pooled shapes, 15 bisection steps: test2 cliff mesh 0.33 s (rebuild
 thread), 718k triangles. Evidence docs/shots/g2/rocks/cliff_boulders_adr089_am2.png (columns: drape only | am. 1 |
 am. 2; rows: overview, close, rim).
+**Amendment 3 (2026-11-23, user with the in-game close-up `rock_hill_closeup`: "see how the rocks meet; the dark
+seams are only the rocks' cast shadow").** In the reference rocks meet with no gap: one rock's rounded edge rests over
+its neighbour and the only dark seam is the shadow that edge casts. Joints are now asymmetric: of two neighbours the
+prouder one reaches 0.3 m past the bisector and rolls its rim over the other (elliptical roll 0.7 m wide, 0.25 m drop
+— narrower than the ~0.5 m mesh spacing it zigzagged; the normal turns toward the joint), the other is cut sharp at the
+bisector and tucked under it. No joint gap (was 8 cm). Side walls are lit like any face (they were darkened to 45 %),
+and the drape's crack AO strip only dims to 0.85 (was 0.5): darkness comes from the sun shadow and screen-space AO.
+Evidence docs/shots/g2/rocks/cliff_boulders_adr089_am3.png (close and rim: am. 2 | am. 3).
