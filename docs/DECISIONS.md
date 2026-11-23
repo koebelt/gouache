@@ -1259,3 +1259,21 @@ at the new height and drawn there). Scene `g5_cascade` (40 % ramp, stream down i
 **Note.** Ground that was under water keeps the mud colour the pond stroke painted until painted over (paint layer).
 **Evidence.** docs/shots/g5/stage11_cascades_dry_land.png (cascade | raise brush in a pond (editor) | plateau fall |
 pond).
+
+## ADR-071 Water derived from the ground in space, not along the painted path (accepted, 2026-11-23)
+**Context.** User's `teest.json`: a stroke painted back and forth over a 7 m cliff edge rendered as a faceted,
+broken fall. The course-ordered profile climbed back up the cliff every time the path did (23 "falls" stacked over
+one cliff) and each drawn sample took its nearest course point's level. Painting is an area gesture; the drawing
+order must not matter.
+**Decision.** The course now only gives the footprint (carve radius around the painted path) and the stroke's
+radius/depth. `WaterBody::derive_spatial` (run in the layout, from the ground before this stroke digs) builds the
+lookup grid directly: ground as the water sees it (other water still there counts at its level + freeboard),
+Gaussian-smoothed over the footprint (σ = clamp(0.4 R, 1, 2.5) m) never across a cliff (neighbour difference >
+FALL_SLOPE × distance), a freeboard below. Slopes between CASCADE_SLOPE and FALL_SLOPE terrace into a soft
+staircase (continuous for any blend weight: risers narrow to 15 % of a step) instead of a quantised one; cliffs stay
+discontinuous, so the mesh draws the falling sheet between the top and bottom levels. Current from the level's
+gradient; fall foam carried downhill by a chamfer sweep accepting only neighbours at or above (decay 1.2 R); plunge
+pools (bed ×1.6) where the level fell > 0.6 m within 2 m. Carving reads the same grid. Per-point attributes are
+resampled from it. The per-body course blur is removed; the cross-body join blend no longer crosses a cliff (> 1 m
+between bodies). Test `a_stroke_scribbled_across_a_cliff_is_one_fall_whatever_the_order` (fails on ADR-070).
+**Evidence.** docs/shots/g5/stage12_spatial_water.png (teest cliff | g2_base ×2 | cascade | plateau fall | pond).

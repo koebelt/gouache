@@ -184,6 +184,22 @@ fn existing_level_within(hf: &Heightfield, x: f32, z: f32, reach: f32) -> Option
     level
 }
 
+/// The ground a new stroke's water sees at (x, z): the terrain, except ground under or dug by other water that is
+/// still there counts at that water's surface + `free` (water does not drain into water; ADR-062/070).
+fn seen_ground(hf: &Heightfield, x: f32, z: f32, free: f32) -> f32 {
+    let g = hf.sample(x, z);
+    let mut level: Option<f32> = None;
+    for b in &hf.features.bodies {
+        if let Some(h) = b.nearest(x, z, 0.0)
+            && h.dist < h.radius
+            && g < h.surface + free + 0.15
+        {
+            level = Some(level.map_or(h.surface, |l: f32| l.min(h.surface)));
+        }
+    }
+    level.or_else(|| existing_level(hf, x, z)).map_or(g, |l| l + free)
+}
+
 /// Where bodies overlap, the one the merged surface takes: water inside a footprint beats a margin sample; between
 /// two footprints the lower surface (water drains into it), then the faster current.
 fn pick(a: Option<WaterHit>, b: Option<WaterHit>) -> Option<WaterHit> {
@@ -440,14 +456,11 @@ impl WaterBody {
             dep.push(depth * (1.0 + 0.6 * pool));
         }
         let points = pts.iter().zip(&s).map(|(p, &y)| [p[0], y, p[1]]).collect();
-        let mut body = Self::new(points, rad, dep, dir, speed, foam, hardness);
-        let mut n = 0u16;
-        for i in 0..m {
-            body.falls[i] = n;
-            if cut.get(i).copied().unwrap_or(false) {
-                n += 1;
-            }
-        }
+        let _ = (rad, dep, cut);
+        // The course only gives the footprint and the stroke's radius/depth; the level, current, falls and foam are
+        // derived from the ground in space (ADR-071), so the order the stroke was painted in never matters.
+        let mut body = Self::new(points, vec![radius; m], vec![depth; m], dir, speed, foam, hardness);
+        body.derive_spatial(hf, free);
         Some(body)
     }
 
@@ -486,6 +499,270 @@ impl WaterBody {
         Self { points, radius, depth, dir, speed, foam, falls, hardness, chunks, lookup: None }
     }
 
+    /// Derive the water from the ground in space (ADR-071), over the body's lookup rectangle on `hf` (the ground
+    /// before this body digs): per sample, the ground, smoothed
+    /// over the footprint without crossing cliffs, a freeboard below; slopes past `CASCADE_SLOPE` terrace into
+    /// pools; current from the level's gradient; falls where it drops past `FALL_SLOPE`, their foam carried downhill;
+    /// plunge pools (deeper bed) at their foot. Stores the lookup grid and resamples the per-point attributes.
+    fn derive_spatial(&mut self, hf: &Heightfield, free: f32) {
+        let r0 = self.radius.iter().copied().fold(0.0, f32::max);
+        let Some(rect) = hf.box_rect(self.bounds(), LOOKUP_REACH) else { return };
+        let (w, h) = (rect.x1 - rect.x0 + 1, rect.z1 - rect.z0 + 1);
+        let cell = hf.cell;
+        let hits = self.nearest_map(hf, rect, LOOKUP_REACH);
+        let inf = |k: usize| hits[k].is_some_and(|c| c.dist < c.radius);
+        let wx = |i: usize| hf.origin[0] + (rect.x0 + i) as f32 * cell;
+        let wz = |j: usize| hf.origin[1] + (rect.z0 + j) as f32 * cell;
+        // Ground as the water sees it (other water counts at its level + freeboard: water does not drain into water).
+        let mut g = vec![0.0f32; w * h];
+        for j in 0..h {
+            for i in 0..w {
+                g[j * w + i] = seen_ground(hf, wx(i), wz(j), free);
+            }
+        }
+        // The ground under the footprint (a lowest-bank filter smeared drops along the flow: dropped, ADR-071).
+        let lo: Vec<f32> = (0..w * h).map(|k| if inf(k) { g[k] } else { f32::NAN }).collect();
+        // Smooth over the footprint, never across a cliff (separable, two rounds).
+        let sig = (0.4 * r0).clamp(1.0, 2.5) / cell;
+        let reach = (2.0 * sig).ceil() as isize;
+        let kernel: Vec<f32> = (0..=reach).map(|t| (-0.5 * (t as f32 / sig).powi(2)).exp()).collect();
+        let mut lv = lo.clone();
+        for round in 0..4 {
+            let horizontal = round % 2 == 0;
+            let src = lv.clone();
+            for j in 0..h {
+                for i in 0..w {
+                    let k = j * w + i;
+                    if src[k].is_nan() {
+                        continue;
+                    }
+                    let (mut sum, mut ws) = (src[k], 1.0f32);
+                    for dir in [-1isize, 1] {
+                        for (t, &kw) in kernel.iter().enumerate().skip(1) {
+                            let o = dir * t as isize;
+                            let (ii, jj) = if horizontal {
+                                (i as isize + o, j as isize)
+                            } else {
+                                (i as isize, j as isize + o)
+                            };
+                            if ii < 0 || jj < 0 || ii >= w as isize || jj >= h as isize {
+                                break;
+                            }
+                            let v = src[jj as usize * w + ii as usize];
+                            if v.is_nan() || (v - src[k]).abs() > FALL_SLOPE * t as f32 * cell {
+                                break;
+                            }
+                            sum += v * kw;
+                            ws += kw;
+                        }
+                    }
+                    lv[k] = sum / ws;
+                }
+            }
+        }
+        let mut level: Vec<f32> = lv.iter().map(|v| v - free).collect();
+        // Gradient over ±2 cells within the footprint.
+        let grad = |lev: &[f32], i: usize, j: usize| -> [f32; 2] {
+            let at = |ii: isize, jj: isize| -> Option<f32> {
+                (ii >= 0 && jj >= 0 && ii < w as isize && jj < h as isize)
+                    .then(|| lev[jj as usize * w + ii as usize])
+                    .filter(|v| !v.is_nan())
+            };
+            let (i, j) = (i as isize, j as isize);
+            let c = lev[j as usize * w + i as usize];
+            let d = |a: Option<f32>, b: Option<f32>, n: f32| match (a, b) {
+                (Some(a), Some(b)) => (b - a) / (2.0 * n * cell),
+                (Some(a), None) => (c - a) / (n * cell),
+                (None, Some(b)) => (b - c) / (n * cell),
+                _ => 0.0,
+            };
+            [d(at(i - 2, j), at(i + 2, j), 2.0), d(at(i, j - 2), at(i, j + 2), 2.0)]
+        };
+        // Cascades: terrace steep water into pools (blended in from the threshold: no edge of its own).
+        let snapshot = level.clone();
+        for j in 0..h {
+            for i in 0..w {
+                let k = j * w + i;
+                if snapshot[k].is_nan() {
+                    continue;
+                }
+                let gr = grad(&snapshot, i, j);
+                let slope = gr[0].hypot(gr[1]);
+                let t = smoothstep(CASCADE_SLOPE, CASCADE_SLOPE * 1.3, slope)
+                    * (1.0 - smoothstep(FALL_SLOPE, FALL_SLOPE * 1.3, slope));
+                if t > 0.0 {
+                    // Soft staircase: continuous for any t (no step appears at the edge of the cascade zone); the
+                    // riser narrows from the whole step (t = 0, the plain slope) to 15 % of it (t = 1: pools and
+                    // near-vertical falls).
+                    let u = snapshot[k] / CASCADE_STEP;
+                    let (fl, fr) = (u.floor(), u - u.floor());
+                    let r = 1.0 - 0.85 * t;
+                    let rise = ((fr - (1.0 - r)) / r).clamp(0.0, 1.0);
+                    level[k] = (fl + rise) * CASCADE_STEP;
+                }
+            }
+        }
+        // Current and falls from the final level.
+        let mut dirv = vec![[0.0f32; 2]; w * h];
+        let mut speed = vec![0.0f32; w * h];
+        let mut slope = vec![0.0f32; w * h];
+        for j in 0..h {
+            for i in 0..w {
+                let k = j * w + i;
+                if level[k].is_nan() {
+                    continue;
+                }
+                // Local slope of the smooth level (cascade terraces are flat pools, but the water still runs down).
+                let gs = grad(&snapshot, i, j);
+                let gl = grad(&level, i, j);
+                let sl = gl[0].hypot(gl[1]).max(gs[0].hypot(gs[1]));
+                slope[k] = gl[0].hypot(gl[1]);
+                let gg = if gs[0].hypot(gs[1]) > 1e-6 { gs } else { gl };
+                let l = gg[0].hypot(gg[1]);
+                if sl >= STILL_SLOPE && l > 1e-6 {
+                    dirv[k] = [-gg[0] / l, -gg[1] / l];
+                    speed[k] = (5.0 * sl.sqrt()).min(4.0);
+                }
+            }
+        }
+        // Foam: falls (and cascade steps), carried downhill and along pools with a decay over ~2.5 R.
+        let mut foam: Vec<f32> = slope
+            .iter()
+            .map(|&s| {
+                smoothstep(FALL_SLOPE * 0.8, FALL_SLOPE * 1.5, s).max(smoothstep(0.2, FALL_SLOPE, s) * 0.4)
+            })
+            .collect();
+        let decay1 = (-cell / (1.2 * r0).max(0.5)).exp();
+        let decay2 = decay1.powf(std::f32::consts::SQRT_2);
+        for _ in 0..2 {
+            for pass in 0..2 {
+                let rows: Vec<usize> = if pass == 0 { (0..h).collect() } else { (0..h).rev().collect() };
+                let cols: Vec<usize> = if pass == 0 { (0..w).collect() } else { (0..w).rev().collect() };
+                let s = if pass == 0 { -1isize } else { 1 };
+                for &j in &rows {
+                    for &i in &cols {
+                        let k = j * w + i;
+                        if level[k].is_nan() {
+                            continue;
+                        }
+                        for (di, dj, dec) in [(s, 0, decay1), (0, s, decay1), (s, s, decay2), (-s, s, decay2)]
+                        {
+                            let (ii, jj) = (i as isize + di, j as isize + dj);
+                            if ii < 0 || jj < 0 || ii >= w as isize || jj >= h as isize {
+                                continue;
+                            }
+                            let kk = jj as usize * w + ii as usize;
+                            // Only from upstream (its level at least ours): foam runs downhill and across pools.
+                            if !level[kk].is_nan() && level[kk] >= level[k] - 0.02 {
+                                foam[k] = foam[k].max(foam[kk] * dec);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Plunge pools: how far the water fell within 2 m (max filter of the level over the footprint).
+        let rp = (2.0 / cell).ceil() as isize;
+        let mut up = level.clone();
+        for horizontal in [true, false] {
+            let src = up.clone();
+            for j in 0..h {
+                for i in 0..w {
+                    let k = j * w + i;
+                    if src[k].is_nan() {
+                        continue;
+                    }
+                    let mut v = src[k];
+                    for o in -rp..=rp {
+                        let (ii, jj) = if horizontal {
+                            (i as isize + o, j as isize)
+                        } else {
+                            (i as isize, j as isize + o)
+                        };
+                        if ii >= 0 && jj >= 0 && ii < w as isize && jj < h as isize {
+                            let s2 = src[jj as usize * w + ii as usize];
+                            if !s2.is_nan() {
+                                v = v.max(s2);
+                            }
+                        }
+                    }
+                    up[k] = v;
+                }
+            }
+        }
+        // Outside the footprint (bank margin, masks): the level of the nearest footprint sample (chamfer copy).
+        let mut near = level.clone();
+        let mut nd = vec![f32::MAX; w * h];
+        for k in 0..w * h {
+            if !near[k].is_nan() {
+                nd[k] = 0.0;
+            }
+        }
+        for pass in 0..2 {
+            let rows: Vec<usize> = if pass == 0 { (0..h).collect() } else { (0..h).rev().collect() };
+            let cols: Vec<usize> = if pass == 0 { (0..w).collect() } else { (0..w).rev().collect() };
+            let s = if pass == 0 { -1isize } else { 1 };
+            for &j in &rows {
+                for &i in &cols {
+                    let k = j * w + i;
+                    for (di, dj, d) in [
+                        (s, 0, 1.0),
+                        (0, s, 1.0),
+                        (s, s, std::f32::consts::SQRT_2),
+                        (-s, s, std::f32::consts::SQRT_2),
+                    ] {
+                        let (ii, jj) = (i as isize + di, j as isize + dj);
+                        if ii < 0 || jj < 0 || ii >= w as isize || jj >= h as isize {
+                            continue;
+                        }
+                        let kk = jj as usize * w + ii as usize;
+                        if nd[kk] + d < nd[k] {
+                            nd[k] = nd[kk] + d;
+                            near[k] = near[kk];
+                        }
+                    }
+                }
+            }
+        }
+        let base_depth = self.depth.iter().copied().fold(0.0, f32::max);
+        let out: Vec<Option<WaterHit>> = (0..w * h)
+            .map(|k| {
+                let mut hit = hits[k]?;
+                let lvl = if level[k].is_nan() { near[k] } else { level[k] };
+                if lvl.is_nan() {
+                    return None;
+                }
+                let pool = if level[k].is_nan() { 0.0 } else { smoothstep(0.6, 2.0, up[k] - level[k]) };
+                hit.surface = lvl;
+                hit.dir = dirv[k];
+                hit.speed = speed[k];
+                hit.foam = foam[k].min(1.0);
+                hit.depth = base_depth * (1.0 + 0.6 * pool);
+                hit.falls = 0;
+                Some(hit)
+            })
+            .collect();
+        self.lookup = Some(Lookup { origin: hf.origin, cell, rect, reach: LOOKUP_REACH, hits: out });
+        // Per-point attributes from the grid; fall edges along the course where the level drops sharply.
+        let mut n = 0u16;
+        let mut prev: Option<f32> = None;
+        for p in 0..self.points.len() {
+            let q = self.points[p];
+            if let Some(hit) = self.nearest(q[0], q[2], 0.0) {
+                self.points[p][1] = hit.surface;
+                self.dir[p] = hit.dir;
+                self.speed[p] = hit.speed;
+                self.foam[p] = hit.foam;
+                self.depth[p] = hit.depth;
+                if prev.is_some_and(|y| (y - hit.surface).abs() > 0.25) {
+                    n += 1;
+                }
+                prev = Some(hit.surface);
+            }
+            self.falls[p] = n;
+        }
+    }
+
     /// Whether the water of `hit` is still there: the ground at its course point is below its surface (not painted
     /// over since).
     fn still_there(&self, hf: &Heightfield, hit: WaterHit) -> bool {
@@ -504,11 +781,18 @@ impl WaterBody {
     /// Build the lookup grid on `hf`'s samples (after carving; the answers do not depend on the heights).
     /// The levels are blurred once here (`blur_levels`), so the drawn surface, the masks, the plants and later
     /// strokes all read the same smooth level, and redrawing the water does not redo it for unchanged bodies.
+    /// Since ADR-071 the lookup is derived with the layout (from the ground before digging) and kept; this only
+    /// builds a plain one for bodies made without a layout.
     pub fn build_lookup(&mut self, hf: &Heightfield) {
-        self.lookup = hf.box_rect(self.bounds(), LOOKUP_REACH).map(|rect| {
-            let mut hits = self.nearest_map(hf, rect, LOOKUP_REACH);
-            blur_levels(&mut hits, rect.x1 - rect.x0 + 1, rect.z1 - rect.z0 + 1, hf.cell);
-            Lookup { origin: hf.origin, cell: hf.cell, rect, reach: LOOKUP_REACH, hits }
+        if self.lookup.as_ref().is_some_and(|l| l.origin == hf.origin && l.cell == hf.cell) {
+            return;
+        }
+        self.lookup = hf.box_rect(self.bounds(), LOOKUP_REACH).map(|rect| Lookup {
+            origin: hf.origin,
+            cell: hf.cell,
+            rect,
+            reach: LOOKUP_REACH,
+            hits: self.nearest_map(hf, rect, LOOKUP_REACH),
         });
     }
 
@@ -522,9 +806,7 @@ impl WaterBody {
             return Some((l.rect, std::borrow::Cow::Borrowed(&l.hits)));
         }
         let rect = hf.box_rect(self.bounds(), LOOKUP_REACH)?;
-        let mut hits = self.nearest_map(hf, rect, LOOKUP_REACH);
-        blur_levels(&mut hits, rect.x1 - rect.x0 + 1, rect.z1 - rect.z0 + 1, hf.cell);
-        Some((rect, std::borrow::Cow::Owned(hits)))
+        Some((rect, std::borrow::Cow::Owned(self.nearest_map(hf, rect, LOOKUP_REACH))))
     }
 
     /// The body at (x, z): nearest course point within `reach` m beyond the carve radius, or `None`. With a lookup
@@ -629,19 +911,10 @@ impl WaterBody {
     }
 }
 
-/// One level per place (ADR-068): a stroke that doubles back (painted back and forth) lays passes side by side, each
-/// with the level of the ground along its own route, and each sample took its nearest pass's level — the surface
-/// jumped wherever the nearest pass changed (straight stair lines across the water). Blur one body's levels over its
-/// grid (`w` × `h` samples, `cell` m; separable Gaussian, σ = 3 m, two rounds) so neighbouring samples never differ
-/// by more than the ground's own slope; never across a fall (two samples close along the course with a fall edge
-/// between them), so falls stay crisp.
-fn blur_levels(hits: &mut [Option<WaterHit>], w: usize, h: usize, cell: f32) {
-    blur_levels_masked(hits, w, h, cell, None, None);
-}
-
-/// [`blur_levels`] limited to the samples where `mask` is set (all when `None`). Neighbours from different bodies
-/// always blend (that is where strokes meet: one level, no step); within a body the fall rule applies.
-/// `buried` marks samples whose water is under ground painted up since: they never blend with another body.
+/// Blend the combined levels of several bodies where they meet (ADR-069; separable Gaussian, σ = 3 m, two rounds),
+/// limited to the samples where `mask` is set (all when `None`). Never across a fall: within a body a drop steeper
+/// than `FALL_SLOPE`, between bodies a level difference over 1 m (ADR-071). `buried` marks samples whose water is
+/// under ground painted up since: they never blend with another body.
 fn blur_levels_masked(
     hits: &mut [Option<WaterHit>],
     w: usize,
@@ -683,7 +956,11 @@ fn blur_levels_masked(
                         }
                         // Samples far apart along the course are other passes of a stroke that doubles back: those
                         // blend. Close along the course with a fall edge between them: a fall, keep it.
-                        if v.body == c.body && v.falls != c.falls && (v.along - c.along).abs() < 8.0 {
+                        // Never across a fall: within a body any drop steeper than FALL_SLOPE; between bodies a join
+                        // is blended, but not a level difference of more than 1 m (water above a cliff meeting water
+                        // below it is a waterfall, not a join).
+                        let allow = FALL_SLOPE * t as f32 * cell + if v.body == c.body { 0.0 } else { 1.0 };
+                        if (v.surface - c.surface).abs() > allow {
                             break;
                         }
                         sum += v.surface * kw;
@@ -719,12 +996,12 @@ impl Heightfield {
     /// Carve `body` (only lowers): the ground is pulled toward the bed by the bank profile across the course.
     pub fn carve_body(&mut self, body: &WaterBody) -> Option<DirtyRect> {
         let rect = self.box_rect(body.bounds(), 0.0)?;
-        let map = body.nearest_map(self, rect, 0.0);
-        let (n, w) = (self.n, rect.x1 - rect.x0 + 1);
+        let n = self.n;
         let mut touched = false;
         for z in rect.z0..=rect.z1 {
             for x in rect.x0..=rect.x1 {
-                let Some(hit) = map[(z - rect.z0) * w + (x - rect.x0)] else { continue };
+                let (wx, wz) = (self.origin[0] + x as f32 * self.cell, self.origin[1] + z as f32 * self.cell);
+                let Some(hit) = body.nearest(wx, wz, 0.0) else { continue };
                 if hit.dist >= hit.radius {
                     continue;
                 }
@@ -1123,6 +1400,26 @@ mod tests {
         let centre =
             m.positions.iter().filter(|p| p[0].hypot(p[2]) < 1.0).map(|p| p[1]).fold(f32::MIN, f32::max);
         assert!((centre - level1).abs() < 0.1, "drawn {centre} vs {level1}");
+    }
+
+    #[test]
+    fn a_stroke_scribbled_across_a_cliff_is_one_fall_whatever_the_order() {
+        // Flat plateau at 6 m, a cliff at x = 0, flat ground at 0 below; the path crosses the edge back and forth.
+        let hf = field(|x, _| if x < 0.0 { 6.0 } else { 0.0 });
+        let mut path = vec![[-10.0f32, 0.0f32]];
+        for k in 0..6 {
+            let x = if k % 2 == 0 { 2.0 } else { -2.0 };
+            path.push([x, k as f32 * 0.4]);
+        }
+        path.push([10.0, 2.0]);
+        let b = WaterBody::layout(&hf, &path, 3.0, 1.0, 0.3).unwrap();
+        for p in &b.points {
+            if p[0] < -1.5 {
+                assert!(p[1] > 5.0, "top water at {p:?}");
+            } else if p[0] > 1.5 {
+                assert!(p[1] < 1.0, "bottom water at {p:?}");
+            }
+        }
     }
 
     #[test]
