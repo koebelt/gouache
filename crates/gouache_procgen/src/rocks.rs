@@ -153,6 +153,17 @@ impl TerrainFeatures {
         self.bodies.iter().filter_map(|b| b.nearest(x, z, 2.0)).map(|h| h.speed).fold(0.0, f32::max)
     }
 
+    /// How much (x, z) lies under the falling face of a fall 0..1 (ADR-082): the water there falls past the ground in
+    /// front of it, it does not cover it.
+    pub fn falling_at(&self, x: f32, z: f32) -> f32 {
+        self.bodies
+            .iter()
+            .filter_map(|b| b.nearest(x, z, 0.0))
+            .filter(|h| h.prog >= 0.0)
+            .map(|h| smooth(0.05, 0.3, h.arc))
+            .fold(0.0, f32::max)
+    }
+
     /// (inside water, shore band, depth below the water level) at (x, z) for ground height `h`. The depth is that of
     /// the highest level whose fill can reach (x, z) (m; negative above it, `f32::NEG_INFINITY` with no body near;
     /// same reach as the surface fill, `water::FILL_REACH`). One pass over the bodies: this runs for every terrain
@@ -214,8 +225,14 @@ impl Heightfield {
         let path = self.features.path_at(x, z);
         let h = self.sample(x, z);
         let (water, shore, depth) = self.features.water_at(x, z, h, spec.shore_width);
-        let submerged = smooth(0.0, 0.05, depth);
-        let wet = smooth(-0.15, 0.0, depth);
+        // A cliff behind a waterfall is not under water (ADR-082): the falling water's level lies above the ground
+        // there, which made it riverbed — no rock, dark silt, wet — between the rock on either side. It stays
+        // whatever the ground around it is.
+        let falls = self.features.falling_at(x, z);
+        let cliff = if falls > 0.0 { falls * smooth(30.0, 45.0, self.slope_deg_at(x, z)) } else { 0.0 };
+        let water = water * (1.0 - cliff);
+        let submerged = smooth(0.0, 0.05, depth) * (1.0 - cliff);
+        let wet = smooth(-0.15, 0.0, depth) * (1.0 - cliff);
         if !spec.enabled {
             return RockSample { amount: 0.0, path, shore: 0.0, water, submerged, wet };
         }

@@ -1432,3 +1432,19 @@ foam clumps) where the fall meets the pool, faint flecks downstream. Cascades an
 caustic network; the wet rock under a body's silhouette shows a slight stair-step (TAA mostly resolves it).
 **Evidence.** docs/shots/g5/stage21_runin_wetrock_foam.png (front before | after; lip before | after at t = 1.5 and
 1.75 s; the hollow behind the big fall; g5_falls foot before | after; from above).
+
+## ADR-082 Behind a fall is the cliff itself, seen through clear water (accepted, 2026-11-23; supersedes ADR-081 (2))
+**Context.** User on ADR-081's wet rock: "you misunderstood light and texture — not artificial ones but real-ish:
+the waterfall is not opaque, so the world light should (at least partly) pass through it; and the texture should be
+the continuation of what is on the sides of the waterfall, nothing else." With the water hidden, the ground behind
+each fall was a smooth, near-black slot between rock on either side: the falling water's level lies above the cliff
+face, so the terrain rules made it riverbed — rock removed, dark olive silt, wet darkening.
+**Decision.** (1) `TerrainFeatures::falling_at` (how much a point lies under a body's falling face: the lookup's
+progress ≥ 0 and arc > 0.05-0.3); `rock_at` treats steep ground (30-45°) there as dry: no water, no submerged silt,
+no wet band — rock, colour and light like the cliff around it. (2) The wet-rock decal boxes, their shading and the
+through-body rock light of ADR-081 are removed. (3) Clearer body: absorption 4.0 → 2.2 per metre of path (~40 % of
+the lit cliff behind shows through a typical 0.4 m path, refracted and tinted, instead of ~20 %).
+**Cost.** Water pass 18.4 → 16.6 ms in the same session (the machine measured slower than earlier today: the last
+commit itself went 12.7 → 18.4 ms), i.e. a little cheaper than ADR-081.
+**Evidence.** docs/shots/g5/stage22_cliff_behind_falls.png (water hidden before | after; with water before | after;
+the hollow without water before | after; with water ADR-081 | now; teest small fall).

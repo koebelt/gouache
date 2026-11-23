@@ -98,3 +98,12 @@ Top differences / still missing:
 3. The rock behind the fall is wet and lit by moving light, also seen through thin water.
 4. The run-in band is a touch darker/greyer than the river it lies on.
 5. Still no spray or mist.
+
+## Stage 22: the cliff behind a fall (2026-11-23, ADR-082)
+User: light and texture behind the fall should be real — light passing through the water, the cliff continuing
+from the sides — not added effects. Evidence docs/shots/g5/stage22_cliff_behind_falls.png.
+- Rendering the falls with the water hidden showed the cause: the face under each fall was riverbed by the terrain
+  rules (no rock drape, dark silt, wet) — a black slot between the rocks on either side. Steep ground under a falling
+  face is now plain ground: the cliff continues behind the water, lit like its sides.
+- ADR-081's wet-rock decal removed; the body is clearer so that lit cliff reads through it.
+Remaining: the run-in on the river is a touch darker than the river; no spray or mist.

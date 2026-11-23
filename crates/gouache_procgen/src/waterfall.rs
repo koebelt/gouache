@@ -14,8 +14,6 @@ use std::collections::VecDeque;
 
 /// Fall bodies' `kind` in [`WaterMesh::extra`].
 pub const KIND_FALL: f32 = 1.0;
-/// Wet-rock boxes behind the falls (ADR-081): screen-space decals on the cliff the water falls past.
-pub const KIND_WET_ROCK: f32 = 1.75;
 /// Smallest drop that makes a fall body (m); smaller steps (cascades of pools, ADR-070) stay chutes of the surface.
 const MIN_DROP: f32 = 1.2;
 /// Spacing of the streams across the lip (m).
@@ -249,14 +247,12 @@ fn smooth_run<T: Copy>(v: &mut [T], get: impl Fn(&T) -> [f32; 3], set: impl Fn(&
 /// `mesh` and returns, for every grid sample of a falling face the bodies replace, the pool level below it: the
 /// surface lays those samples at the pool (water behind and under the fall, the upper ones buried in the cliff)
 /// and drops its quads that would climb from the pool to the river (the old sheet).
-/// Wet-rock decal boxes go to `decals` (drawn after everything else in the water pass).
 pub fn fall_bodies(
     hf: &Heightfield,
     hits: &[Option<WaterHit>],
     r: DirtyRect,
     wet: &[bool],
     mesh: &mut WaterMesh,
-    decals: &mut WaterMesh,
 ) -> Falls {
     let (w, h) = (r.x1 - r.x0 + 1, r.z1 - r.z0 + 1);
     let cell = hf.cell;
@@ -483,7 +479,7 @@ pub fn fall_bodies(
                         a += cell * 0.5;
                     }
                 }
-                skin(&part, mesh, decals, &mut impacts);
+                skin(&part, mesh, &mut impacts);
             }
         }
     }
@@ -493,7 +489,7 @@ pub fn fall_bodies(
 /// Skin a run of streams into one closed body: rings (front across, rounded side, back across, rounded side)
 /// every `ROW` down the fall, joined ring to ring. Rings line up where the streams leave the river (each ring is
 /// the same distance past every stream's lip: sampling each stream by its own fraction folded the lip into humps).
-fn skin(streams: &[Stream], mesh: &mut WaterMesh, decals: &mut WaterMesh, impacts: &mut Vec<[f32; 3]>) {
+fn skin(streams: &[Stream], mesh: &mut WaterMesh, impacts: &mut Vec<[f32; 3]>) {
     let n = streams.len();
     let lens: Vec<Vec<f32>> = streams.iter().map(|s| arc_lengths(&s.path)).collect();
     let deps: Vec<f32> = streams.iter().zip(&lens).map(|(s, l)| s.dep.min(l[l.len() - 1])).collect();
@@ -595,48 +591,6 @@ fn skin(streams: &[Stream], mesh: &mut WaterMesh, decals: &mut WaterMesh, impact
     for (b, s) in streams.iter().enumerate() {
         let e = c[rows * n + b];
         impacts.push([e[0], e[2], s.foot]);
-    }
-    wet_rock(streams, &lens, &deps, decals);
-}
-
-/// Wet-rock boxes behind a body (ADR-081): one box per stream, from just inside the cliff (0.6 m behind the lip) out
-/// to where the stream meets the pool, across half the way to its neighbours, from the pool up to the lip. The shader
-/// shades the opaque surface found inside a box: wet and darker, a sky sheen, trickles and light flickering through
-/// the falling water. Vertices carry the box frame: normal = the lip point (x, ·, z), flow = [dir, reach, pool],
-/// aux = [half width back, half width forward, lip level, 0].
-fn wet_rock(streams: &[Stream], lens: &[Vec<f32>], deps: &[f32], decals: &mut WaterMesh) {
-    let n = streams.len();
-    let lip_xz = |b: usize| {
-        let s = &streams[b];
-        let a = along(&s.path, &lens[b], deps[b])[0];
-        [s.start[0] + s.dir[0] * a, s.start[1] + s.dir[1] * a]
-    };
-    let pts: Vec<[f32; 2]> = (0..n).map(lip_xz).collect();
-    let half = |p: [f32; 2], q: [f32; 2]| (p[0] - q[0]).hypot(p[1] - q[1]) * 0.5;
-    for (b, s) in streams.iter().enumerate() {
-        let o = pts[b];
-        let d = s.dir;
-        let t = [-d[1], d[0]];
-        // The end boxes stop at the body's rounded side (rock beside a fall is not wet).
-        let hw0 = if b > 0 { half(o, pts[b - 1]) } else { 0.1 };
-        let hw1 = if b + 1 < n { half(o, pts[b + 1]) } else { 0.1 };
-        let reach = s.path.last().map_or(0.0, |p| p[0]) - along(&s.path, &lens[b], deps[b])[0];
-        let (a0, a1) = (-0.6, reach + 0.3);
-        let (y0, y1) = (s.foot, s.lip + 0.1);
-        let base = decals.positions.len() as u32;
-        for k in 0..8 {
-            let a = if k & 1 == 0 { a0 } else { a1 };
-            let u = if k & 2 == 0 { -hw0 } else { hw1 };
-            let y = if k & 4 == 0 { y0 } else { y1 };
-            let p = [o[0] + d[0] * a + t[0] * u, y, o[1] + d[1] * a + t[1] * u];
-            let i = decals.push(p, [o[0], 0.0, o[1]], [d[0], d[1], reach, s.foot]) as usize;
-            decals.extra[i] = [0.0, KIND_WET_ROCK];
-            decals.aux[i] = [hw0, hw1, s.lip, 0.0];
-        }
-        for f in [[0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]] {
-            let q = f.map(|k| base + k);
-            decals.indices.extend_from_slice(&[q[0], q[1], q[2], q[0], q[2], q[3]]);
-        }
     }
 }
 

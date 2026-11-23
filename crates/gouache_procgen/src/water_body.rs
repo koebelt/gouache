@@ -1284,8 +1284,7 @@ pub fn bodies_mesh(hf: &Heightfield, bodies: &[WaterBody], mesh: &mut WaterMesh)
     let inside = |k: usize| wet[k];
     // Falls are closed bodies of their own (ADR-080); the surface lays their face at the pool below.
     let mut falls = WaterMesh::default();
-    let mut decals = WaterMesh::default();
-    let found = crate::waterfall::fall_bodies(hf, &hits, r, &wet, &mut falls, &mut decals);
+    let found = crate::waterfall::fall_bodies(hf, &hits, r, &wet, &mut falls);
     // Foam below a fall belongs where it meets the pool (ADR-081): within ~1.5 m of the streams' entry points; the
     // foam the water carries on downstream is cut to faint flecks (it covered the whole pool in a white mass).
     if !found.impacts.is_empty() {
@@ -1314,12 +1313,10 @@ pub fn bodies_mesh(hf: &Heightfield, bodies: &[WaterBody], mesh: &mut WaterMesh)
             }
         }
     }
-    // Opaque layers sort in the water depth; the translucent chutes of the surface draw first; the wet-rock decals
-    // last (they test the depth of what is already drawn).
+    // Opaque layers sort in the water depth; the translucent chutes of the surface draw first.
     emit_surface(hf, &hits, r, &inside, &found.under, &found.hidden, mesh);
     foam_clumps(hf, &hits, r, &inside, mesh);
     mesh.append(&falls);
-    mesh.append(&decals);
 }
 
 /// The surface grid: a vertex at every sample of a cell that touches the water, at its level — at the pool level
