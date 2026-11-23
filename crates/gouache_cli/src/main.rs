@@ -256,6 +256,10 @@ pub(crate) fn install_rocks(
     if let Some(rect) = gouache_buildings::scene_build::rock_rect(doc, hf) {
         let mask = hf.rock_grid(&doc.terrain.rocks);
         r.set_rocks(ctx, rect, (hf.origin, hf.cell, hf.n as u32), &hf.h, &mask);
+        // GOUACHE_ROCK_WARP=0 leaves the drape unwarped (A/B shots).
+        if std::env::var("GOUACHE_ROCK_WARP").map_or(true, |v| v != "0") {
+            r.set_rock_warp(ctx, &gouache_buildings::scene_build::rock_warp(doc, hf));
+        }
     }
     // Grass (ADR-017): the CPU grass field (rock, paths, water, paint, building pads) + heights.
     if doc.terrain.grass_field.enabled {

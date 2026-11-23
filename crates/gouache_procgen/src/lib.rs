@@ -7,6 +7,7 @@ pub mod grass;
 pub mod noise;
 pub mod rocks;
 pub mod season;
+pub mod surface_warp;
 pub mod terrain;
 pub mod tree;
 pub mod water;

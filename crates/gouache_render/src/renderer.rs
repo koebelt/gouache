@@ -410,6 +410,10 @@ struct RockGpu {
     zone0: [u32; 2],
     /// CPU mirror of the mask amount (decides the active tiles).
     amount: Vec<f32>,
+    /// CPU mirror of the surface warp (ADR-090), in grid samples: tiles activate where their vertices land.
+    warp: Vec<[f32; 2]>,
+    warp_tex: wgpu::Texture,
+    warp_view: wgpu::TextureView,
     n: u32,
     grid: [f32; 3],
     height: wgpu::Texture,
@@ -621,9 +625,15 @@ impl RockGpu {
             for tx in 0..self.tiles_per_side {
                 let x0 = i64::from(self.zone0[0]) + i64::from(tx) * c;
                 let z0 = i64::from(self.zone0[1]) + i64::from(tz) * c;
+                // Rock where the tile's vertices land (the surface warp moves them, ADR-090).
                 let any = ((z0 - 1).max(0)..=(z0 + c + 1).min(n - 1)).any(|z| {
-                    ((x0 - 1).max(0)..=(x0 + c + 1).min(n - 1))
-                        .any(|x| self.amount[(z * n + x) as usize] > ROCK_TILE_THRESHOLD)
+                    ((x0 - 1).max(0)..=(x0 + c + 1).min(n - 1)).any(|x| {
+                        let o = self.warp.get((z * n + x) as usize).copied().unwrap_or([0.0; 2]);
+                        let wx = (x as f32 + o[0]).round().clamp(0.0, (n - 1) as f32) as i64;
+                        let wz = (z as f32 + o[1]).round().clamp(0.0, (n - 1) as f32) as i64;
+                        self.amount[(wz * n + wx) as usize] > ROCK_TILE_THRESHOLD
+                            || self.amount[(z * n + x) as usize] > ROCK_TILE_THRESHOLD
+                    })
                 });
                 if any {
                     out.push(tx | (tz << 16));
@@ -1867,6 +1877,13 @@ impl Renderer {
         };
         let height = tex("rock_height", wgpu::TextureFormat::R32Float);
         let mask_t = tex("rock_mask", wgpu::TextureFormat::Rgba16Float);
+        let warp_t = tex("rock_warp", wgpu::TextureFormat::Rg32Float);
+        ctx.queue.write_texture(
+            warp_t.as_image_copy(),
+            bytemuck::cast_slice(&vec![[0.0f32; 2]; (n * n) as usize]),
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(n * 8), rows_per_image: Some(n) },
+            wgpu::Extent3d { width: n, height: n, depth_or_array_layers: 1 },
+        );
         let uniforms = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("rock_uniforms"),
             size: std::mem::size_of::<RockUniforms>() as u64,
@@ -1885,6 +1902,9 @@ impl Renderer {
             rgrid: [origin[0] + zone0[0] as f32 * cell, origin[1] + zone0[1] as f32 * cell, spacing],
             zone0,
             amount: vec![0.0; (n * n) as usize],
+            warp: vec![[0.0; 2]; (n * n) as usize],
+            warp_view: view(&warp_t),
+            warp_tex: warp_t,
             n,
             grid: [origin[0], origin[1], cell],
             height_view: view(&height),
@@ -1896,6 +1916,36 @@ impl Renderer {
             last_look: std::cell::Cell::new(None),
         });
         self.update_rock_rows(ctx, 0, heights, mask);
+    }
+
+    /// Install the drape's surface warp (ADR-090, `gouache_procgen::surface_warp`): per terrain sample, the offset (m)
+    /// to where the drape samples the terrain, so steep faces get as many vertices as their real surface needs.
+    pub fn set_rock_warp(&mut self, ctx: &GpuContext, warp: &[[f32; 2]]) {
+        let Some(r) = &mut self.rocks else { return };
+        let n = r.n;
+        if warp.len() != (n * n) as usize {
+            return;
+        }
+        ctx.queue.write_texture(
+            r.warp_tex.as_image_copy(),
+            bytemuck::cast_slice(warp),
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(n * 8), rows_per_image: Some(n) },
+            wgpu::Extent3d { width: n, height: n, depth_or_array_layers: 1 },
+        );
+        let cell = r.grid[2];
+        r.warp = warp.iter().map(|o| [o[0] / cell, o[1] / cell]).collect();
+        r.dirty.set(true);
+        let active = r.active_tiles();
+        if active != r.active {
+            if active.len() as u32 > r.tile_cap {
+                r.tile_cap = (active.len() as u32).next_power_of_two();
+                (r.out, r.tiles, r.index) = rock_tile_buffers(&ctx.device, r.tile_cap);
+            }
+            if !active.is_empty() {
+                ctx.queue.write_buffer(&r.tiles, 0, bytemuck::cast_slice(&active));
+            }
+            r.active = active;
+        }
     }
 
     /// Force a re-drape on the next frame (benchmarks: the worst case of continuous sculpting).
@@ -2585,6 +2635,7 @@ impl Renderer {
                     r.out.as_entire_binding(),
                     r.tiles.as_entire_binding(),
                     self.rock_cover.as_entire_binding(),
+                    wgpu::BindingResource::TextureView(&r.warp_view),
                 ],
             );
             // Cover is rebuilt from scratch with each drape (only active tiles write it).

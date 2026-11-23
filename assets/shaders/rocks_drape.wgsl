@@ -23,6 +23,19 @@
 // Rock cover per terrain sample: mm of rock surface above the ground (atomic max over the rock vertices nearest each
 // sample). The grass spawn reads it: grass ends exactly where rock stands, not where the mask merely starts (ADR-023).
 @group(0) @binding(5) var<storage, read_write> cover: array<atomic<u32>>;
+// Surface warp (ADR-090): per terrain sample, the offset (m) to where the drape samples the terrain, so steep faces get
+// vertices spread over their real surface (no staircase along the grid rows).
+@group(0) @binding(6) var t_warp: texture_2d<f32>;
+
+fn warp_at(xz: vec2<f32>) -> vec2<f32> {
+    let c = grid_coords(xz);
+    let i = vec2<i32>(c.xy);
+    let a = textureLoad(t_warp, i, 0).xy;
+    let b = textureLoad(t_warp, i + vec2(1, 0), 0).xy;
+    let d = textureLoad(t_warp, i + vec2(0, 1), 0).xy;
+    let e = textureLoad(t_warp, i + vec2(1, 1), 0).xy;
+    return mix(mix(a, b, c.z), mix(d, e, c.z), c.w);
+}
 
 
 fn hash3(c: vec3<i32>, salt: u32) -> u32 {
@@ -290,8 +303,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let tile = vec2<i32>(i32(t & 0xffffu), i32(t >> 16u));
     let tq = i32(ru.rgrid.w) - 1;
     let local = vec2<i32>(gid.xy) - 1;
-    let xz = ru.rgrid.xy + vec2<f32>(tile * tq + local) * ru.rgrid.z;
-    let c = rock_point(xz);
+    let xu = ru.rgrid.xy + vec2<f32>(tile * tq + local) * ru.rgrid.z;
+    let c = rock_point(xu + warp_at(xu));
     // Height of the rock surface over the terrain where the surface actually lands (displacement follows the
     // terrain normal, so on slopes it moves outward); sunk rock is negative: no cover.
     let lift = c.pos.y - height_at(c.pos.xz);

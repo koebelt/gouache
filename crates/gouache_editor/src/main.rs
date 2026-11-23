@@ -268,6 +268,7 @@ fn upload_world(ctx: &GpuContext, renderer: &mut Renderer, doc: &SceneDoc) -> go
     if let Some(rect) = gouache_buildings::scene_build::rock_rect(doc, &hf) {
         let mask = hf.rock_grid(&doc.terrain.rocks);
         renderer.set_rocks(ctx, rect, (hf.origin, hf.cell, hf.n as u32), &hf.h, &mask);
+        renderer.set_rock_warp(ctx, &gouache_buildings::scene_build::rock_warp(doc, &hf));
     }
     if doc.terrain.grass_field.enabled {
         let field = hf.grass_grid(&doc.terrain, &doc.pads());
@@ -597,6 +598,10 @@ impl Running {
             changed = true;
         }
         if let Some(rb) = self.sculptor.poll_rebuild() {
+            // The drape's surface warp follows the new terrain (ADR-090; computed on the rebuild thread).
+            if !rb.warp.is_empty() {
+                self.renderer.set_rock_warp(&self.ctx, &rb.warp);
+            }
             match rb.meshes {
                 Some(m) => {
                     self.renderer.set_scene(&self.ctx, &m, &rb.volume);

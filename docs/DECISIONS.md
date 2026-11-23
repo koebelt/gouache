@@ -1636,3 +1636,19 @@ at least `ROCK_LIP` = 7 cm above the ground, falling to the sink with a short st
 ceiling becomes ground + lip (smooth min k 0.4). The grass meets the lip directly. Cliff feet are unchanged (rocks
 still dive into the ground there). Evidence docs/shots/g2/rocks/drape_lip_adr089_am6.png (grazing rim view before |
 after; rim before | after).
+
+## ADR-090 Rock drape surface warp: no staircase on steep faces (accepted, 2026-11-23)
+**Context.** User (editor close-up of test2's cliff): "fix the staircase effect on the surface of the rocks". The
+drape grid is laid in x/z (8 cm); on a 76-81° face one row spans ~0.5 m of height, so ledge edges, joints and the
+shadows they cast step along the rows. More vertices everywhere would cost 4-25× (memory and re-drape time).
+**Decision.** Move the grid points instead (`gouache_procgen::surface_warp`): a Winslow-type moving mesh — every
+terrain sample of the rock zone is a node joined to its neighbours by springs whose stiffness is the surface stretch
+`sqrt(1 + |∇h|²)` (clamped 1-8, blurred, read where the node currently is), border fixed, 300 Gauss-Seidel SOR sweeps
+(ω 1.6, row order: deterministic). Solved on a 1 m grid and interpolated to the terrain grid
+(`scene_build::rock_warp`: 46 ms test2, 37 ms g2_rocks; the full 0.25 m grid took 0.63 s). Nodes gather on cliffs from
+the over-sampled flats around them (max offset ~12 m on test2). The renderer takes it as an Rg32Float texture
+(`set_rock_warp`); the drape samples the terrain at `grid point + warp` (a smooth field: no cracks), and tiles activate
+where their vertices land. The editor recomputes it on the background rebuild after each stroke/undo (stale but
+crack-free while a stroke runs). `GOUACHE_ROCK_WARP=0` disables it in CLI shots. Test
+`warp_gathers_samples_on_the_cliff_and_leaves_flat_ground_alone`.
+**Evidence.** docs/shots/g2/rocks/drape_warp_adr090.png (test2 sunlit cliff: unwarped | warped).

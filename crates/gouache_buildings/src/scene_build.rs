@@ -151,6 +151,38 @@ pub fn boulder_look(doc: &SceneDoc) -> gouache_procgen::BoulderLook {
     }
 }
 
+/// The rock drape's surface warp over the rock zone (ADR-090): per terrain sample, where the drape samples the
+/// terrain so steep faces get vertices spread over their real surface. Empty when rocks are off.
+pub fn rock_warp(doc: &SceneDoc, hf: &Heightfield) -> Vec<[f32; 2]> {
+    let Some(r) = rock_rect(doc, hf) else { return Vec::new() };
+    // Solved on a ~1 m grid (the warp is smooth; at 0.25 m cells the full grid took 0.6 s) and interpolated up.
+    let f = ((WARP_CELL / hf.cell).round() as usize).max(1);
+    let nc = (hf.n - 1) / f + 1;
+    let hc: Vec<f32> = (0..nc * nc).map(|i| hf.h[(i / nc) * f * hf.n + (i % nc) * f]).collect();
+    let g = |v: f32, o: f32| (((v - o) / (hf.cell * f as f32)).round().max(0.0) as usize).min(nc - 1);
+    let rect = [g(r[0], hf.origin[0]), g(r[1], hf.origin[1]), g(r[2], hf.origin[0]), g(r[3], hf.origin[1])];
+    let wc = gouache_procgen::surface_warp::surface_warp(&hc, nc, hf.cell * f as f32, rect, WARP_ITERS);
+    let mut out = vec![[0.0f32; 2]; hf.n * hf.n];
+    for z in 0..hf.n {
+        for x in 0..hf.n {
+            let (fx, fz) = (x as f32 / f as f32, z as f32 / f as f32);
+            let (ix, iz) = ((fx as usize).min(nc - 2), (fz as usize).min(nc - 2));
+            let (tx, tz) = ((fx - ix as f32).min(1.0), (fz - iz as f32).min(1.0));
+            let at = |x: usize, z: usize| wc[z * nc + x];
+            let l = |a: [f32; 2], b: [f32; 2], t: f32| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+            out[z * hf.n + x] =
+                l(l(at(ix, iz), at(ix + 1, iz), tx), l(at(ix, iz + 1), at(ix + 1, iz + 1), tx), tz);
+        }
+    }
+    out
+}
+
+/// Grid spacing (m) the surface warp is solved on.
+const WARP_CELL: f32 = 1.0;
+
+/// Relaxation sweeps of the surface warp (on the 1 m grid): enough to pull samples from ~15-20 m of flats onto a cliff.
+const WARP_ITERS: usize = 300;
+
 /// The cliff boulders of a scene over its rock zone (ADR-089).
 pub fn cliff_boulders(doc: &SceneDoc, hf: &Heightfield) -> MeshData {
     match rock_rect(doc, hf) {

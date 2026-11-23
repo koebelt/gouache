@@ -82,7 +82,8 @@ _Last updated: 2026-11-23 (G5: falls as bodies of water, ADR-080)._ Resume: read
   band where rocks merge), rock tool (key B: place, edit gizmo, size/height/turn/new shape, undo; `SceneDoc.rocks`).
   Amendment 4 (user): cliff boulders off by default; the drape's rocks get steepness-scaled relief and no painted
   joint darkness (docs/shots/g2/rocks/drape_relief_adr089_am4.png). Next: smeared low cliff faces (x/z grid
-  resolution on near-vertical faces), rocks in grass cover / tree site rules.
+  resolution on near-vertical faces → ADR-090 surface warp done), rocks in grass cover / tree site rules.
+  Rims: rocks roll into plateau tops with a 7 cm lip (am. 5-6).
 - Not yet: spawner exclusions (no grass/plant/pebble/tree spawners exist: G3/G4 must call `is_rock`); drape cost
   (tile LOD); LOOKDEV top-5 after columns (deep narrow joints, crisp planar faces, two-scale cells).
 

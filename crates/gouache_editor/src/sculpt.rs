@@ -290,6 +290,8 @@ pub struct Rebuilt {
     pub trees: Vec<gouache_procgen::TreeModel>,
     /// Cliff boulders on the new terrain (ADR-089).
     pub cliff: gouache_math::mesh::MeshData,
+    /// The rock drape's surface warp on the new terrain (ADR-090).
+    pub warp: Vec<[f32; 2]>,
 }
 
 /// Sculpting state.
@@ -1572,7 +1574,8 @@ impl Sculptor {
             let meshes =
                 (!doc.primitives.is_empty() || !doc.trees.is_empty() || send_water).then_some(built.meshes);
             // The receiver may be gone if the editor closed; nothing to do then.
-            let _ = tx.send(Rebuilt { volume, meshes, trees: built.trees, cliff: built.cliff });
+            let warp = gouache_buildings::scene_build::rock_warp(&doc, &built.heightfield);
+            let _ = tx.send(Rebuilt { volume, meshes, trees: built.trees, cliff: built.cliff, warp });
         });
         self.worker = Some(rx);
     }
