@@ -170,7 +170,9 @@ impl TerrainFeatures {
                 depth = depth.max(w.level - h);
             }
             let d = d2.sqrt() - w.radius;
-            inside = inside.max(1.0 - smooth(-0.3, 0.3, d));
+            // Only where the ground is actually below the water (raised ground in a pond is dry land: ADR-070).
+            let below = 1.0 - smooth(-0.05, 0.05, h - w.level);
+            inside = inside.max((1.0 - smooth(-0.3, 0.3, d)) * below);
             // Shore: a band just outside the edge, only where the bank is near the water level (not hilltops).
             let near_level = 1.0 - smooth(0.5, 2.0, h - w.level);
             // Outward from the edge (the inside is water), full strength at the waterline.
@@ -184,7 +186,8 @@ impl TerrainFeatures {
                 depth = depth.max(hit.surface - h);
             }
             let d = hit.dist - hit.radius * crate::water_body::WATER_FRACTION;
-            inside = inside.max(1.0 - smooth(-0.3, 0.3, d));
+            let below = 1.0 - smooth(-0.05, 0.05, h - hit.surface);
+            inside = inside.max((1.0 - smooth(-0.3, 0.3, d)) * below);
             let near_level = 1.0 - smooth(0.5, 2.0, h - hit.surface);
             shore = shore.max((1.0 - smooth(0.0, shore_width, d.max(0.0))) * near_level);
         }

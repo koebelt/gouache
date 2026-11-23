@@ -18,6 +18,63 @@ use crate::water::WaterMesh;
 pub const STEP: f32 = 0.5;
 /// Ground slope (rise/run) beyond which the water falls instead of flowing (≈ 31°, ADR-065).
 pub const FALL_SLOPE: f32 = 0.6;
+/// Slope (rise/run) beyond which flowing water breaks into a cascade of pools and little falls (≈ 14°, ADR-070).
+pub const CASCADE_SLOPE: f32 = 0.25;
+/// Target height of one cascade step (m).
+const CASCADE_STEP: f32 = 0.7;
+
+/// Turn every stretch of the surface steeper than `CASCADE_SLOPE` into a cascade (ADR-070): pools separated by falls
+/// of about `CASCADE_STEP`, the run's total drop split evenly, so the cascade starts and ends exactly on the smooth
+/// surface around it. Each pool sits at its downstream level (below the sloped surface, dug into the slope, never
+/// floating above the ground); the falls are marked as fall edges in `cut` so later smoothing keeps them crisp.
+/// `flags` marks the steep samples (stretches touching other water are never flagged: a join is not a cascade).
+fn cascade_steps(s: &mut [f32], cut: &mut [bool], flags: &[bool]) {
+    let m = s.len();
+    if m < 3 {
+        return;
+    }
+    let mut i = 0;
+    while i < m {
+        if !flags[i] {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < m && flags[i] {
+            i += 1;
+        }
+        let end = i - 1;
+        let drop = s[start] - s[end];
+        let n = (drop.abs() / CASCADE_STEP).round() as usize;
+        if n == 0 || end <= start {
+            continue;
+        }
+        let h = drop / n as f32;
+        let top = s[start];
+        // Level k (1..=n) below the top; each sample takes the level of the next crossing downstream (in index order
+        // when the run descends with the index, the reverse otherwise).
+        let level = |v: f32| -> f32 {
+            let k = ((top - v) / h).ceil().clamp(1.0, n as f32);
+            top - k * h
+        };
+        let mut prev: Option<f32> = None;
+        for k in start..=end {
+            let l = if drop > 0.0 { level(s[k]) } else { level(s[k]).max(top - h) };
+            if let Some(p) = prev
+                && (l - p).abs() > 1e-4
+                && k > 0
+            {
+                cut[k - 1] = true;
+            }
+            prev = Some(l);
+            s[k] = l;
+        }
+        // The entry into the run is a fall too (from the smooth surface down to the first pool).
+        if start > 0 {
+            cut[start - 1] = true;
+        }
+    }
+}
 /// Surface below the lowest bank (× depth): banks stand above the water.
 const FREEBOARD: f32 = 0.3;
 /// Water half-width as a fraction of the carve radius (where the bank profile crosses the surface).
@@ -107,15 +164,20 @@ fn existing_level(hf: &Heightfield, x: f32, z: f32) -> Option<f32> {
 /// The lowest surface of other water whose water width comes within `reach` m of (x, z).
 fn existing_level_within(hf: &Heightfield, x: f32, z: f32, reach: f32) -> Option<f32> {
     let mut level: Option<f32> = None;
+    // Only water that is still there: ground raised above it since is dry land (ADR-070).
+    let g = hf.sample(x, z);
     for b in &hf.features.bodies {
         if let Some(h) = b.nearest(x, z, reach)
             && h.dist <= h.radius * WATER_FRACTION + reach
+            && (if reach > 0.0 { b.still_there(hf, h) } else { g < h.surface + 0.05 })
         {
             level = Some(level.map_or(h.surface, |l: f32| l.min(h.surface)));
         }
     }
     for w in &hf.features.water {
-        if (x - w.center[0]).hypot(z - w.center[1]) <= w.radius + reach {
+        let there =
+            if reach > 0.0 { hf.sample(w.center[0], w.center[1]) < w.level } else { g < w.level + 0.05 };
+        if (x - w.center[0]).hypot(z - w.center[1]) <= w.radius + reach && there {
             level = Some(level.map_or(w.level, |l: f32| l.min(w.level)));
         }
     }
@@ -199,11 +261,21 @@ impl WaterBody {
         // carve radius) counts at that water's surface + freeboard — water does not drain into water, and a stroke
         // painted over earlier water reads its level, not that water's dug slopes (no digging deeper).
         let free = FREEBOARD * depth;
+        // Other water's ground counts at its level only while the ground there is no higher than that water dug it
+        // (its bank slopes): ground painted up above it since is dry land with its own height (ADR-070).
+        let others = |x: f32, z: f32| {
+            let g = hf.sample(x, z);
+            hf.features.bodies.iter().any(|b| {
+                b.nearest(x, z, 0.0).is_some_and(|h| h.dist < h.radius && g < h.surface + free + 0.15)
+            }) || existing_level(hf, x, z).is_some()
+        };
         let bank = |x: f32, z: f32| {
+            let g = hf.sample(x, z);
             let mut level: Option<f32> = None;
             for b in &hf.features.bodies {
                 if let Some(h) = b.nearest(x, z, 0.0)
                     && h.dist < h.radius
+                    && g < h.surface + free + 0.15
                 {
                     level = Some(level.map_or(h.surface, |l: f32| l.min(h.surface)));
                 }
@@ -259,14 +331,28 @@ impl WaterBody {
         let near_water: Vec<bool> = (0..m)
             .map(|i| {
                 let (x, z) = (pts[i][0], pts[i][1]);
+                // Within another body's dug footprint at all (its carved banks are steep by construction): no falls
+                // or cascades detected there, whatever the ground's height.
                 hf.features.bodies.iter().any(|b| b.nearest(x, z, 0.0).is_some_and(|h| h.dist < h.radius))
                     || existing_level(hf, x, z).is_some()
+                    || others(x, z)
             })
             .collect();
-        let cut: Vec<bool> = (0..m.saturating_sub(1))
+        let mut cut: Vec<bool> = (0..m.saturating_sub(1))
             .map(|i| (med[i] - med[i + 1]).abs() > FALL_SLOPE * STEP && !near_water[i] && !near_water[i + 1])
             .collect();
         // Wide enough that bumps a few metres long vanish (they made pools behind them).
+        // Steep stretches (ADR-070), from the unsmoothed ground: their ends bound the smoothing (an 8 m blur spread
+        // any steep stretch below the threshold) and inside them the surface follows the ground before it is cut
+        // into a cascade.
+        let steep: Vec<bool> = (0..m)
+            .map(|i| {
+                let (a, b) = (i.saturating_sub(2), (i + 2).min(m - 1));
+                b > a && (med[a] - med[b]).abs() / (STEP * (b - a) as f32) > CASCADE_SLOPE && !near_water[i]
+            })
+            .collect();
+        let barrier: Vec<bool> =
+            (0..m.saturating_sub(1)).map(|i| cut[i] || steep[i] != steep[i + 1]).collect();
         let sigma = radius.max(2.0) / STEP;
         let reach = (2.5 * sigma).ceil() as usize;
         let smooth_seg = |v: &[f32]| -> Vec<f32> {
@@ -277,7 +363,7 @@ impl WaterBody {
                         let mut j = i as isize;
                         for k in 1..=reach {
                             let next = j + dir;
-                            if next < 0 || next >= m as isize || cut[j.min(next) as usize] {
+                            if next < 0 || next >= m as isize || barrier[j.min(next) as usize] {
                                 break;
                             }
                             j = next;
@@ -297,7 +383,13 @@ impl WaterBody {
         // No "water never climbs" pass (ADR-067): it held the level flat behind every gentle hump and released it
         // downstream — still pools (lily pads) and sloped steps, a staircase. The surface stays parallel to the
         // smoothed ground; small humps vanish in the smoothing, and the local angle sets the current.
-        let s = smooth;
+        let mut s = smooth;
+        for i in 0..m {
+            if steep[i] {
+                s[i] = (med[i] - free).min(side[i] - 0.5 * free);
+            }
+        }
+        cascade_steps(&mut s, &mut cut, &steep);
         // Flow: toward the lower neighbour; speed from the slope (still below STILL_SLOPE).
         let mut dir = vec![[0.0f32; 2]; m];
         let mut speed = vec![0.0f32; m];
@@ -392,6 +484,14 @@ impl WaterBody {
         }
         let falls = vec![0; points.len()];
         Self { points, radius, depth, dir, speed, foam, falls, hardness, chunks, lookup: None }
+    }
+
+    /// Whether the water of `hit` is still there: the ground at its course point is below its surface (not painted
+    /// over since).
+    fn still_there(&self, hf: &Heightfield, hit: WaterHit) -> bool {
+        let i = (hit.along.round() as usize).min(self.points.len() - 1);
+        let p = self.points[i];
+        hf.sample(p[0], p[2]) < hit.surface
     }
 
     /// Bounding box [x0, z0, x1, z1] of the carved footprint.
@@ -536,12 +636,20 @@ impl WaterBody {
 /// by more than the ground's own slope; never across a fall (two samples close along the course with a fall edge
 /// between them), so falls stay crisp.
 fn blur_levels(hits: &mut [Option<WaterHit>], w: usize, h: usize, cell: f32) {
-    blur_levels_masked(hits, w, h, cell, None);
+    blur_levels_masked(hits, w, h, cell, None, None);
 }
 
 /// [`blur_levels`] limited to the samples where `mask` is set (all when `None`). Neighbours from different bodies
 /// always blend (that is where strokes meet: one level, no step); within a body the fall rule applies.
-fn blur_levels_masked(hits: &mut [Option<WaterHit>], w: usize, h: usize, cell: f32, mask: Option<&[bool]>) {
+/// `buried` marks samples whose water is under ground painted up since: they never blend with another body.
+fn blur_levels_masked(
+    hits: &mut [Option<WaterHit>],
+    w: usize,
+    h: usize,
+    cell: f32,
+    mask: Option<&[bool]>,
+    buried: Option<&[bool]>,
+) {
     let sig = 3.0 / cell;
     let reach = (2.0 * sig).ceil() as isize;
     let kernel: Vec<f32> = (0..=reach).map(|k| (-0.5 * (k as f32 / sig).powi(2)).exp()).collect();
@@ -568,7 +676,11 @@ fn blur_levels_masked(hits: &mut [Option<WaterHit>], w: usize, h: usize, cell: f
                         if ii < 0 || jj < 0 || ii >= w as isize || jj >= h as isize {
                             break;
                         }
-                        let Some(v) = src[jj as usize * w + ii as usize] else { break };
+                        let kk = jj as usize * w + ii as usize;
+                        let Some(v) = src[kk] else { break };
+                        if v.body != c.body && buried.is_some_and(|b| b[kk] || b[k]) {
+                            break;
+                        }
                         // Samples far apart along the course are other passes of a stroke that doubles back: those
                         // blend. Close along the course with a fall edge between them: a fall, keep it.
                         if v.body == c.body && v.falls != c.falls && (v.along - c.along).abs() < 8.0 {
@@ -651,7 +763,14 @@ pub fn bodies_mesh(hf: &Heightfield, bodies: &[WaterBody], mesh: &mut WaterMesh)
                     c.body = bi as u16;
                     c
                 });
-                hits[k] = pick(hits[k], cand);
+                // Water buried under ground painted up since loses to water that is there (ADR-070).
+                let g = hf.h[z * hf.n + x];
+                let buried = |c: &Option<WaterHit>| c.is_some_and(|c| g > c.surface + 0.6);
+                hits[k] = match (buried(&hits[k]), buried(&cand)) {
+                    (true, false) if cand.is_some() => cand,
+                    (false, true) if hits[k].is_some() => hits[k],
+                    _ => pick(hits[k], cand),
+                };
             }
         }
     }
@@ -713,7 +832,14 @@ pub fn bodies_mesh(hf: &Heightfield, bodies: &[WaterBody], mesh: &mut WaterMesh)
         }
         let mask: Vec<bool> = dist.iter().map(|&d| d < band as f32).collect();
         let before = hits.clone();
-        blur_levels_masked(&mut hits, w, h, hf.cell, Some(&mask));
+        let buried: Vec<bool> = (0..w * h)
+            .map(|k| {
+                let (i, j) = (k % w, k / w);
+                // Well under ground (not a bank margin just above the waterline).
+                hits[k].is_some_and(|c| hf.h[(r.z0 + j) * hf.n + (r.x0 + i)] > c.surface + 0.6)
+            })
+            .collect();
+        blur_levels_masked(&mut hits, w, h, hf.cell, Some(&mask), Some(&buried));
         // Fade the blend out toward the band's edge: full at the join, none at the edge (a hard band edge left a
         // small step of its own).
         for k in 0..w * h {
@@ -933,6 +1059,70 @@ mod tests {
             .map(|(a, c)| (m.positions[a as usize][1] - m.positions[c as usize][1]).abs())
             .fold(0.0, f32::max);
         assert!(worst < 0.035, "step of {worst} m");
+    }
+
+    #[test]
+    fn a_steep_slope_becomes_a_cascade_of_pools() {
+        use crate::brush::{BrushKind, BrushStroke};
+        // 3 % slope, then a 3 m drop over 6 m (50 %, ~27°: steep but not a cliff), then 3 % again.
+        let mut hf = field(|x, _| -0.03 * x - 0.5 * (x + 3.0).clamp(0.0, 6.0));
+        hf.apply_stroke(&BrushStroke {
+            brush: BrushKind::Water { depth: 1.0 },
+            radius: 8.0,
+            strength: 1.0,
+            dabs: (0..50).map(|i| [-15.0 + i as f32 * 0.6, 0.0]).collect(),
+            hardness: 0.3,
+        });
+        let b = &hf.features.bodies[0];
+        assert!(b.falls.last().copied().unwrap_or(0) >= 3, "several steps: {}", b.falls.last().unwrap());
+        // Gentle parts stay smooth (no cascade outside the steep stretch).
+        let gentle = b.points.windows(2).filter(|w| w[0][0] < -6.0 || w[0][0] > 6.0);
+        assert!(gentle.map(|w| (w[0][1] - w[1][1]).abs()).fold(0.0, f32::max) < 0.1);
+    }
+
+    #[test]
+    fn ground_raised_out_of_water_is_dry_land_and_new_water_takes_its_height() {
+        use crate::brush::{BrushKind, BrushStroke};
+        let mut hf = field(|_, _| 0.0);
+        let water = |hf: &mut Heightfield| {
+            hf.apply_stroke(&BrushStroke {
+                brush: BrushKind::Water { depth: 1.0 },
+                radius: 5.0,
+                strength: 1.0,
+                dabs: vec![[0.0, 0.0]],
+                hardness: 0.3,
+            });
+        };
+        water(&mut hf);
+        let level0 = hf.features.bodies[0].points[0][1];
+        // Flatten the pond area 2 m above the old level (terrain painted over water).
+        hf.apply_stroke(&BrushStroke {
+            brush: BrushKind::Flatten { height: level0 + 2.0 },
+            radius: 9.0,
+            strength: 1.0,
+            dabs: vec![[0.0, 0.0]; 80],
+            hardness: 0.8,
+        });
+        let h = hf.sample(0.0, 0.0);
+        let (inside, _, depth) = hf.features.water_at(0.0, 0.0, h, 3.0);
+        assert!(inside < 0.01 && depth < 0.0, "dry land: inside {inside} depth {depth}");
+        // Grass and rock rules see dry ground again (no submerged/wet mask, grass density back).
+        let r = hf.rock_at(&crate::rocks::RockSpec::default(), 0.0, 0.0);
+        assert!(r.submerged < 0.01 && r.wet < 0.01, "masks: {r:?}");
+        let g = crate::grass::GrassSpec::default();
+        let field = hf.grass_grid(&crate::TerrainSpec { grass_field: g, ..Default::default() }, &[]);
+        let k = ((0.0 - hf.origin[1]) / hf.cell) as usize * hf.n + ((0.0 - hf.origin[0]) / hf.cell) as usize;
+        assert!(field[k][3] > 128, "grass back: {:?}", field[k]);
+        // New water painted there sits below the new ground, not at the old level.
+        water(&mut hf);
+        let level1 = hf.features.bodies[1].points[0][1];
+        assert!(level1 > level0 + 1.5, "new water at {level1}, old level {level0}, ground {h}");
+        // And that is the water drawn there (the buried old surface does not win the overlap).
+        let mut m = WaterMesh::default();
+        bodies_mesh(&hf, &hf.features.bodies, &mut m);
+        let centre =
+            m.positions.iter().filter(|p| p[0].hypot(p[2]) < 1.0).map(|p| p[1]).fold(f32::MIN, f32::max);
+        assert!((centre - level1).abs() < 0.1, "drawn {centre} vs {level1}");
     }
 
     #[test]

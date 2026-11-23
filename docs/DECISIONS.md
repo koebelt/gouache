@@ -1237,3 +1237,25 @@ Tests `crossing_strokes_at_different_levels_join_without_a_step` (26 cm step on 
 test now asserting continuity.
 **Cost.** User scene (9 bodies): water drag 175 → ~80 ms/frame CPU; water redraw 23 ms (band blend) — next perf item.
 **Evidence.** docs/shots/g5/stage10_strokes_join_smoothly.png (user scene, two views | plateau fall | pond).
+
+## ADR-070 Painted-over water is dry land; cascades on steep slopes (accepted, 2026-11-23)
+**Context.** User: "painting terrain on what was previously water doesn't paint grass or rocks; painting water on
+this ground puts the water at the original height instead of the new height; I cannot manage to paint cascades."
+Causes: (1) the masks counted a body's footprint as water whatever the ground's height now is — raised ground
+stayed "submerged/inside water" (no grass, no rock, silt colour); (2) a new stroke read any ground inside an
+existing body's carve as that water's level + freeboard, so it inherited the old level; (3) a fall needs a drop
+steeper than ~31° between two 0.5 m samples, and the ADR-067 smoothing (σ = max(R, 2 m)) spread any painted slope
+below that — no cascade was reachable short of a vertical cliff.
+**Decision.** (1) `water_at` scales "inside" by whether the ground is below that water's surface; depth already
+did. (2) Other water counts as a stroke's ground/bank only where the ground is no higher than that water + freeboard
++ 15 cm (its dug bank), and as existing water only while it is still there (ground at its course point below its
+surface). In the combined surface, water buried > 0.6 m under ground painted up since loses the overlap to water
+that is there and does not blend with it. (3) Cascades: course samples steeper than `CASCADE_SLOPE` = 0.25 (≈ 14°)
+over ±1 m of the raw centreline ground (away from other water) are excluded from the smoothing, follow the ground,
+and are cut into pools of ≈ 0.7 m drop (the run's total split evenly, each pool at its downstream level), every
+step a fall edge (crisp, foam). Falls above ~31° unchanged. Tests `a_steep_slope_becomes_a_cascade_of_pools`,
+`ground_raised_out_of_water_is_dry_land_and_new_water_takes_its_height` (masks dry, grass density back, new water
+at the new height and drawn there). Scene `g5_cascade` (40 % ramp, stream down it) + bookmark.
+**Note.** Ground that was under water keeps the mud colour the pond stroke painted until painted over (paint layer).
+**Evidence.** docs/shots/g5/stage11_cascades_dry_land.png (cascade | raise brush in a pond (editor) | plateau fall |
+pond).

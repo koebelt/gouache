@@ -1,0 +1,17 @@
+{
+ "name": "g5_cascade",
+ "scene": "scenes/g5_cascade.json",
+ "camera": {
+  "eye": [
+   6.0,
+   9.0,
+   8.0
+  ],
+  "target": [
+   -8.0,
+   2.0,
+   22.0
+  ],
+  "fov_y_deg": 45.0
+ }
+}
