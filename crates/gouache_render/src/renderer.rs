@@ -3626,6 +3626,7 @@ impl Renderer {
                 let tv = wgpu::BindingResource::TextureView;
                 let entries = [
                     (0, self.uniforms.as_entire_binding()),
+                    (1, tv(&t.depth)),
                     (7, tv(&self.shadow_view)),
                     (8, wgpu::BindingResource::Sampler(&self.s_shadow)),
                     (9, self.sky_buf.as_entire_binding()),

@@ -1477,3 +1477,7 @@ lighting that does not vary across a drop is computed per vertex.
 **Cost.** teest fall close: water pass 11.6 ms GPU (≈ the 11.5 ms before the mist; the mist cost 1.05 ms).
 **Evidence.** docs/shots/g5/stage24_splashes.png (before | splashes | small fall at two moments | foot close-up |
 g5_falls evening).
+**Amendment (2026-11-23).** User: "the splashes are literally visible through the floor". The overlay pass only
+tested the water's own depth; the mist had read the opaque depth for its soft contact and the splashes lost it. The
+splash fragment now discards behind the opaque scene (manual reversed-Z test, as the water surface does). Evidence
+docs/shots/g5/stage24b_splash_depth.png (behind the bank before | after; g5_falls through the grass before | after).

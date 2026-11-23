@@ -154,12 +154,15 @@ fn splash_vs(pos: vec3<f32>, normal: vec3<f32>, flow: vec4<f32>, t: f32) -> VsOu
 }
 
 // Splash fragment (ADR-084): a glossy little sphere of white water — lit side, the sky reflected toward its rim, a
-// sun glint — with a soft edge (flat-shaded discs read as confetti); blended, writes neither depth nor motion.
+// sun glint — with a soft edge (flat-shaded discs read as confetti); blended, writes neither depth nor motion;
+// depth-tested against the opaque scene by hand (it drew through the ground without).
 @fragment
 fn fs_splash(i: VsOut) -> FsOut {
     let q = i.aux.xy;
     let r2 = dot(q, q);
     if (r2 > 1.0) { discard; }
+    // Hidden by the opaque scene (reversed Z: larger is nearer); the pass's own depth is the water's only.
+    if (textureLoad(t_depth, vec2<i32>(i.clip.xy), 0) > i.clip.z) { discard; }
     let sun = frame.sun_dir.xyz;
     let sun_rad = sky[9].rgb * frame.sun_color.rgb * frame.sun_color.w;
     // A sphere normal from the quad corner (screen-facing frame: good enough for a drop).
