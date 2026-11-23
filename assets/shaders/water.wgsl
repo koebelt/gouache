@@ -63,17 +63,51 @@ struct VsOut {
     @location(4) flow: vec4<f32>,
 };
 
+// Living shape (ADR-078). Falling sheets sway in and out of the cliff with slow noise travelling down them; the foam
+// at the foot of a fall rises into a churning, lumpy mound. Returns the displaced position at time `t`.
+fn shape_at(pos: vec3<f32>, normal: vec3<f32>, foam: f32, t: f32) -> vec3<f32> {
+    let fallw = smoothstep(0.3, 0.7, 1.0 - normal.y);
+    var p = pos;
+    if (fallw > 0.0) {
+        let nh = select(vec2(1.0, 0.0), normalize(normal.xz), length(normal.xz) > 1e-3);
+        let along = dot(pos.xz, vec2(-nh.y, nh.x));
+        let sway = vnoise3(vec3(along * 0.35, pos.y * 0.3 + t * 1.2, t * 0.25)) - 0.5;
+        let ripple = vnoise3(vec3(along * 1.1 + 5.0, pos.y * 0.9 + t * 3.0, 2.0)) - 0.5;
+        p += vec3(nh.x, 0.0, nh.y) * (sway * 0.18 + ripple * 0.05) * fallw;
+    }
+    // Only on flat pool water, fading in well away from the sheet (lifting the sheet's bottom row next to an
+    // unlifted pool row tore spikes).
+    let calm = smoothstep(0.93, 0.99, normal.y);
+    let f = foam * foam * calm;
+    if (f > 0.0) {
+        let lump = vnoise3(vec3(pos.xz * 0.9, t * 0.6)) * 0.65 + vnoise3(vec3(pos.xz * 2.3 + 7.0, t * 1.1)) * 0.35;
+        p.y += f * (0.1 + 0.55 * lump);
+    }
+    return p;
+}
+
 @vertex
 fn vs(@location(0) pos: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) flow: vec4<f32>) -> VsOut {
     var o: VsOut;
-    o.normal = normal;
+    let t = frame.params2.w;
+    let p = shape_at(pos, normal, flow.w, t);
+    // Normal of the displaced shape (finite differences on the foam mound; sheets keep their own normal).
+    var n = normal;
+    if (flow.w > 0.05) {
+        let e = 0.2;
+        let px = shape_at(pos + vec3(e, 0.0, 0.0), normal, flow.w, t).y - shape_at(pos - vec3(e, 0.0, 0.0), normal, flow.w, t).y;
+        let pz = shape_at(pos + vec3(0.0, 0.0, e), normal, flow.w, t).y - shape_at(pos - vec3(0.0, 0.0, e), normal, flow.w, t).y;
+        n = normalize(normal + vec3(-px, 0.0, -pz) / (2.0 * e) * normal.y);
+    }
+    o.normal = n;
     o.flow = flow;
-    let clip = frame.view_proj * vec4(pos, 1.0);
+    let clip = frame.view_proj * vec4(p, 1.0);
     o.cur = clip;
-    o.prev = frame.prev_view_proj * vec4(pos, 1.0);
+    // Motion vectors: where this point was a frame ago (camera and shape).
+    o.prev = frame.prev_view_proj * vec4(shape_at(pos, normal, flow.w, t - 1.0 / 60.0), 1.0);
     // Jittered like the G-buffer so the surface lines up with the ground it is composited over.
     o.clip = vec4(clip.xy + frame.jitter.xy * clip.w, clip.zw);
-    o.world = pos;
+    o.world = p;
     return o;
 }
 

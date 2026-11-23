@@ -154,6 +154,9 @@ pub struct WaterHit {
     pub falls: u16,
     /// Which body (index in the scene's bodies; set when bodies are combined for drawing).
     pub body: u16,
+    /// How far a falling sheet has left the cliff here (m, horizontal along `dir`): the parabola of water leaving
+    /// the lip, `v·√(2·drop/g)` (ADR-078). Zero off falls.
+    pub arc: f32,
 }
 
 /// The surface of water already at (x, z) (bodies' water width, legacy pond discs), the lowest if several.
@@ -734,6 +737,53 @@ impl WaterBody {
                 }
             }
         }
+        // The arc of falling sheets (ADR-078): v·√(2·drop/g) along the flow on the falling face; both the offset and
+        // its direction smoothed over the face (σ ≈ 1 m) so neighbouring vertices move together (raw per-sample
+        // values folded the sheet like cloth and fanned it past the cliff walls).
+        let mut arc_raw = vec![0.0f32; w * h];
+        let mut dir_raw = vec![[0.0f32; 2]; w * h];
+        for k in 0..w * h {
+            if level[k].is_nan() {
+                continue;
+            }
+            let on_face = smoothstep(FALL_SLOPE * 0.8, FALL_SLOPE * 1.5, slope[k]);
+            let drop = (up[k] - level[k]).max(0.0);
+            // Fall time over the height fallen so far, times a launch speed of ~2 m/s: ~1 m out at the foot of a
+            // 2.5 m fall, so the sheet clears the cliff in a visible curve (a slow 1.2 m/s barely left the rock).
+            arc_raw[k] = 2.0 * (2.0 * drop / 9.81).sqrt() * on_face;
+            dir_raw[k] = [dirv[k][0] * on_face, dirv[k][1] * on_face];
+        }
+        let rs = (1.0 / cell).ceil() as isize;
+        let mut arc_s = vec![0.0f32; w * h];
+        let mut arc_d = vec![[0.0f32; 2]; w * h];
+        for j in 0..h {
+            for i in 0..w {
+                let k = j * w + i;
+                if arc_raw[k] <= 0.0 {
+                    continue;
+                }
+                let (mut a, mut d, mut ws) = (0.0f32, [0.0f32; 2], 0.0f32);
+                for dj in -rs..=rs {
+                    for di in -rs..=rs {
+                        let (ii, jj) = (i as isize + di, j as isize + dj);
+                        if ii < 0 || jj < 0 || ii >= w as isize || jj >= h as isize {
+                            continue;
+                        }
+                        let kk = jj as usize * w + ii as usize;
+                        if level[kk].is_nan() {
+                            continue;
+                        }
+                        let g = (-((di * di + dj * dj) as f32) * cell * cell / 2.0).exp();
+                        a += arc_raw[kk] * g;
+                        d = [d[0] + dir_raw[kk][0] * g, d[1] + dir_raw[kk][1] * g];
+                        ws += g;
+                    }
+                }
+                let l = d[0].hypot(d[1]);
+                arc_s[k] = a / ws;
+                arc_d[k] = if l > 1e-4 { [d[0] / l, d[1] / l] } else { dirv[k] };
+            }
+        }
         let base_depth = self.depth.iter().copied().fold(0.0, f32::max);
         let out: Vec<Option<WaterHit>> = (0..w * h)
             .map(|k| {
@@ -749,6 +799,12 @@ impl WaterBody {
                 hit.foam = foam[k].min(1.0);
                 hit.depth = base_depth * (1.0 + 0.6 * pool);
                 hit.falls = 0;
+                // The sheet leaves the lip with the current's speed (at least 1.4 m/s) and falls freely: offset
+                // along the flow by v·√(2·drop/g) on the falling face (not on the lip nor the pool below it).
+                hit.arc = arc_s[k];
+                if arc_s[k] > 0.0 {
+                    hit.dir = arc_d[k];
+                }
                 Some(hit)
             })
             .collect();
@@ -880,6 +936,7 @@ impl WaterBody {
             along: i as f32 + t,
             falls: if t < 0.5 { self.falls[i] } else { self.falls[j] },
             body: 0,
+            arc: 0.0,
         }
     }
 
@@ -1178,7 +1235,13 @@ pub fn bodies_mesh(hf: &Heightfield, bodies: &[WaterBody], mesh: &mut WaterMesh)
     };
     let inside = |k: usize| wet[k];
     let mut vid = vec![u32::MAX; w * h];
-    let y = |i: usize, j: usize| hits[j * w + i].map(|h| h.surface);
+    // Falling sheets arc away from the cliff (ADR-078): positions displaced along the flow by `arc`; normals from the
+    // displaced neighbours.
+    let pos = |i: usize, j: usize| -> Option<[f32; 3]> {
+        let h = hits[j * w + i]?;
+        let [wx, wz] = at(r.x0 + i, r.z0 + j);
+        Some([wx + h.dir[0] * h.arc, h.surface, wz + h.dir[1] * h.arc])
+    };
     for j in 0..h {
         for i in 0..w {
             let Some(hit) = hits[j * w + i] else { continue };
@@ -1188,16 +1251,26 @@ pub fn bodies_mesh(hf: &Heightfield, bodies: &[WaterBody], mesh: &mut WaterMesh)
             if !near {
                 continue;
             }
-            let s = hit.surface;
-            let sx = |ii: usize| y(ii, j).unwrap_or(s);
-            let sz = |jj: usize| y(i, jj).unwrap_or(s);
-            let dx = (sx((i + 1).min(w - 1)) - sx(i.saturating_sub(1))) / (2.0 * hf.cell);
-            let dz = (sz((j + 1).min(h - 1)) - sz(j.saturating_sub(1))) / (2.0 * hf.cell);
-            let l = (dx * dx + 1.0 + dz * dz).sqrt();
-            let [wx, wz] = at(r.x0 + i, r.z0 + j);
+            let c = pos(i, j).unwrap_or([0.0; 3]);
+            let pick_or = |ii: usize, jj: usize| pos(ii, jj).unwrap_or(c);
+            let ex = {
+                let (a, b) = (pick_or(i.saturating_sub(1), j), pick_or((i + 1).min(w - 1), j));
+                [b[0] - a[0], b[1] - a[1], b[2] - a[2]]
+            };
+            let ez = {
+                let (a, b) = (pick_or(i, j.saturating_sub(1)), pick_or(i, (j + 1).min(h - 1)));
+                [b[0] - a[0], b[1] - a[1], b[2] - a[2]]
+            };
+            // n = ez × ex (up for a flat grid).
+            let mut nrm =
+                [ez[1] * ex[2] - ez[2] * ex[1], ez[2] * ex[0] - ez[0] * ex[2], ez[0] * ex[1] - ez[1] * ex[0]];
+            if nrm[1] < 0.0 {
+                nrm = [-nrm[0], -nrm[1], -nrm[2]];
+            }
+            let l = (nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2]).sqrt().max(1e-6);
             vid[j * w + i] = mesh.push(
-                [wx, s, wz],
-                [-dx / l, 1.0 / l, -dz / l],
+                c,
+                [nrm[0] / l, nrm[1] / l, nrm[2] / l],
                 [hit.dir[0] * hit.speed, hit.dir[1] * hit.speed, hit.speed, hit.foam],
             );
         }

@@ -1336,3 +1336,18 @@ tinted, refracted sideways by the strands and a falling wobble — only what lie
 open into gaps (α 0.08: wet rock), streaks next to the strands stay denser (0.85), white strands opaque. The sky is
 reflected on the sheet (Fresnel) and a sheen slides down the strands (5 m/s). Colours unchanged (the water's own).
 **Evidence.** docs/shots/g5/stage17_fluid_sheet.png (teest fall, three views | plateau fall); motion only live.
+
+## ADR-078 Falls arc and sway; foam rises into a mound (accepted, 2026-11-23)
+**Context.** User: "the shape should also move; ideally instead of dropping down 90° it forms a nice natural curve.
+I also wonder what it would look like for the foam to be volumetric."
+**Decision.** (1) Arc: on the falling face each surface sample is pushed out along the flow by
+`2 m/s · √(2·drop/g)` (the parabola of water leaving the lip; ~1 m out at the foot of a 2.5 m fall), offset and
+direction Gaussian-smoothed over ~1 m (raw per-sample values folded the sheet like cloth); normals from the displaced
+grid. The sheet now leaves the lip in a curve with a hollow behind it. (2) Motion: in the vertex shader falling sheets
+sway in and out (slow noise travelling down, ±0.18 m, plus a small fast ripple); motion vectors use the displaced
+position a frame earlier. (3) Foam mound: flat pool water with foam rises into a churning lumpy mound (two drifting
+noise octaves, up to ~0.65 m × foam²), normals by finite differences — a displaced surface, not a true volume; faded
+in only on flat water (lifting the sheet's bottom row tore spikes).
+**Not yet.** Small white shards remain where the sheet meets the pool; the lip edge is still sawtoothed; a true
+volumetric foam (raymarched density or billboard clumps) would be its own pass.
+**Evidence.** docs/shots/g5/stage18_arc_and_mound.png (teest fall front | side (curve + hollow) | close | wide).
