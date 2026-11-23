@@ -41,9 +41,10 @@ const CLEAR_PATH: f32 = 1.8;
 // Water depth (m) of the white rim along banks, rocks and stems.
 const RIM_DEPTH: f32 = 0.06;
 const F0: f32 = 0.02;
-// Falling sheets (user references): saturated blue body and light-blue streaks (linear).
-const FALL_BLUE: vec3<f32> = vec3(0.008, 0.26, 0.5);
-const FALL_LIGHT: vec3<f32> = vec3(0.2, 0.62, 0.82);
+// Falling sheets use the water's own colours (user: "the colour of the already made water"): the body between the
+// shallow and deep tones, streaks a lighter shallow tone.
+const FALL_BLUE: vec3<f32> = (SHALLOW + DEEP) * 0.5;
+const FALL_LIGHT: vec3<f32> = SHALLOW * 1.6;
 // Reflections are kept but toned down (stylised, not a mirror).
 const REFL_SCALE: f32 = 0.6;
 // Glint roughness (GGX alpha): a broad soft highlight on rippled water, not a pinpoint.
@@ -407,7 +408,7 @@ fn fs(i: VsOut) -> FsOut {
         // a few flecks where the foam has decayed downstream.
         let cover = mix(clamp(pow(foam_amt, 0.9) * 1.05, 0.0, 1.0), 0.47, fall);
         let thr = 1.0 - cover;
-        // Falling sheet (user references, ADR-075): three tones — saturated blue, light-blue streaks just below the
+        // Falling sheet (ADR-075/076): three tones in the water's own colours — body, lighter streaks just below the
         // white strands, white strands.
         let sheet = mix(FALL_BLUE, FALL_LIGHT, smoothstep(thr - 0.13, thr - 0.11, st)) * in_light * 1.15;
         color = mix(color, sheet, fall);

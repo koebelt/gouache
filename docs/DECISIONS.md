@@ -1321,3 +1321,10 @@ the level fell > 0.6 m within 2 m and the water is no longer steep (plunge pool)
 the face); carried downhill as before. (3) Falling sheet: saturated blue body, light-blue streaks just below the white
 strands, white strands (~47 % coverage), lit like the water; ponds keep the natural colour.
 **Evidence.** docs/shots/g5/stage16_fall_style.png (teest fall from three angles incl. above the lip | plateau fall).
+
+## ADR-076 Waterfalls in the water's own colours (accepted, 2026-11-23)
+**Context.** User on ADR-075: "not blue! the colour of the already made water!"
+**Decision.** The falling sheet's body is the mean of the water's shallow and deep tones and its streaks a lighter
+shallow tone (`FALL_BLUE`/`FALL_LIGHT` derived from `SHALLOW`/`DEEP`), so falls match ponds and streams; the
+three-tone structure, white strands and foam at the foot are unchanged. Evidence docs/shots/g5/stage16_fall_style.png
+(updated).
