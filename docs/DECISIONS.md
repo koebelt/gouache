@@ -1713,3 +1713,31 @@ presses a shallow dimple into calm water.
 **Cost.** g5_pond_low 1080p: water 9.86 → 10.37 ms, G-buffer 0.84 → 0.87 ms.
 **Evidence.** docs/shots/g5/stage30_plant_wind.png (close pond: calm t=0 | gust t=1.6 | cursor push at t=0;
 calm t=4 | gust t=6 | g5_pond_low before).
+
+## ADR-094 G5 cost pass: cheaper water shading and water rebuilds, same pixels (accepted, 2026-11-24)
+**Context.** User, after G5: assess what the new content costs and optimise it while keeping the looks. Measured
+(1080p, M5 Pro, wall p50, `--steady`): the water pass was the largest single cost of every G5 view, 3-5 ms wall
+(base vs a variant that discards every water fragment); vertices and raster ≈ 0 (drawing nothing ≈ discarding all).
+Its `water` timestamp (8.6-9.9 ms) overstates it: it reads 5-6 ms with nothing drawn, the pass starting while the
+lighting compute still runs. Ablations (shader variants via `GOUACHE_SHADERS`): ripple normals 0.6-1.0 ms (central
+differences: 16-32 noise lookups), SDF reflection fallback 0.4-0.8 (mostly shading the hit), flecks 0.4-0.6 (computed
+on still water too, where they are masked off), still-water extras 0.1-0.5, one shader for four kinds 0.6
+(the surface's pixels held the fall/clump/debris paths' registers; those pixels ran the surface's ripples first).
+CPU: a water rebuild on the user's 15-body scene took 47 ms (main thread, every frame an edit reaches a body), 32 ms
+of it the boundary blend's blur.
+**Decision.** Only changes that leave the image as it was: (1) value noise with an analytic gradient (`vnoise3_d`,
+common.wgsl): ripple and gust slopes take one lookup per octave instead of four; (2) rim, fleck and foam-lump noise
+evaluated only where they can show (rim: water shallower than RIM_DEPTH × 1.3; flecks: on a current, calm, fine
+footprint; lumps: where white is drawn); (3) one pipeline and fragment entry per kind (`fs`, `fs_clump`,
+`fs_debris`, `fs_fall`) over one explicit bind group layout (derived layouts are exclusive to their pipeline);
+`set_water` groups the triangles by kind, kinds in the mesh's order (surface, clumps, debris, falls) and triangles in
+their order within a kind; the splash pipeline shares the layout and bind group; (4) the level blur reads compact
+level/body arrays and runs its rows in parallel (rayon, already a workspace dependency; each output reads only the
+previous pass: schedule-independent, the same arithmetic in the same order).
+**Not done (would change the look; for the user):** cheaper SDF-hit shading (4-tap normal, fewer probes), a
+lower-resolution reflection, skipping the reflection where it is faint (the Fresnel floor F0 × 0.6 × bands keeps it
+≥ 0.5 % everywhere, so there is no free threshold), rebuilding water off the main thread (one frame of latency).
+**Result.** Shots identical (golden ΔE max 2 on all seven G5 bookmarks, as between two shots of the same build);
+water meshes bit-identical (hash of vertices + indices on seven scenes). Wall p50 per view in docs/BENCH.md
+(G5 cost pass). Water rebuild: g2_base 46.7 → 20.1 ms, g5_wide 8.4 → 3.5 ms, g5_water 4.6 → 1.9 ms.
+**Evidence.** docs/shots/g5/perf_adr094_before_after.png (before | after: g5_pond_low, g5_wide, g5_falls).

@@ -176,3 +176,29 @@ Lighting pass (PCSS mask + denoise + shading): 7.85 → 2.32 ms close, 4.49 → 
 Per-pass wall A/B (stub one pass): GTAO trace 1.55 / 1.27, TAAU 1.6 / 0.8, PCSS mask 0.93 / 0.87, GI trace 1.0 / 0.6,
 shadow blur 0.58 / 0.51, AO blur 0.46, AO history 0.3, bloom / tonemap / lighting 0.25-0.5. Canopy (all draws) ≤ 0.2 ms
 at 50 % (ADR-055). Dynamic resolution (ADR-053) then holds 120 Hz in the editor by picking the scale.
+
+## G5 cost pass (ADR-094, 2026-11-24), 1080p, M5 Pro, wall p50 `--steady`, HEAD and new builds interleaved, min of 3
+Water is G5's largest cost: 3-5 ms wall at 1080p before this pass (shading only; vertices/raster ≈ 0). Read wall time:
+the `water` timestamp (8.6-9.9 ms) includes the tail of the lighting compute (5-6 ms with nothing drawn).
+| view | HEAD | ADR-094 |
+|---|---|---|
+| g5_pond | 11.90 | 10.56 (−1.34) |
+| g5_pond_low | 13.99 | 11.80 (−2.19) |
+| g5_falls | 12.21 | 10.54 (−1.67) |
+| g5_wide | 13.21 | 11.13 (−2.08) |
+g5_cascade / g5_river / g5_slope: a first A/B in the same session gave 10.86 → 10.07, 11.87 → 10.79, 10.49 → 10.01
+(min of 3, before the debris/fall draw-order fix, which does not change the work); the final run was invalidated by the
+machine dropping into a low-power state mid-run (every view ~40-110 ms, both builds). Water-off baseline
+(`GOUACHE_WATER=0`) still to measure.
+
+Per-feature water cost before the pass (ablation, wall): ripple normals 0.6-1.0, SDF reflection fallback 0.4-0.8 (hit
+shading ≈ 80 % of it), flecks 0.4-0.6, still-water extras 0.1-0.5, one shader for all kinds 0.6. After: the surface
+still costs ~1.6 ms (g5_pond) to ~3.2 ms (g5_wide, grazing), about half of it the reflection (SSR + SDF fallback).
+
+CPU water rebuild (`water_mesh`, every frame an edit reaches a body; bit-identical output):
+| scene | HEAD | ADR-094 |
+|---|---|---|
+| g2_base (15 bodies, 246k tris) | 46.7 ms | 20.1 ms |
+| g5_wide | 8.4 | 3.5 |
+| g5_water | 4.6 | 1.9 |
+g2_base after: blur ~5-8 ms (parallel), surface emit ~7.8, falls ~4.8.

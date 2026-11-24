@@ -1418,6 +1418,7 @@ dependencies = [
  "bytemuck",
  "glam 0.34.3",
  "gouache_math",
+ "rayon",
  "serde",
  "serde_json",
 ]

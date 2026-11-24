@@ -13,6 +13,7 @@
 use crate::brush::{DirtyRect, pond_bank, resample_path};
 use crate::terrain::Heightfield;
 use crate::water::WaterMesh;
+use rayon::prelude::*;
 
 /// Spacing of the course samples (m).
 pub const STEP: f32 = 0.5;
@@ -1130,18 +1131,30 @@ fn blur_levels_masked(
     let sig = 3.0 / cell;
     let reach = (2.0 * sig).ceil() as isize;
     let kernel: Vec<f32> = (0..=reach).map(|k| (-0.5 * (k as f32 / sig).powi(2)).exp()).collect();
+    // The blur reads only each sample's level and body: compact copies of those (a `WaterHit` is ~56 bytes, and
+    // copying and striding through the full samples took ~30 ms on a 15-body scene, ADR-094). Same arithmetic in
+    // the same order as on the full samples: bit-identical levels.
+    const DRY: u32 = u32::MAX;
+    let body: Vec<u32> = hits.iter().map(|c| c.map_or(DRY, |c| u32::from(c.body))).collect();
+    let mut level: Vec<f32> = hits.iter().map(|c| c.map_or(0.0, |c| c.surface)).collect();
+    let mut src = level.clone();
     // Horizontal, vertical, twice: close to an isotropic Gaussian, no axis-aligned creases.
     for round in 0..4 {
         let horizontal = round % 2 == 0;
-        let src: Vec<Option<WaterHit>> = hits.to_vec();
-        for j in 0..h {
-            for i in 0..w {
+        src.copy_from_slice(&level);
+        // Rows in parallel: every output reads only `src`, so the result does not depend on the schedule.
+        level.par_chunks_mut(w).enumerate().for_each(|(j, row)| {
+            for (i, out) in row.iter_mut().enumerate() {
                 let k = j * w + i;
                 if mask.is_some_and(|m| !m[k]) {
                     continue;
                 }
-                let Some(c) = src[k] else { continue };
-                let (mut sum, mut wsum) = (c.surface, 1.0f32);
+                let cb = body[k];
+                if cb == DRY {
+                    continue;
+                }
+                let cs = src[k];
+                let (mut sum, mut wsum) = (cs, 1.0f32);
                 for dir in [-1isize, 1] {
                     for (t, &kw) in kernel.iter().enumerate().skip(1) {
                         let o = dir * t as isize;
@@ -1154,8 +1167,11 @@ fn blur_levels_masked(
                             break;
                         }
                         let kk = jj as usize * w + ii as usize;
-                        let Some(v) = src[kk] else { break };
-                        if v.body != c.body && buried.is_some_and(|b| b[kk] || b[k]) {
+                        let vb = body[kk];
+                        if vb == DRY {
+                            break;
+                        }
+                        if vb != cb && buried.is_some_and(|b| b[kk] || b[k]) {
                             break;
                         }
                         // Samples far apart along the course are other passes of a stroke that doubles back: those
@@ -1163,18 +1179,22 @@ fn blur_levels_masked(
                         // Never across a fall: within a body any drop steeper than FALL_SLOPE; between bodies a join
                         // is blended, but not a level difference of more than 1 m (water above a cliff meeting water
                         // below it is a waterfall, not a join).
-                        let allow = FALL_SLOPE * t as f32 * cell + if v.body == c.body { 0.0 } else { 1.0 };
-                        if (v.surface - c.surface).abs() > allow {
+                        let allow = FALL_SLOPE * t as f32 * cell + if vb == cb { 0.0 } else { 1.0 };
+                        let vs = src[kk];
+                        if (vs - cs).abs() > allow {
                             break;
                         }
-                        sum += v.surface * kw;
+                        sum += vs * kw;
                         wsum += kw;
                     }
                 }
-                if let Some(hit) = hits[k].as_mut() {
-                    hit.surface = sum / wsum;
-                }
+                *out = sum / wsum;
             }
+        });
+    }
+    for (hit, &l) in hits.iter_mut().zip(&level) {
+        if let Some(hit) = hit.as_mut() {
+            hit.surface = l;
         }
     }
 }

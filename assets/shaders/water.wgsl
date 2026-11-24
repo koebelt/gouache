@@ -279,11 +279,13 @@ fn project(p: vec3<f32>, vp: mat4x4<f32>) -> vec3<f32> {
     return vec3(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5, c.w);
 }
 
-// Ripple height (m) at `xz`: four octaves of drifting, slowly evolving value noise, each octave rotated by an
-// irrational angle and scaled by a non-integer factor, so neither the lattice nor any wave train repeats (a sum of
-// sines tiled visibly, ADR-059). Octaves smaller than ~3 footprints fade out (no shimmer at distance).
-fn ripple_height(xz: vec2<f32>, t: f32, footprint: f32) -> f32 {
-    var h = 0.0;
+// Ripple slope (d height / dx, d height / dz) at `xz`. The height (m) is four octaves of drifting, slowly evolving
+// value noise, each octave rotated by an irrational angle and scaled by a non-integer factor, so neither the lattice
+// nor any wave train repeats (a sum of sines tiled visibly, ADR-059). Octaves smaller than ~3 footprints fade out (no
+// shimmer at distance). The slope comes from the noise's analytic gradient (ADR-094: one noise evaluation per
+// octave; central differences of the height took four).
+fn ripple_slope(xz: vec2<f32>, t: f32, footprint: f32) -> vec2<f32> {
+    var s = vec2(0.0);
     var freq = 0.9;
     var amp = 0.016;
     for (var i = 0u; i < 4u; i++) {
@@ -292,22 +294,15 @@ fn ripple_height(xz: vec2<f32>, t: f32, footprint: f32) -> f32 {
         let c = cos(ang);
         let sn = sin(ang);
         let q = vec2(c * xz.x - sn * xz.y, sn * xz.x + c * xz.y) * freq;
-        // Each octave drifts along its own direction and evolves in place (third noise axis).
         let drift = vec2(0.35, 0.12) * t * (0.6 + 0.25 * fi);
         let fade = 1.0 - smoothstep(0.12, 0.35, footprint * freq);
-        h += (vnoise3(vec3(q + drift, t * (0.25 + 0.1 * fi) + fi * 17.3)) - 0.5) * amp * fade;
+        let g = vnoise3_d(vec3(q + drift, t * (0.25 + 0.1 * fi) + fi * 17.3)).yz;
+        // Back through the rotation: d/dx = (c, s)·g, d/dz = (−s, c)·g.
+        s += vec2(c * g.x + sn * g.y, c * g.y - sn * g.x) * (freq * amp * fade);
         freq *= 2.13;
         amp *= 0.5;
     }
-    return h;
-}
-
-// Ripple slope (d height / dx, d height / dz) by central differences.
-fn ripple_slope(xz: vec2<f32>, t: f32, footprint: f32) -> vec2<f32> {
-    let e = 0.02;
-    let hx = ripple_height(xz + vec2(e, 0.0), t, footprint) - ripple_height(xz - vec2(e, 0.0), t, footprint);
-    let hz = ripple_height(xz + vec2(0.0, e), t, footprint) - ripple_height(xz - vec2(0.0, e), t, footprint);
-    return vec2(hx, hz) / (2.0 * e);
+    return s;
 }
 
 // Ripple slope on moving water (ADR-060): the pattern is carried along the flow by two layers that restart half a
@@ -378,10 +373,6 @@ fn ripple_rings(xz: vec2<f32>, t: f32, footprint: f32) -> vec3<f32> {
 // Gust patches ("cat's paws", ADR-093): where a wind wave (grass_common.wgsl, the same bands that sweep the meadow)
 // passes over calm water, fine ripples roughen the surface and run downwind with it. Returns [slope x, slope z,
 // amount]; zero in a lull, so calm stretches cost one wave lookup.
-fn gust_height(q: vec2<f32>, t: f32) -> f32 {
-    return vnoise3(vec3(q * vec2(9.0, 5.0), t * 0.9)) * 0.65 + vnoise3(vec3(q * vec2(19.0, 11.0) + 3.7, t * 1.4)) * 0.35;
-}
-
 fn gust_slope(xz: vec2<f32>, t: f32, footprint: f32) -> vec3<f32> {
     let strength = gu.wind.z;
     if (strength < 0.02) { return vec3(0.0); }
@@ -394,11 +385,14 @@ fn gust_slope(xz: vec2<f32>, t: f32, footprint: f32) -> vec3<f32> {
     let perp = vec2(-dir.y, dir.x);
     // Crests run across the wind (noise squeezed along it), carried downwind at ~1.2 m/s.
     let q = vec2(dot(xz, dir) - t * 1.2, dot(xz, perp));
-    let e = 0.01;
-    let ha = gust_height(q + vec2(e, 0.0), t) - gust_height(q - vec2(e, 0.0), t);
-    let hb = gust_height(q + vec2(0.0, e), t) - gust_height(q - vec2(0.0, e), t);
+    // Gradient of the gust height (0.65 × noise(q × (9, 5)) + 0.35 × noise(q × (19, 11) + 3.7), evolving in t) in the
+    // wind frame, analytic (ADR-094).
+    let g1 = vnoise3_d(vec3(q * vec2(9.0, 5.0), t * 0.9)).yz;
+    let g2 = vnoise3_d(vec3(q * vec2(19.0, 11.0) + 3.7, t * 1.4)).yz;
+    let ga = 0.65 * 9.0 * g1.x + 0.35 * 19.0 * g2.x;
+    let gb = 0.65 * 5.0 * g1.y + 0.35 * 11.0 * g2.y;
     // Back from the wind frame to world xz; heights of ~4 mm.
-    let s = (dir * ha + perp * hb) / (2.0 * e) * 0.006 * amount * fade;
+    let s = (dir * ga + perp * gb) * 0.006 * amount * fade;
     return vec3(s, amount * fade);
 }
 
@@ -755,24 +749,113 @@ fn shade_fall(i: VsOut, nb: vec3<f32>, v: vec3<f32>, noise: f32, ground_d: f32, 
     var o: FsOut;
     // Fades in over the river at the start of its run-in (flow.w).
     o.color = vec4(col, i.flow.w);
-    let cu = vec2(i.cur.x / i.cur.w * 0.5 + 0.5, 0.5 - i.cur.y / i.cur.w * 0.5);
-    let pu = vec2(i.prev.x / i.prev.w * 0.5 + 0.5, 0.5 - i.prev.y / i.prev.w * 0.5);
-    o.motion = vec4(pu - cu, 0.0, 0.0);
+    o.motion = water_motion(i);
     return o;
 }
 
+// Each kind has its own pipeline and entry point (ADR-094): the surface's ripples, rings and gusts are not paid by
+// fall, clump and debris pixels, and those paths' registers are not held by every surface pixel. `WaterGpu` draws
+// the kinds in the mesh's order: surface, clumps, debris, falls.
+
+// Hidden by the opaque scene (manual depth test, reversed Z: larger is nearer; the bank hides the plane), or an
+// analysis view of the ground under the water (indirect, AO, shadow).
+fn hidden(i: VsOut, ground_d: f32) -> bool {
+    let dbg = frame.debug.x;
+    return ground_d > i.clip.z || dbg == 1u || dbg == 2u || dbg == 3u;
+}
+
+// Screen-space motion of a water fragment (its own: TAA reprojects the water, not the ground under it).
+fn water_motion(i: VsOut) -> vec4<f32> {
+    let cu = vec2(i.cur.x / i.cur.w * 0.5 + 0.5, 0.5 - i.cur.y / i.cur.w * 0.5);
+    let pu = vec2(i.prev.x / i.prev.w * 0.5 + 0.5, 0.5 - i.prev.y / i.prev.w * 0.5);
+    return vec4(pu - cu, 0.0, 0.0);
+}
+
+fn frag_noise(i: VsOut) -> f32 {
+    return ign(i.clip.xy + f32(u32(frame.jitter.z) % 64u) * 5.588238);
+}
+
+fn sun_radiance() -> vec3<f32> {
+    return sky[9].rgb * frame.sun_color.rgb * frame.sun_color.w;
+}
+
+// Floating leaf or petal (ADR-086): cut to its outline (a leaf narrows to both tips, a petal is round), a darker
+// midrib on leaves, lit like the water's surface.
+@fragment
+fn fs_debris(i: VsOut) -> FsOut {
+    if (hidden(i, textureLoad(t_depth, vec2<i32>(i.clip.xy), 0))) { discard; }
+    let q = i.flow.xy;
+    let petal = i.aux.w > 0.5;
+    if (petal) {
+        if (dot(q, q) > 1.0) { discard; }
+    } else {
+        // Pointed at both ends, widest a little toward the stem.
+        if (abs(q.x) > pow(max(1.0 - q.y * q.y, 0.0), 1.2) * (1.0 - 0.25 * q.y)) { discard; }
+    }
+    let p = i.world;
+    let sun = frame.sun_dir.xyz;
+    let sun_rad = sun_radiance();
+    var shd: array<vec4<f32>, 9>;
+    for (var k = 0u; k < 9u; k++) { shd[k] = sky[k]; }
+    let amb_d = sh9_irradiance(shd, vec3(0.0, 1.0, 0.0)) * frame.params.w * frame.sun_color.w * frame.ambient_tint.rgb;
+    let vis_d = surface_sun(p + vec3(0.0, 0.02, 0.0), frag_noise(i));
+    let rib = select(1.0 - 0.3 * exp(-pow(q.x / 0.08, 2.0)), 1.0, petal);
+    var cd = i.aux.rgb * rib * (amb_d + sun_rad / PI * max(sun.y, 0.0) * vis_d + fill_light(frame, vec3(0.0, 1.0,
+        0.0)));
+    let dbg = frame.debug.x;
+    if (dbg == 0u || dbg == 5u) { cd = apply_haze(cd, p, sun, sun_rad); }
+    var od: FsOut;
+    od.color = vec4(cd, 1.0);
+    od.motion = water_motion(i);
+    return od;
+}
+
+@fragment
+fn fs_fall(i: VsOut) -> FsOut {
+    let ground_d = textureLoad(t_depth, vec2<i32>(i.clip.xy), 0);
+    if (hidden(i, ground_d)) { discard; }
+    let v = normalize(frame.camera_pos.xyz - i.world);
+    return shade_fall(i, normalize(i.normal), v, frag_noise(i), ground_d, frame.sun_dir.xyz, sun_radiance());
+}
+
+// Foam clumps (ADR-079): solid white lumps, wrap-lit with soft cel steps, darker toward their underside and the
+// water (occlusion), cool in shade.
+@fragment
+fn fs_clump(i: VsOut) -> FsOut {
+    if (hidden(i, textureLoad(t_depth, vec2<i32>(i.clip.xy), 0))) { discard; }
+    let p = i.world;
+    let t = frame.params2.w;
+    let n_geo = normalize(i.normal);
+    let sun = frame.sun_dir.xyz;
+    let sun_rad = sun_radiance();
+    var shc: array<vec4<f32>, 9>;
+    for (var k = 0u; k < 9u; k++) { shc[k] = sky[k]; }
+    let amb = sh9_irradiance(shc, n_geo) * frame.params.w * frame.sun_color.w * frame.ambient_tint.rgb;
+    let vis_c = surface_sun(p + n_geo * 0.05, frag_noise(i));
+    let wrap = max((dot(n_geo, sun) + 0.45) / 1.45, 0.0);
+    let cel = mix(0.55, 1.0, smoothstep(0.35, 0.55, wrap));
+    let occl = mix(0.55, 1.0, smoothstep(-0.6, 0.5, n_geo.y));
+    let lump = vnoise3(p * 3.0 + vec3(0.0, -t * 0.7, 0.0));
+    var cc = vec3(0.93, 0.96, 0.97) * (sun_rad / PI * cel * vis_c + amb * 1.4 + fill_light(frame, n_geo)) * occl
+        * mix(0.88, 1.0, smoothstep(0.4, 0.6, lump));
+    let dbg = frame.debug.x;
+    if (dbg == 0u || dbg == 5u) { cc = apply_haze(cc, p, sun, sun_rad); }
+    var oc: FsOut;
+    oc.color = vec4(cc, 1.0);
+    oc.motion = water_motion(i);
+    return oc;
+}
+
+// The water surface: ponds, rivers, chutes and the foam at the foot of falls.
 @fragment
 fn fs(i: VsOut) -> FsOut {
     let px = vec2<i32>(i.clip.xy);
     let res = vec2<i32>(frame.resolution.xy);
     // Derivatives first (uniform control flow, before any discard).
     let footprint = max(length(fwidth(i.world.xz)), 1e-4);
-    // Manual depth test against the opaque scene (reversed Z: larger is nearer); the bank hides the plane.
     let ground_d = textureLoad(t_depth, px, 0);
-    if (ground_d > i.clip.z) { discard; }
-    // Analysis views: the ground under the water (indirect, AO, shadow) or the water normal.
+    if (hidden(i, ground_d)) { discard; }
     let dbg = frame.debug.x;
-    if (dbg == 1u || dbg == 2u || dbg == 3u) { discard; }
 
     let p = i.world;
     let to_eye = frame.camera_pos.xyz - p;
@@ -793,67 +876,14 @@ fn fs(i: VsOut) -> FsOut {
     if (lull > 0.001) { gust = gust_slope(p.xz, t, footprint) * lull; }
     let slope = flowing_slope(p.xz, i.flow.xy, speed, t, footprint) * (1.0 - smoothstep(0.3, 0.7, steep)) + rings.xy
         + gust.xy + cursor_slope(p.xz) * lull;
-    // Ripple normals flatten toward grazing views (a real surface's slopes hide each other there).
     // Ripples tilt the surface normal in its own frame (up on ponds; tilted on rapids and falls).
     let tx = normalize(vec3(1.0, 0.0, 0.0) - n_geo * n_geo.x);
     let tz = cross(tx, n_geo);
     let n = normalize(n_geo - tx * slope.x - tz * slope.y);
-    let noise = ign(i.clip.xy + f32(u32(frame.jitter.z) % 64u) * 5.588238);
+    let noise = frag_noise(i);
     let sun = frame.sun_dir.xyz;
-    let sun_rad = sky[9].rgb * frame.sun_color.rgb * frame.sun_color.w;
+    let sun_rad = sun_radiance();
 
-    if (i.extra.y >= 4.0) {
-        // Floating leaf or petal: cut to its outline (a leaf narrows to both tips, a petal is round), a darker
-        // midrib on leaves, lit like the water's surface.
-        let q = i.flow.xy;
-        let petal = i.aux.w > 0.5;
-        if (petal) {
-            if (dot(q, q) > 1.0) { discard; }
-        } else {
-            // Pointed at both ends, widest a little toward the stem.
-            if (abs(q.x) > pow(max(1.0 - q.y * q.y, 0.0), 1.2) * (1.0 - 0.25 * q.y)) { discard; }
-        }
-        var shd: array<vec4<f32>, 9>;
-        for (var k = 0u; k < 9u; k++) { shd[k] = sky[k]; }
-        let amb_d = sh9_irradiance(shd, vec3(0.0, 1.0, 0.0)) * frame.params.w * frame.sun_color.w
-            * frame.ambient_tint.rgb;
-        let vis_d = surface_sun(p + vec3(0.0, 0.02, 0.0), noise);
-        let rib = select(1.0 - 0.3 * exp(-pow(q.x / 0.08, 2.0)), 1.0, petal);
-        var cd = i.aux.rgb * rib * (amb_d + sun_rad / PI * max(sun.y, 0.0) * vis_d + fill_light(frame, vec3(0.0, 1.0,
-            0.0)));
-        if (dbg == 0u || dbg == 5u) { cd = apply_haze(cd, p, sun, sun_rad); }
-        var od: FsOut;
-        od.color = vec4(cd, 1.0);
-        let cu = vec2(i.cur.x / i.cur.w * 0.5 + 0.5, 0.5 - i.cur.y / i.cur.w * 0.5);
-        let pu = vec2(i.prev.x / i.prev.w * 0.5 + 0.5, 0.5 - i.prev.y / i.prev.w * 0.5);
-        od.motion = vec4(pu - cu, 0.0, 0.0);
-        return od;
-    }
-    if (i.extra.y > 0.5 && i.extra.y < 1.5) {
-        return shade_fall(i, n_geo, v, noise, ground_d, sun, sun_rad);
-    }
-
-    // ---- Foam clumps (ADR-079): solid white lumps, wrap-lit with soft cel steps, darker toward their underside and
-    // the water (occlusion), cool in shade.
-    if (i.extra.y >= 2.0 && i.extra.y < 3.0) {
-        var shc: array<vec4<f32>, 9>;
-        for (var k = 0u; k < 9u; k++) { shc[k] = sky[k]; }
-        let amb = sh9_irradiance(shc, n_geo) * frame.params.w * frame.sun_color.w * frame.ambient_tint.rgb;
-        let vis_c = surface_sun(p + n_geo * 0.05, noise);
-        let wrap = max((dot(n_geo, sun) + 0.45) / 1.45, 0.0);
-        let cel = mix(0.55, 1.0, smoothstep(0.35, 0.55, wrap));
-        let occl = mix(0.55, 1.0, smoothstep(-0.6, 0.5, n_geo.y));
-        let lump = vnoise3(p * 3.0 + vec3(0.0, -t * 0.7, 0.0));
-        var cc = vec3(0.93, 0.96, 0.97) * (sun_rad / PI * cel * vis_c + amb * 1.4 + fill_light(frame, n_geo))
-            * occl * mix(0.88, 1.0, smoothstep(0.4, 0.6, lump));
-        if (dbg == 0u || dbg == 5u) { cc = apply_haze(cc, p, sun, sun_rad); }
-        var oc: FsOut;
-        oc.color = vec4(cc, 1.0);
-        let cu = vec2(i.cur.x / i.cur.w * 0.5 + 0.5, 0.5 - i.cur.y / i.cur.w * 0.5);
-        let pu = vec2(i.prev.x / i.prev.w * 0.5 + 0.5, 0.5 - i.prev.y / i.prev.w * 0.5);
-        oc.motion = vec4(pu - cu, 0.0, 0.0);
-        return oc;
-    }
     var out_alpha = 1.0;
 
     // ---- Refraction: the ground below, along the (bent) view ray.
@@ -945,22 +975,27 @@ fn fs(i: VsOut) -> FsOut {
         + fill_light(frame, n_geo);
     let white = vec3(0.92, 0.95, 0.96) * foam_light;
     // Rim: a band of water shallower than RIM_DEPTH, its inner edge broken by drifting noise.
-    let rim_n = vnoise3(vec3(p.xz * 2.6, t * 0.35)) * 0.6 + vnoise3(vec3(p.xz * 7.0, t * 0.6)) * 0.4;
-    // Wide swings (0.1-1.3 ×) so the rim pinches out in places instead of a continuous band.
-    let rim_edge = RIM_DEPTH * max(1.6 * rim_n - 0.3, 0.0);
     // Not on sloping or falling water (ADR-075): there the ground right behind a pixel (the cliff edge seen past the
     // lip) says nothing about depth, and the rim lit the top of every fall depending on the camera.
     let calm = 1.0 - smoothstep(0.02, 0.08, steep);
-    var w = (1.0 - smoothstep(rim_edge - 0.008, rim_edge + 0.008, depth_v)) * calm;
-    // Flecks: sparse specks, denser near the rim.
-    let near_rim = 1.0 - smoothstep(RIM_DEPTH, RIM_DEPTH * 5.0, depth_v);
-    let fleck_n = flecks(p.xz, i.flow.xy, speed, t);
-    // Only on a current (user: no flecks on still water, ADR-086).
-    let on_current = smoothstep(0.15, 0.45, speed);
-    // Streaks cover more water than dots: a little sparser on a fast current.
-    let fleck_thr = mix(0.8, 0.68, near_rim) + min(speed, 1.5) * 0.03;
-    w = max(w, smoothstep(fleck_thr, fleck_thr + 0.01, fleck_n) * (1.0 - smoothstep(0.08, 0.3, footprint)) * calm
-        * on_current);
+    // Each white layer is evaluated only where it can show (ADR-094: most water pixels pay for none of them).
+    var w = 0.0;
+    // The rim edge never lies deeper than RIM_DEPTH × 1.3 (+ its 8 mm smoothing).
+    if (calm > 0.0 && depth_v < RIM_DEPTH * 1.3 + 0.008) {
+        let rim_n = vnoise3(vec3(p.xz * 2.6, t * 0.35)) * 0.6 + vnoise3(vec3(p.xz * 7.0, t * 0.6)) * 0.4;
+        // Wide swings (0.1-1.3 ×) so the rim pinches out in places instead of a continuous band.
+        let rim_edge = RIM_DEPTH * max(1.6 * rim_n - 0.3, 0.0);
+        w = (1.0 - smoothstep(rim_edge - 0.008, rim_edge + 0.008, depth_v)) * calm;
+    }
+    // Flecks: sparse specks, denser near the rim; only on a current (user: no flecks on still water, ADR-086).
+    let fleck_w = smoothstep(0.15, 0.45, speed) * (1.0 - smoothstep(0.08, 0.3, footprint)) * calm;
+    if (fleck_w > 0.0) {
+        let near_rim = 1.0 - smoothstep(RIM_DEPTH, RIM_DEPTH * 5.0, depth_v);
+        let fleck_n = flecks(p.xz, i.flow.xy, speed, t);
+        // Streaks cover more water than dots: a little sparser on a fast current.
+        let fleck_thr = mix(0.8, 0.68, near_rim) + min(speed, 1.5) * 0.03;
+        w = max(w, smoothstep(fleck_thr, fleck_thr + 0.01, fleck_n) * fleck_w);
+    }
     // Whitewater (ADR-060/061): strands on falls, a solid foam mass at their foot, flecks drifting downstream.
     let foam_amt = clamp(max(i.flow.w, smoothstep(0.35, 0.8, steep)), 0.0, 1.0);
     if (foam_amt > 0.0) {
@@ -998,11 +1033,13 @@ fn fs(i: VsOut) -> FsOut {
         w = max(w, smoothstep(thr, thr + 0.025, st));
     }
     // Lumpy shading on the foam (soft cel steps), so a foam mass reads as churned water, not a flat sheet.
-    let lump = vnoise3(p * 2.2 + vec3(0.0, -t * 0.8, 0.0)) * 0.6 + vnoise3(p * 5.1) * 0.4;
-    let white_lit = white * mix(0.8, 1.0, smoothstep(0.42, 0.58, lump));
     let wf = clamp(w, 0.0, 1.0) * f32(ground_ok || foam_amt > 0.0);
-    color = mix(color, white_lit, wf);
-    out_alpha = mix(out_alpha, 1.0, wf);
+    if (wf > 0.0) {
+        let lump = vnoise3(p * 2.2 + vec3(0.0, -t * 0.8, 0.0)) * 0.6 + vnoise3(p * 5.1) * 0.4;
+        let white_lit = white * mix(0.8, 1.0, smoothstep(0.42, 0.58, lump));
+        color = mix(color, white_lit, wf);
+        out_alpha = mix(out_alpha, 1.0, wf);
+    }
 
     if (dbg == 0u || dbg == 5u) {
         color = apply_haze(color, p, sun, sun_rad);
@@ -1011,8 +1048,6 @@ fn fs(i: VsOut) -> FsOut {
     }
     var o: FsOut;
     o.color = vec4(color, out_alpha);
-    let cu = vec2(i.cur.x / i.cur.w * 0.5 + 0.5, 0.5 - i.cur.y / i.cur.w * 0.5);
-    let pu = vec2(i.prev.x / i.prev.w * 0.5 + 0.5, 0.5 - i.prev.y / i.prev.w * 0.5);
-    o.motion = vec4(pu - cu, 0.0, 0.0);
+    o.motion = water_motion(i);
     return o;
 }

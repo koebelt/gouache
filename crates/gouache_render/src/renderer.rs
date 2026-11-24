@@ -199,8 +199,9 @@ struct Pipelines {
     grass_push: wgpu::ComputePipeline,
     /// Wind lines over the tonemapped image (ADR-021).
     wind_lines: wgpu::RenderPipeline,
-    /// Water surface over the lit image (ADR-058).
-    water: wgpu::RenderPipeline,
+    /// Water over the lit image (ADR-058), one pipeline per kind (ADR-094): surface, foam clumps, debris, fall
+    /// bodies ([`WATER_KINDS`]).
+    water: [wgpu::RenderPipeline; WATER_KINDS],
     /// Fall splashes (ADR-084): drops blended over the water, no depth or motion writes.
     splash: wgpu::RenderPipeline,
     gi_update: wgpu::ComputePipeline,
@@ -567,11 +568,26 @@ impl TreeGpu {
 }
 
 /// GPU resources of the trees (ADR-032).
+/// Water kinds with their own pipeline (ADR-094), in the mesh's draw order: surface, foam clumps, debris, fall bodies
+/// (`water_body::bodies_mesh`: the translucent chutes first, bodies blended last).
+const WATER_KINDS: usize = 4;
+
+/// Pipeline slot of a water vertex's `kind` (`WaterMesh::extra[1]`; splashes are drawn from the overlay).
+fn water_kind(kind: f32) -> usize {
+    match kind {
+        k if k < 0.5 => 0,
+        k if k < 1.5 => 3,
+        k if k < 3.0 => 1,
+        _ => 2,
+    }
+}
+
 /// Water surface buffers (ADR-058).
 struct WaterGpu {
     vbuf: wgpu::Buffer,
+    /// Triangles grouped by kind (each group in the mesh's order), drawn per kind.
     ibuf: wgpu::Buffer,
-    count: u32,
+    ranges: [std::ops::Range<u32>; WATER_KINDS],
     /// Splash quads (`WaterMesh::overlay`), drawn with the splash pipeline.
     overlay: Option<(wgpu::Buffer, u32)>,
 }
@@ -1379,109 +1395,126 @@ impl Renderer {
             cache: None,
         });
         let wm = lib.module(d, "water.wgsl")?;
-        let water = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        // One explicit layout for every water pipeline (ADR-094): the kinds share a bind group (derived layouts are
+        // exclusive to their pipeline). Bindings as in water.wgsl.
+        let water_layout = {
+            use wgpu::{BindingType as B, TextureSampleType as T, TextureViewDimension as V};
+            let tex =
+                |sample_type, view_dimension| B::Texture { sample_type, view_dimension, multisampled: false };
+            let float = T::Float { filterable: true };
+            let uniform = B::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            };
+            let storage = B::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            };
+            let types = [
+                uniform,
+                tex(T::Depth, V::D2),
+                tex(float, V::D2),
+                tex(float, V::D2),
+                tex(float, V::D3),
+                tex(float, V::D3),
+                B::Sampler(wgpu::SamplerBindingType::Filtering),
+                tex(T::Depth, V::D2),
+                B::Sampler(wgpu::SamplerBindingType::Comparison),
+                storage,
+                storage,
+                uniform,
+                tex(float, V::D2),
+            ];
+            let entries: Vec<wgpu::BindGroupLayoutEntry> = types
+                .into_iter()
+                .enumerate()
+                .map(|(i, ty)| wgpu::BindGroupLayoutEntry {
+                    binding: i as u32,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty,
+                    count: None,
+                })
+                .collect();
+            d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("water"),
+                entries: &entries,
+            })
+        };
+        let water_pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("water"),
-            layout: None,
-            vertex: wgpu::VertexState {
-                module: &wm,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                // Position, normal, flow ([dir × speed xz, speed, foam]), extra ([fall progress, kind]), aux (fall
-                // bodies, ADR-080); `WaterMesh::interleaved`.
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: 64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![
-                        0 => Float32x3,
-                        1 => Float32x3,
-                        2 => Float32x4,
-                        3 => Float32x2,
-                        4 => Float32x4
-                    ],
-                })],
-            },
-            primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
-            // Depth-tested in the shader against the opaque scene (it also reads that depth); its own layers sort in
-            // the water depth (reversed Z).
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Greater),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &wm,
-                entry_point: Some("fs"),
-                compilation_options: Default::default(),
-                targets: &[
-                    Some(wgpu::ColorTargetState {
-                        format: HDR,
-                        // Chutes are translucent over what is behind them (ADR-079); fall bodies composite what
-                        // they refract themselves (ADR-080) and write alpha 1.
-                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    }),
-                    Some(wgpu::ColorTargetState {
-                        format: GB_MOTION,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    }),
-                ],
-            }),
-            multiview_mask: None,
-            cache: None,
+            bind_group_layouts: &[Some(&water_layout)],
+            immediate_size: 0,
         });
-        let splash = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("splash"),
-            layout: None,
-            vertex: wgpu::VertexState {
-                module: &wm,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: 64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![
-                        0 => Float32x3,
-                        1 => Float32x3,
-                        2 => Float32x4,
-                        3 => Float32x2,
-                        4 => Float32x4
+        // `splash`: drops blended over the water, hidden by water in front of them (a fall body), never hiding anything
+        // themselves (no depth or motion writes). The others write the water depth (their layers sort among
+        // themselves, reversed Z) and their motion; chutes are translucent over what is behind them (ADR-079), fall
+        // bodies composite what they refract themselves (ADR-080).
+        let water_pipe = |label: &str, fs: &str, splash: bool| {
+            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&water_pl),
+                vertex: wgpu::VertexState {
+                    module: &wm,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    // Position, normal, flow ([dir × speed xz, speed, foam]), extra ([fall progress, kind]), aux
+                    // (fall bodies, ADR-080); `WaterMesh::interleaved`.
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: 64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![
+                            0 => Float32x3,
+                            1 => Float32x3,
+                            2 => Float32x4,
+                            3 => Float32x2,
+                            4 => Float32x4
+                        ],
+                    })],
+                },
+                primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+                // Depth-tested in the shader against the opaque scene (it also reads that depth).
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(!splash),
+                    depth_compare: Some(wgpu::CompareFunction::Greater),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &wm,
+                    entry_point: Some(fs),
+                    compilation_options: Default::default(),
+                    targets: &[
+                        Some(wgpu::ColorTargetState {
+                            format: HDR,
+                            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        }),
+                        Some(wgpu::ColorTargetState {
+                            format: GB_MOTION,
+                            blend: None,
+                            write_mask: if splash {
+                                wgpu::ColorWrites::empty()
+                            } else {
+                                wgpu::ColorWrites::ALL
+                            },
+                        }),
                     ],
-                })],
-            },
-            primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
-            // Hidden by water in front of it (a fall body), never hides anything itself.
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::Greater),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &wm,
-                entry_point: Some("fs_splash"),
-                compilation_options: Default::default(),
-                targets: &[
-                    Some(wgpu::ColorTargetState {
-                        format: HDR,
-                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    }),
-                    Some(wgpu::ColorTargetState {
-                        format: GB_MOTION,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::empty(),
-                    }),
-                ],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let water = [
+            water_pipe("water", "fs", false),
+            water_pipe("water_clump", "fs_clump", false),
+            water_pipe("water_debris", "fs_debris", false),
+            water_pipe("water_fall", "fs_fall", false),
+        ];
+        let splash = water_pipe("splash", "fs_splash", true);
         let cm = lib.module(d, "canopy.wgsl")?;
         let canopy = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("canopy"),
@@ -2413,9 +2446,21 @@ impl Renderer {
             contents: bytemuck::cast_slice(&mesh.interleaved()),
             usage: wgpu::BufferUsages::VERTEX,
         });
+        // Group the triangles by kind, keeping their order within a kind and the kinds in the mesh's order (blending:
+        // a fall body still lands on the surface it starts on).
+        let mut groups: [Vec<u32>; WATER_KINDS] = Default::default();
+        for t in mesh.indices.as_chunks::<3>().0 {
+            groups[water_kind(mesh.extra[t[0] as usize][1])].extend_from_slice(t);
+        }
+        let mut ranges: [std::ops::Range<u32>; WATER_KINDS] = Default::default();
+        let mut start = 0;
+        for (r, g) in ranges.iter_mut().zip(&groups) {
+            *r = start..start + g.len() as u32;
+            start = r.end;
+        }
         let ibuf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("water_indices"),
-            contents: bytemuck::cast_slice(&mesh.indices),
+            contents: bytemuck::cast_slice(&groups.concat()),
             usage: wgpu::BufferUsages::INDEX,
         });
         let overlay = (!mesh.overlay.is_empty()).then(|| {
@@ -2426,7 +2471,7 @@ impl Renderer {
             });
             (b, mesh.overlay.len() as u32)
         });
-        self.water = Some(WaterGpu { vbuf, ibuf, count: mesh.indices.len() as u32, overlay });
+        self.water = Some(WaterGpu { vbuf, ibuf, ranges, overlay });
     }
 
     /// Brush cursor ring drawn on surfaces: (world x, z, radius), or `None` to hide it.
@@ -3814,7 +3859,7 @@ impl Renderer {
             let tv = wgpu::BindingResource::TextureView;
             let bg = self.bind(
                 d,
-                &self.pipes.water.get_bind_group_layout(0),
+                &self.pipes.water[0].get_bind_group_layout(0),
                 &[
                     self.uniforms.as_entire_binding(),
                     tv(&t.depth),
@@ -3854,31 +3899,19 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            p.set_pipeline(&self.pipes.water);
             p.set_bind_group(0, &bg, &[]);
             p.set_vertex_buffer(0, wg.vbuf.slice(..));
             p.set_index_buffer(wg.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-            p.draw_indexed(0..wg.count, 0, 0..1);
-            // Splashes last, blended over the water (ADR-084). They use only these bindings (11/12: the wind, ADR-093).
+            // One pipeline per kind (ADR-094), in the mesh's order: surface, clumps, debris, falls.
+            for (pipe, range) in self.pipes.water.iter().zip(&wg.ranges) {
+                if !range.is_empty() {
+                    p.set_pipeline(pipe);
+                    p.draw_indexed(range.clone(), 0, 0..1);
+                }
+            }
+            // Splashes last, blended over the water (ADR-084); same layout and bind group.
             if let Some((ob, oc)) = &wg.overlay {
-                let tv = wgpu::BindingResource::TextureView;
-                let entries = [
-                    (0, self.uniforms.as_entire_binding()),
-                    (1, tv(&t.depth)),
-                    (7, tv(&self.shadow_view)),
-                    (8, wgpu::BindingResource::Sampler(&self.s_shadow)),
-                    (9, self.sky_buf.as_entire_binding()),
-                    (11, self.canopy_uniforms.as_entire_binding()),
-                    (12, tv(self.push_view())),
-                ]
-                .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource });
-                let mbg = d.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("splash"),
-                    layout: &self.pipes.splash.get_bind_group_layout(0),
-                    entries: &entries,
-                });
                 p.set_pipeline(&self.pipes.splash);
-                p.set_bind_group(0, &mbg, &[]);
                 p.set_index_buffer(ob.slice(..), wgpu::IndexFormat::Uint32);
                 p.draw_indexed(0..*oc, 0, 0..1);
             }

@@ -94,6 +94,37 @@ fn vnoise3(p: vec3<f32>) -> f32 {
     return mix(mix(x00, x10, u.y), mix(x01, x11, u.y), u.z);
 }
 
+// `vnoise3` and its gradient in one evaluation: [value, d/dx, d/dy, d/dz] (the same 8 lattice hashes; four central
+// differences cost 32).
+fn vnoise3_d(p: vec3<f32>) -> vec4<f32> {
+    let i = vec3<i32>(floor(p));
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let du = 6.0 * f * (1.0 - f);
+    let a = rhash(i);
+    let b = rhash(i + vec3(1, 0, 0));
+    let c = rhash(i + vec3(0, 1, 0));
+    let d = rhash(i + vec3(1, 1, 0));
+    let e = rhash(i + vec3(0, 0, 1));
+    let g = rhash(i + vec3(1, 0, 1));
+    let h = rhash(i + vec3(0, 1, 1));
+    let k = rhash(i + vec3(1, 1, 1));
+    let k1 = b - a;
+    let k2 = c - a;
+    let k3 = e - a;
+    let k4 = a - b - c + d;
+    let k5 = a - c - e + h;
+    let k6 = a - b - e + g;
+    let k7 = -a + b + c - d + e - g - h + k;
+    let v = a + k1 * u.x + k2 * u.y + k3 * u.z + k4 * u.x * u.y + k5 * u.y * u.z + k6 * u.z * u.x
+        + k7 * u.x * u.y * u.z;
+    let grad = du * vec3(
+        k1 + k4 * u.y + k6 * u.z + k7 * u.y * u.z,
+        k2 + k5 * u.z + k4 * u.x + k7 * u.z * u.x,
+        k3 + k6 * u.x + k5 * u.y + k7 * u.x * u.y);
+    return vec4(v, grad);
+}
+
 // Interleaved gradient noise (Jimenez) for spatial dithering.
 fn ign(p: vec2<f32>) -> f32 {
     return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
