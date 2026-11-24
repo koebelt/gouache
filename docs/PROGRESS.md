@@ -1,6 +1,6 @@
 # Progress
 
-_Last updated: 2026-11-24 (G5 cost pass, ADR-094)._ Resume: read this, then DECISIONS.md and LOOKDEV.md.
+_Last updated: 2026-11-24 (G6 waived, nature approved, buildings start: ADR-095)._ Resume: read this, then DECISIONS.md and LOOKDEV.md.
 
 ## Current phase: PHASE 1A — G2 terrain & brushes (G1 approved and tagged `g1`, 2026-11-17)
 
@@ -97,6 +97,8 @@ _Last updated: 2026-11-24 (G5 cost pass, ADR-094)._ Resume: read this, then DECI
 - Next: clouds, fireflies/lit windows, lavender-white morning mist, re-bench (3 new uniforms, sky-only star cost).
 
 ### Next
+0. **PHASE 1B starts: G7 wall tool** (MASTER_SPEC §G7). G6 waived by the user, nature G1-G5 approved, tags `g5`
+   `g6` (ADR-095). Birds and drifting leaves moved to G10; next whole-frame check is G9 (USER STOP).
 1. G2 done (tag g2; docs/LOOKDEV_G2.md "G2 pass"): 87 s scripted sculpt, landforms read, SSGI contour lines fixed
    (G1 shifts ΔE 1.4: wrong bounce removed), critic 3/2.5/1/3. Carried to G3: grass palette vs the noon reference,
    fine ground detail, grass over rock feet; open nits: dotted seam at a wall foot, ramp end lip, cliff banding.

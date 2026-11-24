@@ -1764,3 +1764,14 @@ their weight is exactly 0: ripple octaves past the first fully faded one, rings 
 max 2 (converged stills), stability report identical. Water cost 1080p 0.8-2.0 ms (was 1.0-3.0), 50 % scale 0.42-0.99
 ms on every G5 view (docs/BENCH.md). Not done (look): a texture noise (ALU was shown not to be the limit), fewer
 octaves, half-resolution water. Evidence: docs/shots/g5/perf_adr094_am2_halfres_reflections.png (before | after).
+
+## ADR-095 G6 nature hero shot waived; nature approved, buildings start (accepted, 2026-11-24)
+**Context.** MASTER_SPEC §G6 asks for a nature-only glade built with the editor tools, matched against refs 03/01/02,
+then a USER STOP before any building work. The user reviewed and approved each nature gate as it landed (G1-G5:
+terrain and rocks, meadow and flowers, trees and seasons, water and falls, their cost passes) and declared G5 done.
+**Decision (user: "g6 is kindof useless, u already validated everything").** G6 is waived as a separate gate; nature
+(G1-G5) is approved and Phase 1B (buildings, G7) starts. Tags `g5` and `g6` mark this point.
+**Consequences.** Ambient life from G6's list: butterflies, bees and ducks were already out of scope (ADR-093 and
+earlier); birds and drifting leaves move to G10 ("polish ambient life"). The whole-frame nature matches against refs
+03/01/02 are not run now; G9's full hero shot (ref 01 rebuilt with buildings, USER STOP) is the next whole-frame check.
+Open nature items stay in PROGRESS Known issues / Next and are picked up when they block a building view.
