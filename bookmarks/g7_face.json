@@ -1,0 +1,17 @@
+{
+ "name": "g7_face",
+ "scene": "scenes/g7_walls.json",
+ "camera": {
+  "eye": [
+   5.2,
+   0.75,
+   9.35
+  ],
+  "target": [
+   6.1,
+   0.55,
+   7.2
+  ],
+  "fov_y_deg": 45.0
+ }
+}

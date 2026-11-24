@@ -63,3 +63,12 @@ over a path and a slope, and a straight 1 m wall); bookmarks `g7_wall`, `g7_wall
   horizontal only) over bricks and mortar. Kept ours: a unique shape per brick (the original shares one mesh with
   orientation variants). Not yet: wedge arch stones and per-pixel arch/foundation clipping (with arches), the far
   LOD box + SDF march (instancing pass).
+- iter08 (user: "the chamfers are the way to go but the current look is not it"; docs/shots/g7/iter08_g7_wall_low.png,
+  iter08_g7_wall_close.png, iter08_g7_face.png). What was off at face distance: each chamfer was cut on a fixed grid,
+  so it split into two facets with a crease; the "worn arris" lift painted flat stripes; the wall face was one plane;
+  the joints showed a mortar band. → blocks are now real chamfered solids (clean room BRICK_SHAPE §8.1): each face is
+  a flat polygon inset by its four chamfers, one strip per edge whose width wanders over four control widths
+  (1-3.6 cm, ≤ a third of the half-size), a facet at each corner; 14 % of corners chipped (the three chamfers
+  widen to 2.5-4.5 cm there); ~150 triangles per block. A quarter of the blocks stand proud or sit back 1-3 cm;
+  mortar darker (0.66, 0.52, 0.44) and set behind the deepest face (a block set back 3 cm had vanished behind the
+  mortar: fixed; test `every_course_is_covered_without_holes`). Chamfer facets 4 % lighter only.

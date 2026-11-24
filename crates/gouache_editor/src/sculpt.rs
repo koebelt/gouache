@@ -1720,6 +1720,33 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "timing; run with --ignored --nocapture"]
+    fn timing_of_drawing_a_long_wall() {
+        let mut s = sculptor();
+        s.set_tool(Tool::Wall);
+        let (a, b) = (Vec2::new(-15.0, 0.0), Vec2::new(15.0, 5.0));
+        s.wall_begin(a, false);
+        let (mut drag, mut take) = (0.0, 0.0);
+        let n = 120;
+        for i in 1..=n {
+            let t = std::time::Instant::now();
+            s.wall_drag(a.lerp(b, i as f32 / n as f32));
+            drag += t.elapsed().as_secs_f64();
+            s.tick(1.0 / 60.0);
+            let t = std::time::Instant::now();
+            let m = s.take_walls();
+            take += t.elapsed().as_secs_f64();
+            std::hint::black_box(m);
+        }
+        s.wall_end();
+        println!(
+            "30 m wall drawn in {n} frames: drag {:.2} ms/frame, take {:.2} ms/frame",
+            drag * 1e3 / n as f64,
+            take * 1e3 / n as f64
+        );
+    }
+
+    #[test]
     fn walls_draw_continue_erase_and_undo() {
         let mut s = sculptor();
         s.set_tool(Tool::Wall);

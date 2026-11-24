@@ -1854,3 +1854,10 @@ together). Editor: fully grown brick meshes are cached per brick and copied whil
 are re-meshed each frame. 10 m wall: mesh 4.7 ms uncached (11.8 ms before the per-grid-point/corner-bulge
 rewrite). Not done: shared instanced brick mesh + GPU deformation and the far-LOD SDF march (a later instancing
 pass), arch wedges/clipping (with arches).
+**Amendment 5 (2026-11-25, user: chamfers right, look not yet): blocks as chamfered solids.** Each block is built as a
+polyhedron — six flat inset faces, twelve variable-width chamfer strips (four control widths per edge), eight corner
+facets, occasional chipped corners — instead of a grid pulled onto chamfer planes (which creased every chamfer into
+two facets). A quarter of blocks jut or sit back 1-3 cm; mortar darker and behind the deepest face. Editor wall view:
+live/static split per brick — moving bricks re-meshed each frame, settled bricks join the live mesh from the cache
+until 96 gather or all is still, then the static mesh is rebuilt once. Editor smoke with the wall tool 25 → 16.8
+ms/frame (terrain brush 14 ms); 10 m wall meshes in 4.2 ms uncached.

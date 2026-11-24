@@ -33,7 +33,7 @@ const OVERLAP: f32 = 0.004;
 /// How far the mortar sits back from the brick faces (m).
 const MORTAR_INSET: f32 = 0.008;
 /// Mortar colour (sRGB): pale warm lime.
-const MORTAR_COLOR: [f32; 3] = [0.8, 0.66, 0.56];
+const MORTAR_COLOR: [f32; 3] = [0.66, 0.52, 0.44];
 /// Amplitude of the course seam wave (m).
 const WAVE_AMP: f32 = 0.022;
 /// How far the bottom course reaches below the lowest ground under a brick (m).
@@ -270,7 +270,7 @@ pub fn wall_bricks(wall: &WallIntent, ground: &dyn Fn(f32, f32) -> f32) -> Optio
                 let r = h01(hash_u32(h ^ 6));
                 let side = if h01(hash_u32(h ^ 7)) < 0.5 { -1.0 } else { 1.0 };
                 let jut =
-                    if r < 0.1 { side * (0.012 + 0.02 * h01(hash_u32(h ^ 8))) } else { (r - 0.55) * 0.012 };
+                    if r < 0.25 { side * (0.01 + 0.022 * h01(hash_u32(h ^ 8))) } else { (r - 0.6) * 0.014 };
                 let half = Vec3::new(
                     0.5 * chord.length().max(0.5 * (ub - ua)) + 0.5 * OVERLAP
                         - 0.5 * GAP * h01(hash_u32(h ^ 9)),
@@ -295,11 +295,11 @@ pub fn wall_bricks(wall: &WallIntent, ground: &dyn Fn(f32, f32) -> f32) -> Optio
                 let down = if k == 0 { 0.0 } else { reach };
                 let mortar = (
                     Vec3::new(0.5 * (right - left), 0.5 * (up - down), -jut),
-                    // Behind the thinnest, most set-back brick face (depth ×0.93, 7 mm recess, 8 mm corner nudge).
+                    // Behind the thinnest, most set-back brick face (depth ×0.93, up to 3.2 cm recess, 5 mm skew).
                     Vec3::new(
                         half.x + 0.5 * (left + right),
                         half.y + 0.5 * (up + down),
-                        0.5 * thick * 0.93 - 0.015 - MORTAR_INSET,
+                        0.5 * thick * 0.93 - 0.037 - MORTAR_INSET,
                     ),
                 );
                 let mortar = if crown { (Vec3::ZERO, Vec3::ZERO) } else { mortar };
@@ -352,118 +352,171 @@ fn brick_color(h: u32) -> [f32; 3] {
     std::array::from_fn(|i| ((c[i] + (PALE_COLOR[i] - c[i]) * pale) * v).clamp(0.0, 1.0))
 }
 
-/// Grid stations along one face axis (local, -half..half): dense near the edges (the chamfers and chips are cut
-/// there), one in the middle (face unevenness).
-fn stations(half: f32) -> Vec<f32> {
-    let mut v = Vec::with_capacity(7);
-    for e in EDGE_STATIONS {
-        if e < half * 0.45 {
-            v.push(-half + e);
-        }
-    }
-    v.push(0.0);
-    for e in EDGE_STATIONS.iter().rev() {
-        if *e < half * 0.45 {
-            v.push(half - e);
-        }
-    }
-    v
+/// Control points of a chamfer along its edge (widths at both ends and evenly between).
+const CHAMFER_CTRL: usize = 4;
+
+/// A hand-dressed block (clean room BRICK_SHAPE §2, §8.1) in the brick's frame: a box whose six flat faces are inset
+/// by the chamfers, one chamfer strip per edge whose width wanders between `CHAMFER_CTRL` control widths along the
+/// edge (up to a third of the smaller half-size), a small facet at each corner; a chipped corner widens the three
+/// chamfers that meet there. Then skewed by per-corner nudges. Every facet is flat.
+struct BlockShape {
+    half: [f32; 3],
+    /// Chamfer widths per edge (edges indexed by `edge_index`) at its control points, from the negative end of the
+    /// edge's running axis to the positive end.
+    width: [[f32; CHAMFER_CTRL]; 12],
+    corner: [Vec3; 8],
 }
 
-/// Distances from a box edge at which grid stations sit (m).
-const EDGE_STATIONS: [f32; 3] = [0.0, 0.014, 0.04];
-
-/// Hand-cut block shape in the brick's frame (before shear, growth and rotation): a box whose twelve edges are
-/// chamfered by a depth that wanders along each edge, a few corners knocked off, the outline skewed by per-corner
-/// nudges and the faces gently uneven.
-struct BlockShape {
-    half: Vec3,
-    /// Chamfer depth at both ends of each edge: edges indexed by (axis pair, sign a, sign b).
-    chamfer: [[f32; 3]; 12],
-    /// Chipped corners: depth per corner (0 = intact).
-    chip: [f32; 8],
-    corner: [Vec3; 8],
+/// Index of the edge between face (a, sa) and face (b, sb), a < b; it runs along the third axis.
+fn edge_index(a: usize, sa: f32, b: usize, sb: f32) -> usize {
+    let pair = match (a, b) {
+        (0, 1) => 0,
+        (0, 2) => 1,
+        _ => 2,
+    };
+    pair * 4 + usize::from(sa > 0.0) * 2 + usize::from(sb > 0.0)
 }
 
 impl BlockShape {
     fn new(b: &Brick) -> Self {
         let r = |k: u32| h01(hash_u32(b.seed ^ k.wrapping_mul(0x2545_f491)));
-        let chamfer = std::array::from_fn(|e| {
-            let k = 0x100 + e as u32;
-            std::array::from_fn(|c| 0.008 + 0.032 * r(k * 3 + c as u32).powi(2))
-        });
-        let chip = std::array::from_fn(|c| {
-            let k = 0x200 + 2 * c as u32;
-            if r(k) < 0.28 { 0.025 + 0.035 * r(k + 1) } else { 0.0 }
-        });
+        let half = [b.half.x, b.half.y, b.half.z];
+        let mut width = [[0.0; CHAMFER_CTRL]; 12];
+        for (pair, (a, bb)) in [(0usize, 1usize), (0, 2), (1, 2)].into_iter().enumerate() {
+            let cap = 0.33 * half[a].min(half[bb]);
+            for k in 0..4 {
+                let e = pair * 4 + k;
+                for (c, w) in width[e].iter_mut().enumerate() {
+                    let v = r(0x100 + (e * CHAMFER_CTRL + c) as u32);
+                    *w = (0.01 + 0.026 * v * v).min(cap);
+                }
+            }
+        }
+        // Chipped corners: the three chamfers meeting there are cut much wider at that end.
+        for c in 0..8u32 {
+            if r(0x200 + 2 * c) >= 0.14 {
+                continue;
+            }
+            let s = [c & 1, c >> 1 & 1, c >> 2 & 1].map(|v| if v == 1 { 1.0f32 } else { -1.0 });
+            let chip = 0.025 + 0.02 * r(0x201 + 2 * c);
+            for (a, bb, run) in [(0usize, 1usize, 2usize), (0, 2, 1), (1, 2, 0)] {
+                let e = edge_index(a, s[a], bb, s[bb]);
+                let end = if s[run] > 0.0 { CHAMFER_CTRL - 1 } else { 0 };
+                let cap = 0.4 * half[a].min(half[bb]);
+                width[e][end] = width[e][end].max(chip.min(cap));
+            }
+        }
         let corner = std::array::from_fn(|c| {
             let k = 0x300 + 3 * c as u32;
-            Vec3::new((r(k) - 0.5) * 0.04, (r(k + 1) - 0.5) * 0.03, (r(k + 2) - 0.5) * 0.012)
+            Vec3::new((r(k) - 0.5) * 0.03, (r(k + 1) - 0.5) * 0.024, (r(k + 2) - 0.5) * 0.01)
         });
-        Self { half: b.half, chamfer, chip, corner }
+        Self { half, width, corner }
     }
 
-    /// Deform a point of the sharp box (local) into the block.
-    fn shape(&self, mut p: Vec3) -> Vec3 {
+    /// Chamfer width of an edge at parameter t (0..1 along its running axis).
+    fn w(&self, e: usize, t: f32) -> f32 {
+        let x = t.clamp(0.0, 1.0) * (CHAMFER_CTRL - 1) as f32;
+        let i = (x as usize).min(CHAMFER_CTRL - 2);
+        let f = x - i as f32;
+        self.width[e][i] + (self.width[e][i + 1] - self.width[e][i]) * f
+    }
+
+    /// Width of the chamfer between faces (a, sa) and (b, sb) at the end where the running axis has sign `end`.
+    fn w_end(&self, a: usize, sa: f32, b: usize, sb: f32, end: f32) -> f32 {
+        let (a, sa, b, sb) = if a < b { (a, sa, b, sb) } else { (b, sb, a, sa) };
+        self.w(edge_index(a, sa, b, sb), if end > 0.0 { 1.0 } else { 0.0 })
+    }
+
+    /// Point of face (a, sa) on its side towards face (b, sb), at parameter t along the side.
+    fn side_point(&self, a: usize, sa: f32, b: usize, sb: f32, t: f32) -> [f32; 3] {
+        let c = 3 - a - b;
         let h = self.half;
-        let sgn = |v: f32| if v < 0.0 { -1.0 } else { 1.0 };
-        let axis = |v: Vec3, a: usize| [v.x, v.y, v.z][a];
-        let set = |v: &mut Vec3, a: usize, x: f32| match a {
-            0 => v.x = x,
-            1 => v.y = x,
-            _ => v.z = x,
-        };
-        // Edge chamfers: inside distance to the two faces of an edge summed below the depth → onto the chamfer
-        // plane (both faces' grids map the shared edge identically, so the block stays closed).
-        for (pi, (a, bx, c)) in [(0usize, 1usize, 2usize), (0, 2, 1), (1, 2, 0)].into_iter().enumerate() {
-            let (pa, pb) = (axis(p, a), axis(p, bx));
-            let (ha, hb, hc) = (axis(h, a), axis(h, bx), axis(h, c));
-            let (sa, sb) = (sgn(pa), sgn(pb));
-            let e = pi * 4 + usize::from(sa > 0.0) * 2 + usize::from(sb > 0.0);
-            let t = (axis(p, c) / hc.max(1e-4) * 0.5 + 0.5).clamp(0.0, 1.0);
-            // Three control widths along the edge (ends and middle), smoothly blended; never past a third of the
-            // smaller half-size.
-            let cw = self.chamfer[e];
-            let depth = if t < 0.5 {
-                cw[0] + (cw[1] - cw[0]) * smooth(t * 2.0)
-            } else {
-                cw[1] + (cw[2] - cw[1]) * smooth(t * 2.0 - 1.0)
-            }
-            .min(0.33 * ha.min(hb));
-            let (da, db) = (ha - pa.abs(), hb - pb.abs());
-            if da + db < depth {
-                let d = 0.5 * (depth - da - db);
-                set(&mut p, a, pa - sa * d);
-                set(&mut p, bx, pb - sb * d);
-            }
-        }
-        // Chipped corners: a flat facet across the corner.
-        let ci = usize::from(p.x > 0.0) | usize::from(p.y > 0.0) << 1 | usize::from(p.z > 0.0) << 2;
-        let chip = self.chip[ci];
-        if chip > 0.0 {
-            let d = h - p.abs();
-            let sum = d.x + d.y + d.z;
-            if sum < chip {
-                let k = (chip - sum) / 3.0;
-                p -= Vec3::new(sgn(p.x), sgn(p.y), sgn(p.z)) * k;
-            }
-        }
-        // Skewed outline: trilinear blend of the corner nudges.
+        let (lo, hi) = (-(h[c] - self.w_end(a, sa, c, -1.0, sb)), h[c] - self.w_end(a, sa, c, 1.0, sb));
+        let (ea, eb) = if a < b { (a, b) } else { (b, a) };
+        let (sea, seb) = if a < b { (sa, sb) } else { (sb, sa) };
+        let w = self.w(edge_index(ea, sea, eb, seb), t);
+        let mut p = [0.0; 3];
+        p[a] = sa * h[a];
+        p[b] = sb * (h[b] - w);
+        p[c] = lo + (hi - lo) * t;
+        p
+    }
+
+    /// Skew: trilinear blend of the corner nudges.
+    fn skew(&self, p: Vec3) -> Vec3 {
+        let h = Vec3::from(self.half);
         let f = (p / h * 0.5 + 0.5).clamp(Vec3::ZERO, Vec3::ONE);
         let cn = &self.corner;
         let lx = |a: Vec3, b: Vec3| a + (b - a) * f.x;
         let ly = |a: Vec3, b: Vec3| a + (b - a) * f.y;
         let z0 = ly(lx(cn[0], cn[1]), lx(cn[2], cn[3]));
         let z1 = ly(lx(cn[4], cn[5]), lx(cn[6], cn[7]));
-        p += z0 + (z1 - z0) * f.z;
-        p
+        p + z0 + (z1 - z0) * f.z
     }
-}
 
-/// Smoothstep.
-fn smooth(t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
+    /// The block's triangles (local, before skew), each with the outward direction of the part it belongs to and
+    /// whether it is a chamfer/corner facet.
+    fn triangles(&self) -> Vec<([[f32; 3]; 3], [f32; 3], bool)> {
+        let n = CHAMFER_CTRL;
+        let ts: Vec<f32> = (0..n).map(|k| k as f32 / (n - 1) as f32).collect();
+        let mut tris = Vec::with_capacity(160);
+        let signs = [-1.0f32, 1.0];
+        // Faces: a fan from the centre over the inset outline.
+        for a in 0..3 {
+            for sa in signs {
+                let (b, c) = ((a + 1) % 3, (a + 2) % 3);
+                let mut ring: Vec<[f32; 3]> = Vec::with_capacity(4 * n);
+                // Around the outline: side b+ (c rising), side c+ (b falling), side b- (c falling), side c- (b rising).
+                for &t in &ts[..n - 1] {
+                    ring.push(self.side_point(a, sa, b, 1.0, t));
+                }
+                for &t in ts[1..].iter().rev() {
+                    ring.push(self.side_point(a, sa, c, 1.0, t));
+                }
+                for &t in ts[1..].iter().rev() {
+                    ring.push(self.side_point(a, sa, b, -1.0, t));
+                }
+                for &t in &ts[..n - 1] {
+                    ring.push(self.side_point(a, sa, c, -1.0, t));
+                }
+                let mut centre = [0.0; 3];
+                centre[a] = sa * self.half[a];
+                let mut out = [0.0; 3];
+                out[a] = sa;
+                for k in 0..ring.len() {
+                    tris.push(([centre, ring[k], ring[(k + 1) % ring.len()]], out, false));
+                }
+            }
+        }
+        // Chamfer strips: between the two faces' sides along each edge.
+        for (a, b) in [(0usize, 1usize), (0, 2), (1, 2)] {
+            for sa in signs {
+                for sb in signs {
+                    let mut out = [0.0; 3];
+                    out[a] = sa;
+                    out[b] = sb;
+                    for k in 0..n - 1 {
+                        let p0 = self.side_point(a, sa, b, sb, ts[k]);
+                        let p1 = self.side_point(a, sa, b, sb, ts[k + 1]);
+                        let q0 = self.side_point(b, sb, a, sa, ts[k]);
+                        let q1 = self.side_point(b, sb, a, sa, ts[k + 1]);
+                        tris.push(([p0, p1, q1], out, true));
+                        tris.push(([p0, q1, q0], out, true));
+                    }
+                }
+            }
+        }
+        // Corner facets: the three faces' corner points.
+        for c in 0..8u32 {
+            let s = [c & 1, c >> 1 & 1, c >> 2 & 1].map(|v| if v == 1 { 1.0f32 } else { -1.0 });
+            let t = |v: f32| if v > 0.0 { 1.0 } else { 0.0 };
+            let pa = self.side_point(0, s[0], 1, s[1], t(s[2]));
+            let pb = self.side_point(1, s[1], 2, s[2], t(s[0]));
+            let pc = self.side_point(2, s[2], 0, s[0], t(s[1]));
+            tris.push(([pa, pb, pc], s, true));
+        }
+        tris
+    }
 }
 
 /// Period (m) and amplitude (m) of the wall bulge.
@@ -521,87 +574,62 @@ pub fn brick_mesh(b: &Brick, grow: f32, out: &mut MeshData) {
     }
     let half = b.half;
     let shape = BlockShape::new(b);
-    let faces: [(Vec3, Vec3, Vec3); 6] = [
-        (Vec3::X, Vec3::NEG_Z, Vec3::Y),
-        (Vec3::NEG_X, Vec3::Z, Vec3::Y),
-        (Vec3::Y, Vec3::X, Vec3::NEG_Z),
-        (Vec3::NEG_Y, Vec3::X, Vec3::Z),
-        (Vec3::Z, Vec3::X, Vec3::Y),
-        (Vec3::NEG_Z, Vec3::NEG_X, Vec3::Y),
-    ];
     // Spring-in: scale about the bottom of the brick (it rises out of the course below).
     let foot = Vec3::new(0.0, -half.y, 0.0);
     let mottle_seed = b.seed & 0xffff;
     let to_world = |l: Vec3| b.center + b.rot * (foot + (l - foot) * grow);
     let bulge = BulgeBox::new(b, &to_world);
-    let seam_ao = |n: Vec3| 1.0 - 0.3 * n.x.abs().max(-n.y).max(n.y * b.seam_top).clamp(0.0, 1.0);
-    for (n, u, v) in faces {
-        let hu = (u.abs() * half).element_sum();
-        let hv = (v.abs() * half).element_sum();
-        let hn = (n.abs() * half).element_sum();
-        let su = stations(hu);
-        let sv = stations(hv);
-        let w = su.len();
-        // Per grid point (shared by up to four facets): shaped and sheared local position, world position with
-        // the bulge, and the painted colour.
-        let mut loc = Vec::with_capacity(w * sv.len());
-        let mut pos = Vec::with_capacity(w * sv.len());
-        let mut col = Vec::with_capacity(w * sv.len());
-        let face_ao = seam_ao(n);
-        for &cv in &sv {
-            for &cu in &su {
-                let mut l = shape.shape(n * hn + u * cu + v * cv);
-                let fy = (l.y / half.y * 0.5 + 0.5).clamp(0.0, 1.0);
-                l.y += (b.shear[0] + (b.shear[1] - b.shear[0]) * fy) * l.x;
-                let p = to_world(l) + bulge.at(l);
-                // Painted mottling: soft blotches a hand across, warmer where darker.
-                let m = gouache_procgen::noise::fbm2(
-                    p.x * 1.3 + p.z * 1.1,
-                    p.y * 1.7 - p.z * 0.6,
-                    mottle_seed,
-                    2,
-                    2.2,
-                    0.5,
-                );
-                // Baked darkening: contact near the ground, and faces that look into the joints.
-                let ao = (0.6 + 0.4 * ((p.y - b.ground) / 0.6).clamp(0.0, 1.0).sqrt()) * face_ao;
-                col.push([
-                    b.color[0] * (1.0 + 0.07 * m),
-                    b.color[1] * (1.0 + 0.16 * m),
-                    b.color[2] * (1.0 + 0.24 * m),
-                    ao,
-                ]);
-                loc.push(l);
-                pos.push(p);
-            }
+    let local = |p: [f32; 3]| {
+        let mut l = shape.skew(Vec3::from(p));
+        let fy = (l.y / half.y * 0.5 + 0.5).clamp(0.0, 1.0);
+        l.y += (b.shear[0] + (b.shear[1] - b.shear[0]) * fy) * l.x;
+        l
+    };
+    for (tri, dir, bevel) in shape.triangles() {
+        let l = tri.map(local);
+        let mut nrm = (l[1] - l[0]).cross(l[2] - l[0]);
+        if nrm.length_squared() < 1e-14 {
+            continue;
         }
-        // Flat-shaded facets (clean room BRICK_SHAPE §2): one quad per grid cell with its own normal, so each chamfer
-        // facet catches the light; chamfer facets (normal off the face axis) are a touch lighter — worn arrises.
-        for j in 0..sv.len() - 1 {
-            for i in 0..w - 1 {
-                let k = [j * w + i, j * w + i + 1, (j + 1) * w + i + 1, (j + 1) * w + i];
-                let cross = (loc[k[2]] - loc[k[0]]).cross(loc[k[3]] - loc[k[1]]);
-                if cross.length_squared() < 1e-12 {
-                    continue;
-                }
-                let mut nrm = cross.normalize();
-                if nrm.dot(n) < 0.0 {
-                    nrm = -nrm;
-                }
-                let lift = if nrm.dot(n) < 0.985 { 1.06 } else { 1.0 };
-                let normal = (b.rot * nrm).to_array();
-                let base = out.vertices.len() as u32;
-                for &g in &k {
-                    let c = col[g];
-                    out.vertices.push(Vertex {
-                        pos: pos[g].to_array(),
-                        normal,
-                        color: [unorm8(c[0] * lift), unorm8(c[1] * lift), unorm8(c[2] * lift), unorm8(c[3])],
-                        params: [225, 0, 2, 0],
-                    });
-                }
-                out.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
-            }
+        let dir = Vec3::from(dir);
+        let flip = nrm.dot(dir) < 0.0;
+        if flip {
+            nrm = -nrm;
+        }
+        let nrm = nrm.normalize();
+        let normal = (b.rot * nrm).to_array();
+        // Baked darkening on faces that look into the joints (ends, bottoms; covered tops).
+        let face_ao = 1.0 - 0.3 * dir.x.abs().max(-dir.y).max(dir.y * b.seam_top).clamp(0.0, 1.0);
+        let lift = if bevel { 1.04 } else { 1.0 };
+        let base = out.vertices.len() as u32;
+        for p in l {
+            let w = to_world(p) + bulge.at(p);
+            // Painted mottling: soft blotches a hand across, warmer where darker.
+            let m = gouache_procgen::noise::fbm2(
+                w.x * 1.3 + w.z * 1.1,
+                w.y * 1.7 - w.z * 0.6,
+                mottle_seed,
+                2,
+                2.2,
+                0.5,
+            );
+            let ao = (0.6 + 0.4 * ((w.y - b.ground) / 0.6).clamp(0.0, 1.0).sqrt()) * face_ao;
+            out.vertices.push(Vertex {
+                pos: w.to_array(),
+                normal,
+                color: [
+                    unorm8(b.color[0] * (1.0 + 0.07 * m) * lift),
+                    unorm8(b.color[1] * (1.0 + 0.16 * m) * lift),
+                    unorm8(b.color[2] * (1.0 + 0.24 * m) * lift),
+                    unorm8(ao),
+                ],
+                params: [225, 0, 2, 0],
+            });
+        }
+        if flip {
+            out.indices.extend_from_slice(&[base, base + 2, base + 1]);
+        } else {
+            out.indices.extend_from_slice(&[base, base + 1, base + 2]);
         }
     }
     mortar_mesh(b, grow, out);
@@ -723,6 +751,28 @@ mod tests {
             b.len(),
             t.elapsed().as_secs_f64() * 50.0
         );
+    }
+
+    #[test]
+    fn every_course_is_covered_without_holes() {
+        let g = |_: f32, _: f32| 0.0;
+        for seed in 0..40u32 {
+            let mut w = straight(12.0);
+            w.seed = seed;
+            let b = wall_bricks(&w, &g).unwrap();
+            let crown = b.iter().map(|b| b.key.0).max().unwrap();
+            for k in 0..crown {
+                let mut spans: Vec<(f32, f32)> = b
+                    .iter()
+                    .filter(|b| b.key.0 == k)
+                    .map(|b| (b.center.x - b.half.x, b.center.x + b.half.x))
+                    .collect();
+                spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+                for p in spans.windows(2) {
+                    assert!(p[1].0 - p[0].1 < 0.02, "seed {seed} course {k}: hole {:?} -> {:?}", p[0], p[1]);
+                }
+            }
+        }
     }
 
     #[test]
