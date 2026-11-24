@@ -1846,3 +1846,11 @@ a sharp box on an edge-dense grid with per-edge wandering chamfers, occasional c
 slightly uneven faces, normals taken from the shaped grid (crisp facets, never razor edges); joints 1.1 cm; blocks
 0.33 × 0.25 m; peach palette with world-space painted mottling. 10 m wall: mesh 1.2 → 3.2 ms (still well inside a
 frame; only moving walls re-mesh). LOOKDEV_G7 iter06.
+**Amendment 4 (2026-11-25, clean room BRICK_SHAPE.md): brick shape and placement per the guide.** Flat-shaded
+facets with lighter chamfer facets; chamfer width from three control points per edge (≤ a third of the half-size);
+overlap 4 mm, joint ≤ 5 mm; minimum brick length 0.62 × brick (no slivers); chord orientation on curves; world-space
+horizontal bulge (period 3.2 m, ±2.5 cm) evaluated at each brick's corners and blended (bricks and mortar move
+together). Editor: fully grown brick meshes are cached per brick and copied while settled; only bricks in motion
+are re-meshed each frame. 10 m wall: mesh 4.7 ms uncached (11.8 ms before the per-grid-point/corner-bulge
+rewrite). Not done: shared instanced brick mesh + GPU deformation and the far-LOD SDF march (a later instancing
+pass), arch wedges/clipping (with arches).

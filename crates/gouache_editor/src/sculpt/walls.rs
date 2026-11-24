@@ -53,6 +53,9 @@ pub struct WallView {
     static_dirty: bool,
     /// Something changed since the last upload.
     dirty: bool,
+    /// Fully grown mesh of every brick, reused until the brick itself changes (a 10 m wall of hand-cut blocks takes
+    /// a few milliseconds to mesh; settled bricks are copied instead).
+    cache: BTreeMap<BrickKey, (Brick, MeshData)>,
 }
 
 /// Spring with a small overshoot (0 → 1 over about half a second at `SPRING_RATE`).
@@ -90,9 +93,22 @@ impl WallView {
                 }
             }
         }
+        self.cache.retain(|k, (b, _)| next.get(k).is_some_and(|l| l.brick == *b));
         self.alive = next;
         self.static_dirty = true;
         self.dirty = true;
+    }
+
+    /// The fully grown mesh of an alive brick (meshed once, then cached).
+    fn grown(&mut self, k: BrickKey) -> &MeshData {
+        let b = self.alive[&k].brick;
+        let e = self.cache.entry(k).or_insert_with(|| (b, MeshData::default()));
+        if e.0 != b || e.1.indices.is_empty() {
+            let mut m = MeshData::default();
+            brick_mesh(&b, 1.0, &mut m);
+            *e = (b, m);
+        }
+        &e.1
     }
 
     /// Whether anything is still moving.
@@ -111,11 +127,14 @@ impl WallView {
             self.alive.values().filter(|l| self.moving(l, now)).map(|l| l.wall).collect();
         let static_walls: BTreeSet<usize> =
             self.alive.values().map(|l| l.wall).filter(|w| !live_walls.contains(w)).collect();
+        // Settled bricks come from the cache; bricks in motion are meshed at their current growth.
         let mut static_out = None;
         if self.static_dirty || static_walls != self.static_walls {
             let mut m = MeshData::default();
-            for l in self.alive.values().filter(|l| static_walls.contains(&l.wall)) {
-                brick_mesh(&l.brick, 1.0, &mut m);
+            let keys: Vec<BrickKey> =
+                self.alive.iter().filter(|(_, l)| static_walls.contains(&l.wall)).map(|(k, _)| *k).collect();
+            for k in keys {
+                m.append(self.grown(k));
             }
             self.static_mesh = m;
             self.static_walls = static_walls;
@@ -123,8 +142,17 @@ impl WallView {
             static_out = Some(self.static_mesh.clone());
         }
         let mut live = MeshData::default();
-        for l in self.alive.values().filter(|l| live_walls.contains(&l.wall)) {
-            brick_mesh(&l.brick, self.grow(l, now), &mut live);
+        let live_bricks: Vec<(BrickKey, Brick, Option<f32>)> = self
+            .alive
+            .iter()
+            .filter(|(_, l)| live_walls.contains(&l.wall))
+            .map(|(k, l)| (*k, l.brick, self.moving(l, now).then(|| self.grow(l, now))))
+            .collect();
+        for (k, b, grow) in live_bricks {
+            match grow {
+                Some(g) => brick_mesh(&b, g, &mut live),
+                None => live.append(self.grown(k)),
+            }
         }
         for (b, d) in &self.dying {
             let t = ((now - d) / SHRINK_S).clamp(0.0, 1.0);

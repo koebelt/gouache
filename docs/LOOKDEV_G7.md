@@ -54,3 +54,12 @@ over a path and a slope, and a straight 1 m wall); bookmarks `g7_wall`, `g7_wall
   2.4 → 1.1 cm; blocks 0.30 → 0.33 m, courses 0.22 → 0.25 m, more length/height jitter; palette peach
   (0.90, 0.67, 0.55), mortar (0.80, 0.66, 0.56); painted mottling (world-space fBm, ±7/16/24 % r/g/b, warmer where
   darker). Open: mottling still faint at mid range; faces flatter than the reference's slight bulge.
+- iter07 (new clean-room guide docs/STUDY/CLEANROOM/BRICK_SHAPE.md; docs/shots/g7/iter07_g7_wall_low.png,
+  iter07_g7_wall_close.png). Applied: flat-shaded facets (one normal per facet, chamfer facets 6 % lighter — the
+  bright worn arris next to the dark joint); chamfer widths from three control points per edge, up to a third of the
+  smaller half-size; bricks stretched by a 4 mm overlap with a ≤ 5 mm joint (the joint is the V between chamfers,
+  mortar at its bottom); no slivers (a brick at least ~0.62 brick lengths, i.e. never much narrower than tall);
+  each brick straight along the chord of its span on curves; a coherent world-space bulge (period ~3 m, ±2.5 cm,
+  horizontal only) over bricks and mortar. Kept ours: a unique shape per brick (the original shares one mesh with
+  orientation variants). Not yet: wedge arch stones and per-pixel arch/foundation clipping (with arches), the far
+  LOD box + SDF march (instancing pass).

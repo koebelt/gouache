@@ -27,7 +27,9 @@ pub const COURSE_H: f32 = 0.25;
 /// Typical brick length along the wall (m).
 pub const BRICK_L: f32 = 0.33;
 /// Seam between bricks (m).
-const GAP: f32 = 0.011;
+const GAP: f32 = 0.005;
+/// Bricks are stretched this much past their span so neighbours never open a gap (clean room BRICK_SHAPE §3).
+const OVERLAP: f32 = 0.004;
 /// How far the mortar sits back from the brick faces (m).
 const MORTAR_INSET: f32 = 0.008;
 /// Mortar colour (sRGB): pale warm lime.
@@ -227,7 +229,8 @@ pub fn wall_bricks(wall: &WallIntent, ground: &dyn Fn(f32, f32) -> f32) -> Optio
     };
     let mut lay =
         |k: usize, a: f32, b: f32, y0: &dyn Fn(f32) -> f32, y1: &dyn Fn(f32) -> f32, crown: bool| {
-            let min_len = if crown { 0.6 * BRICK_L } else { 0.35 * BRICK_L };
+            // No slivers: a brick is never much narrower than it is tall (clean room BRICK_SHAPE §4).
+            let min_len = if crown { 0.6 * BRICK_L } else { 0.62 * BRICK_L };
             for (i, ua, ub) in course_spans(seed, k as u32, a, b, min_len) {
                 let h = hk(seed, k as u32, i, 0xb1c);
                 // Crenellations: merlons one or two bricks wide with one-brick gaps, the pattern shifting.
@@ -236,8 +239,12 @@ pub fn wall_bricks(wall: &WallIntent, ground: &dyn Fn(f32, f32) -> f32) -> Optio
                 }
                 let (sa, sb) = (ua - wall.s0, ub - wall.s0);
                 let sm = 0.5 * (sa + sb);
-                let (p, t) = curve.frame_at_length(sm);
-                let t = Vec3::new(t.x, 0.0, t.z).normalize_or(Vec3::X);
+                // Each brick is straight: centre half way along the curve, axis along the chord between its ends.
+                let (p, t_mid) = curve.frame_at_length(sm);
+                let (pa, _) = curve.frame_at_length(sa);
+                let (pb, _) = curve.frame_at_length(sb);
+                let chord = Vec3::new(pb.x - pa.x, 0.0, pb.z - pa.z);
+                let t = chord.normalize_or(Vec3::new(t_mid.x, 0.0, t_mid.z).normalize_or(Vec3::X));
                 let nrm = Vec3::new(-t.z, 0.0, t.x);
                 let um = 0.5 * (ua + ub);
                 let base = profile.base(sm);
@@ -265,7 +272,8 @@ pub fn wall_bricks(wall: &WallIntent, ground: &dyn Fn(f32, f32) -> f32) -> Optio
                 let jut =
                     if r < 0.1 { side * (0.012 + 0.02 * h01(hash_u32(h ^ 8))) } else { (r - 0.55) * 0.012 };
                 let half = Vec3::new(
-                    0.5 * (ub - ua) - 0.5 * GAP * (0.7 + 0.6 * h01(hash_u32(h ^ 9))),
+                    0.5 * chord.length().max(0.5 * (ub - ua)) + 0.5 * OVERLAP
+                        - 0.5 * GAP * h01(hash_u32(h ^ 9)),
                     0.5 * (top - bottom) - 0.5 * GAP,
                     0.5 * thick * (0.93 + 0.07 * h01(hash_u32(h ^ 10))),
                 )
@@ -363,7 +371,7 @@ fn stations(half: f32) -> Vec<f32> {
 }
 
 /// Distances from a box edge at which grid stations sit (m).
-const EDGE_STATIONS: [f32; 3] = [0.0, 0.012, 0.032];
+const EDGE_STATIONS: [f32; 3] = [0.0, 0.014, 0.04];
 
 /// Hand-cut block shape in the brick's frame (before shear, growth and rotation): a box whose twelve edges are
 /// chamfered by a depth that wanders along each edge, a few corners knocked off, the outline skewed by per-corner
@@ -371,19 +379,18 @@ const EDGE_STATIONS: [f32; 3] = [0.0, 0.012, 0.032];
 struct BlockShape {
     half: Vec3,
     /// Chamfer depth at both ends of each edge: edges indexed by (axis pair, sign a, sign b).
-    chamfer: [[f32; 2]; 12],
+    chamfer: [[f32; 3]; 12],
     /// Chipped corners: depth per corner (0 = intact).
     chip: [f32; 8],
     corner: [Vec3; 8],
-    seed: u32,
 }
 
 impl BlockShape {
     fn new(b: &Brick) -> Self {
         let r = |k: u32| h01(hash_u32(b.seed ^ k.wrapping_mul(0x2545_f491)));
         let chamfer = std::array::from_fn(|e| {
-            let k = 0x100 + 2 * e as u32;
-            [0.006 + 0.022 * r(k).powi(2), 0.006 + 0.022 * r(k + 1).powi(2)]
+            let k = 0x100 + e as u32;
+            std::array::from_fn(|c| 0.008 + 0.032 * r(k * 3 + c as u32).powi(2))
         });
         let chip = std::array::from_fn(|c| {
             let k = 0x200 + 2 * c as u32;
@@ -393,7 +400,7 @@ impl BlockShape {
             let k = 0x300 + 3 * c as u32;
             Vec3::new((r(k) - 0.5) * 0.04, (r(k + 1) - 0.5) * 0.03, (r(k + 2) - 0.5) * 0.012)
         });
-        Self { half: b.half, chamfer, chip, corner, seed: b.seed }
+        Self { half: b.half, chamfer, chip, corner }
     }
 
     /// Deform a point of the sharp box (local) into the block.
@@ -414,7 +421,15 @@ impl BlockShape {
             let (sa, sb) = (sgn(pa), sgn(pb));
             let e = pi * 4 + usize::from(sa > 0.0) * 2 + usize::from(sb > 0.0);
             let t = (axis(p, c) / hc.max(1e-4) * 0.5 + 0.5).clamp(0.0, 1.0);
-            let depth = self.chamfer[e][0] + (self.chamfer[e][1] - self.chamfer[e][0]) * t;
+            // Three control widths along the edge (ends and middle), smoothly blended; never past a third of the
+            // smaller half-size.
+            let cw = self.chamfer[e];
+            let depth = if t < 0.5 {
+                cw[0] + (cw[1] - cw[0]) * smooth(t * 2.0)
+            } else {
+                cw[1] + (cw[2] - cw[1]) * smooth(t * 2.0 - 1.0)
+            }
+            .min(0.33 * ha.min(hb));
             let (da, db) = (ha - pa.abs(), hb - pb.abs());
             if da + db < depth {
                 let d = 0.5 * (depth - da - db);
@@ -441,13 +456,61 @@ impl BlockShape {
         let z0 = ly(lx(cn[0], cn[1]), lx(cn[2], cn[3]));
         let z1 = ly(lx(cn[4], cn[5]), lx(cn[6], cn[7]));
         p += z0 + (z1 - z0) * f.z;
-        // Gently uneven faces: a few millimetres along the face, away from the edges.
-        let ph = h01(hash_u32(self.seed ^ 0x77)) * std::f32::consts::TAU;
-        let bump = 0.004 * (p.x * 17.0 + ph).sin() * (p.y * 13.0 - ph).cos();
-        let face = if (h.z - p.z.abs()) < 0.002 { sgn(p.z) } else { 0.0 };
-        let edge_fade = (((h.x - p.x.abs()) / 0.04).min((h.y - p.y.abs()) / 0.04)).clamp(0.0, 1.0);
-        p.z += face * bump * edge_fade;
         p
+    }
+}
+
+/// Smoothstep.
+fn smooth(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Period (m) and amplitude (m) of the wall bulge.
+const BULGE_PERIOD: f32 = 3.2;
+const BULGE_AMP: f32 = 0.025;
+
+/// Coherent wall bulge (clean room BRICK_SHAPE §5): a slow world-space noise moves every vertex of every brick
+/// (and the mortar) horizontally, so a long wall face breathes in and out across many bricks. A function of the
+/// world position only, so neighbouring bricks move together and never open a joint.
+fn bulge(w: Vec3) -> Vec3 {
+    let f = 1.0 / BULGE_PERIOD;
+    let (a, b) = (w.x * f + w.y * 0.37 * f, w.z * f - w.y * 0.23 * f);
+    let dx = gouache_procgen::noise::fbm2(a, b, 0xb01e, 2, 2.0, 0.5);
+    let dz = gouache_procgen::noise::fbm2(a + 17.3, b - 9.1, 0xb01f, 2, 2.0, 0.5);
+    w + Vec3::new(dx, 0.0, dz) * BULGE_AMP
+}
+
+/// The bulge over one brick: evaluated at the eight corners of its box (world) and blended trilinearly — the bulge
+/// varies over metres, so this matches the per-vertex value to well under a millimetre at a fraction of the cost.
+struct BulgeBox {
+    half: Vec3,
+    d: [Vec3; 8],
+}
+
+impl BulgeBox {
+    fn new(b: &Brick, to_world: &dyn Fn(Vec3) -> Vec3) -> Self {
+        let half = b.half;
+        let d = std::array::from_fn(|c| {
+            let l = Vec3::new(
+                if c & 1 == 0 { -half.x } else { half.x },
+                if c & 2 == 0 { -half.y } else { half.y },
+                if c & 4 == 0 { -half.z } else { half.z },
+            );
+            let w = to_world(l);
+            bulge(w) - w
+        });
+        Self { half, d }
+    }
+
+    fn at(&self, l: Vec3) -> Vec3 {
+        let f = (l / self.half * 0.5 + 0.5).clamp(Vec3::ZERO, Vec3::ONE);
+        let d = &self.d;
+        let lx = |a: Vec3, b: Vec3| a + (b - a) * f.x;
+        let ly = |a: Vec3, b: Vec3| a + (b - a) * f.y;
+        let z0 = ly(lx(d[0], d[1]), lx(d[2], d[3]));
+        let z1 = ly(lx(d[4], d[5]), lx(d[6], d[7]));
+        z0 + (z1 - z0) * f.z
     }
 }
 
@@ -469,6 +532,9 @@ pub fn brick_mesh(b: &Brick, grow: f32, out: &mut MeshData) {
     // Spring-in: scale about the bottom of the brick (it rises out of the course below).
     let foot = Vec3::new(0.0, -half.y, 0.0);
     let mottle_seed = b.seed & 0xffff;
+    let to_world = |l: Vec3| b.center + b.rot * (foot + (l - foot) * grow);
+    let bulge = BulgeBox::new(b, &to_world);
+    let seam_ao = |n: Vec3| 1.0 - 0.3 * n.x.abs().max(-n.y).max(n.y * b.seam_top).clamp(0.0, 1.0);
     for (n, u, v) in faces {
         let hu = (u.abs() * half).element_sum();
         let hv = (v.abs() * half).element_sum();
@@ -476,62 +542,65 @@ pub fn brick_mesh(b: &Brick, grow: f32, out: &mut MeshData) {
         let su = stations(hu);
         let sv = stations(hv);
         let w = su.len();
-        // Shaped and sheared positions (local), then normals from the grid itself: chamfers and chips read as
-        // crisp, hand-cut facets.
-        let mut pts = Vec::with_capacity(w * sv.len());
+        // Per grid point (shared by up to four facets): shaped and sheared local position, world position with
+        // the bulge, and the painted colour.
+        let mut loc = Vec::with_capacity(w * sv.len());
+        let mut pos = Vec::with_capacity(w * sv.len());
+        let mut col = Vec::with_capacity(w * sv.len());
+        let face_ao = seam_ao(n);
         for &cv in &sv {
             for &cu in &su {
                 let mut l = shape.shape(n * hn + u * cu + v * cv);
                 let fy = (l.y / half.y * 0.5 + 0.5).clamp(0.0, 1.0);
                 l.y += (b.shear[0] + (b.shear[1] - b.shear[0]) * fy) * l.x;
-                pts.push(l);
-            }
-        }
-        let at = |i: isize, j: isize| {
-            pts[(j.clamp(0, sv.len() as isize - 1) as usize) * w + i.clamp(0, w as isize - 1) as usize]
-        };
-        let base = out.vertices.len() as u32;
-        for j in 0..sv.len() as isize {
-            for i in 0..w as isize {
-                let l = at(i, j);
-                let du = at(i + 1, j) - at(i - 1, j);
-                let dv = at(i, j + 1) - at(i, j - 1);
-                let mut nrm = du.cross(dv).normalize_or(n);
-                if nrm.dot(n) < 0.0 {
-                    nrm = -nrm;
-                }
-                let world = b.center + b.rot * (foot + (l - foot) * grow);
-                // Baked darkening: contact near the ground, and faces that look into the joints.
-                let mut ao = 0.6 + 0.4 * ((world.y - b.ground) / 0.6).clamp(0.0, 1.0).sqrt();
-                let seam = n.x.abs().max(-n.y).max(n.y * b.seam_top);
-                ao *= 1.0 - 0.3 * seam.clamp(0.0, 1.0);
+                let p = to_world(l) + bulge.at(l);
                 // Painted mottling: soft blotches a hand across, warmer where darker.
                 let m = gouache_procgen::noise::fbm2(
-                    world.x * 1.3 + world.z * 1.1,
-                    world.y * 1.7 - world.z * 0.6,
+                    p.x * 1.3 + p.z * 1.1,
+                    p.y * 1.7 - p.z * 0.6,
                     mottle_seed,
                     2,
                     2.2,
                     0.5,
                 );
-                let col = [
+                // Baked darkening: contact near the ground, and faces that look into the joints.
+                let ao = (0.6 + 0.4 * ((p.y - b.ground) / 0.6).clamp(0.0, 1.0).sqrt()) * face_ao;
+                col.push([
                     b.color[0] * (1.0 + 0.07 * m),
                     b.color[1] * (1.0 + 0.16 * m),
                     b.color[2] * (1.0 + 0.24 * m),
-                ];
-                out.vertices.push(Vertex {
-                    pos: world.to_array(),
-                    normal: (b.rot * nrm).to_array(),
-                    color: [unorm8(col[0]), unorm8(col[1]), unorm8(col[2]), unorm8(ao)],
-                    params: [225, 0, 2, 0],
-                });
+                    ao,
+                ]);
+                loc.push(l);
+                pos.push(p);
             }
         }
-        let w = w as u32;
-        for j in 0..sv.len() as u32 - 1 {
+        // Flat-shaded facets (clean room BRICK_SHAPE §2): one quad per grid cell with its own normal, so each chamfer
+        // facet catches the light; chamfer facets (normal off the face axis) are a touch lighter — worn arrises.
+        for j in 0..sv.len() - 1 {
             for i in 0..w - 1 {
-                let a = base + j * w + i;
-                out.indices.extend_from_slice(&[a, a + 1, a + w + 1, a, a + w + 1, a + w]);
+                let k = [j * w + i, j * w + i + 1, (j + 1) * w + i + 1, (j + 1) * w + i];
+                let cross = (loc[k[2]] - loc[k[0]]).cross(loc[k[3]] - loc[k[1]]);
+                if cross.length_squared() < 1e-12 {
+                    continue;
+                }
+                let mut nrm = cross.normalize();
+                if nrm.dot(n) < 0.0 {
+                    nrm = -nrm;
+                }
+                let lift = if nrm.dot(n) < 0.985 { 1.06 } else { 1.0 };
+                let normal = (b.rot * nrm).to_array();
+                let base = out.vertices.len() as u32;
+                for &g in &k {
+                    let c = col[g];
+                    out.vertices.push(Vertex {
+                        pos: pos[g].to_array(),
+                        normal,
+                        color: [unorm8(c[0] * lift), unorm8(c[1] * lift), unorm8(c[2] * lift), unorm8(c[3])],
+                        params: [225, 0, 2, 0],
+                    });
+                }
+                out.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
             }
         }
     }
@@ -545,6 +614,8 @@ fn mortar_mesh(b: &Brick, grow: f32, out: &mut MeshData) {
         return;
     }
     let foot = Vec3::new(0.0, -b.half.y, 0.0);
+    let to_world = |l: Vec3| b.center + b.rot * (foot + (l - foot) * grow);
+    let mb = BulgeBox::new(b, &to_world);
     let v = 0.94 + 0.1 * h01(hash_u32(b.seed ^ 0x3077));
     let col = MORTAR_COLOR.map(|c| unorm8(c * v));
     let faces: [(Vec3, Vec3, Vec3); 6] = [
@@ -563,6 +634,8 @@ fn mortar_mesh(b: &Brick, grow: f32, out: &mut MeshData) {
             l.y += (b.shear[0] + (b.shear[1] - b.shear[0]) * fy) * l.x;
             let l = foot + (l - foot) * grow;
             let world = b.center + b.rot * l;
+            // The bulge at this point of the ungrown brick (the same blend as the brick's own vertices).
+            let world = world + mb.at(foot + (l - foot) / grow.max(1e-3));
             let ao = 0.55 + 0.25 * ((world.y - b.ground) / 0.6).clamp(0.0, 1.0).sqrt();
             out.vertices.push(Vertex {
                 pos: world.to_array(),
