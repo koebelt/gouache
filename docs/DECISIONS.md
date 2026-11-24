@@ -1775,3 +1775,26 @@ terrain and rocks, meadow and flowers, trees and seasons, water and falls, their
 earlier); birds and drifting leaves move to G10 ("polish ambient life"). The whole-frame nature matches against refs
 03/01/02 are not run now; G9's full hero shot (ref 01 rebuilt with buildings, USER STOP) is the next whole-frame check.
 Open nature items stay in PROGRESS Known issues / Next and are picked up when they block a building view.
+
+## ADR-096 Plants brush: flowers, cattails and lily pads in or out (accepted, 2026-11-24)
+**Context.** Before G7 the user asked for a way to place or remove flowers, cattails and lily pads. All three were
+rule-only: flowers in meadow drifts (GPU spawn, ADR-026/027), pads and cattails by current and depth (ADR-061).
+**Decision.** One editor tool, Plants (key P): pick flowers, cattails or lily pads; drag brushes them in, Shift-drag
+brushes them out. A stroke is intent like the grass brush (`BrushKind::Plants { plant, amount }`, saved in
+`terrain_edits`, replayed, undoable) and pulls a per-sample layer (`Heightfield::plants`, -1..1, 0 = the rules)
+toward ±1. The layer only biases how many grow; *where* each may grow stays automatic (user preference: rules over
+knobs): flowers only where the grass grows well (density ≥ 0.5 instead of the rules' full unmown meadow; none in
+winter), pads on still water deeper than 0.3 m, cattails in the shallows and on the wet bank edge, nothing in fast
+water. Probability `brush::plant_bias`: -1 none, 0 the rule's, 1 the most allowed (flowers: a full drift; pads
+0.2 → 0.55 and cattails 0.2 → 0.7 of the 0.6 m lattice). Removing flowers also removes the clover and ferns that
+share their list. Brushed-in pads float a few mm apart (no z-fighting when crowded).
+**GPU.** The flowers layer uploads with the grass (R8 `grass_bloom`, 128 + 127 × layer so untouched ground decodes
+to exactly 0; binding 15 of the flower and tuft spawns, which also thins/thickens the far speckles), live while
+brushing. Pads and cattails rebuild with the scene meshes when the stroke ends.
+**Result.** Scenes without plant strokes are unchanged (scene mesh hashes identical on g5_water, g2_pass, g5_wide;
+g5_pond and g3_meadow shots mean ΔE 0.000). Evidence: docs/shots/g5/plants_brush_pond.png (pads over the pond,
+cattails along the west bank), docs/shots/g5/plants_brush_meadow.png (flowers out of the foreground, more mid-left).
+Tests: `the_plants_layer_is_untouched_ground_until_brushed`, `the_plants_brush_adds_and_removes_pads_and_cattails`,
+`the_plants_tool_brushes_flowers_in_and_out_with_undo`.
+**Not done.** Choosing a flower species (drifts pick them by rule); plants on fast water or flowers on rock, paths
+and painted ground (the rules forbid them).

@@ -29,6 +29,9 @@ struct Args {
 // g = moisture, b = dryness, a = path proximity (CPU rules, gouache_procgen::grass).
 @group(0) @binding(9) var t_attr: texture_2d<f32>;
 
+// Flowers brush layer per terrain sample (ADR-096): 128 + 127 × layer in R8 (-1 none, 0 the rules, 1 dense).
+@group(0) @binding(15) var t_bloom: texture_2d<f32>;
+
 const GRASS_HEIGHT_MAX: f32 = 2.5; // gouache_procgen::GRASS_HEIGHT_MAX
 // Blades shorter than this on screen (px) use the 2-segment far list.
 const FAR_PX: f32 = 24.0;
@@ -53,6 +56,33 @@ fn attr_at(xz: vec2<f32>) -> vec4<f32> {
     let d = textureLoad(t_attr, i + vec2(0, 1), 0);
     let e = textureLoad(t_attr, i + vec2(1, 1), 0);
     return mix(mix(a, b, c.z), mix(d, e, c.z), c.w);
+}
+
+// Flowers brush layer at `xz`, -1..1 (bilinear). Stored as 128 + 127 × layer, so untouched ground decodes to 0.
+fn bloom_tap(i: vec2<i32>) -> f32 {
+    return (round(textureLoad(t_bloom, i, 0).r * 255.0) - 128.0) / 127.0;
+}
+
+fn bloom_at(xz: vec2<f32>) -> f32 {
+    let c = texel(xz);
+    let i = vec2<i32>(c.xy);
+    let a = bloom_tap(i);
+    let b = bloom_tap(i + vec2(1, 0));
+    let d = bloom_tap(i + vec2(0, 1));
+    let e = bloom_tap(i + vec2(1, 1));
+    return mix(mix(a, b, c.z), mix(d, e, c.z), c.w);
+}
+
+// Brushed flowers (ADR-096; `brush::plant_bias`): -1 none, 0 the drift, 1 a full drift everywhere.
+fn brushed_drift(drift: f32, v: f32) -> f32 {
+    if (v < 0.0) { return drift * (1.0 + v); }
+    return mix(drift, max(drift, 1.0), v);
+}
+
+// Where meadow flowers may grow: full, unmown meadow by the rules; brushed flowers wherever the grass grows well.
+fn meadow_ok(density: f32, scale: f32, v: f32) -> bool {
+    if (v > 0.05) { return density >= 0.5; }
+    return density >= 0.85 && scale >= 0.35;
 }
 
 // Meadow flower drifts (ADR-026/027): 2-octave noise over ~12 m (values mostly 0.3-0.7); `coverage` moves the
@@ -310,20 +340,24 @@ fn spawn_flowers(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (rock_cover_at(xz) > 0.02) { return; }
     // Plant kind (ADR-027): ferns at the foot of rocks (moist helps), clover in its patches, else meadow flowers.
     let pick = g01(ghash(h0 ^ 0x77u));
+    // Flowers brush (ADR-096): removing takes the clover and ferns too (they share the flowers' list).
+    let bloom = bloom_at(xz);
+    let keep = 1.0 + min(bloom, 0.0);
     // Ferns like shade and some moisture at the foot of rocks, not waterlogged banks (reeds' ground).
     let fern = rock_foot(xz) * (0.55 + 0.45 * at.g) * (1.0 - smoothstep(0.5, 0.8, at.g)) * (1.0 - 0.75 * gu.season.w);
     let clover = clover_patch(xz, at);
     var species = 0u;
-    if (pick < fern * 0.6 * lod) {
+    if (pick < fern * 0.6 * lod * keep) {
         species = 9u;
-    } else if (pick < clover * 0.85 * lod && scale >= 0.2) {
+    } else if (pick < clover * 0.85 * lod * keep && scale >= 0.2) {
         species = 8u;
     } else {
         // Meadow flowers only in full meadow (partial density marks rock fringes, banks and path edges, where tall
         // stems would poke through), in drifts: 2-octave noise over ~12 m (values mostly 0.3-0.7); `coverage` moves
         // the threshold through that range. Mown grass has no flowers; dry and wet ground fewer.
-        if (f.a < 0.85 || scale < 0.35) { return; }
-        if (g01(ghash(h0 ^ 0x78u)) >= f.a * flower_drift(xz, at) * lod * 0.8 * season_flowers()) { return; }
+        if (!meadow_ok(f.a, scale, bloom)) { return; }
+        let drift = brushed_drift(flower_drift(xz, at), bloom);
+        if (g01(ghash(h0 ^ 0x78u)) >= f.a * drift * lod * 0.8 * season_flowers()) { return; }
         species = meadow_species(xz, h0);
     }
     // Frustum cull.
@@ -478,8 +512,10 @@ fn spawn_tuft(xz: vec2<f32>, h0: u32, l: u32, width: f32) {
     // colour sits among the card tips — a short, wide 2-segment blade (a few px far away). Same drift, species mix and
     // rules as the flowers (full meadow, not mown, thinner on dry/wet ground); grows in with the ring weight, i.e.
     // exactly where the flowers thin out. Coverage ≈ the flowers' (fewer, larger speckles in coarse rings).
-    if (f.a < 0.85 || scale < 0.35) { return; }
-    let p = min(1.0, SPECKLE_RATE * f.a * flower_drift(xz, at) * width * width * season_flowers());
+    let bloom = bloom_at(xz);
+    if (!meadow_ok(f.a, scale, bloom)) { return; }
+    let drift = brushed_drift(flower_drift(xz, at), bloom);
+    let p = min(1.0, SPECKLE_RATE * f.a * drift * width * width * season_flowers());
     let hs = ghash(h0 ^ 0x5bu);
     if (g01(hs) >= p) { return; }
     let species = meadow_species(xz, hs);

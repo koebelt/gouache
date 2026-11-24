@@ -61,6 +61,14 @@ pub enum BrushKind {
         /// Bed below the water surface (m).
         depth: f32,
     },
+    /// Plants brush (ADR-096; heights unchanged): pull one plant kind's layer toward `amount` (1 = as dense as the
+    /// rules allow, -1 = none, 0 = back to the automatic rules). Where each kind may grow stays automatic.
+    Plants {
+        /// Which plants.
+        plant: PlantKind,
+        /// Target -1..1.
+        amount: f32,
+    },
     /// Carve a flat-bottomed pit down to `floor` (only lowers), and register water at `water` over it: rocky
     /// banks appear automatically from the water feature (ADR-015).
     Pond {
@@ -139,6 +147,37 @@ impl PaintMaterial {
             PaintMaterial::Mud => Some(2),
         }
     }
+}
+
+/// Plants the plants brush places or removes (ADR-096). Where they may grow stays automatic: flowers where the grass
+/// grows (not in winter), lily pads on still water deep enough, cattails in the shallows and on the wet bank edge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlantKind {
+    /// Meadow flowers (with the clover and ferns that share their list).
+    Flowers,
+    /// Cattails.
+    Cattails,
+    /// Lily pads.
+    LilyPads,
+}
+
+impl PlantKind {
+    /// Index in [`Heightfield::plants`].
+    pub fn layer(self) -> usize {
+        match self {
+            PlantKind::Flowers => 0,
+            PlantKind::Cattails => 1,
+            PlantKind::LilyPads => 2,
+        }
+    }
+}
+
+/// Probability factor of a plants brush layer value `v` (-1..1) over a rule's base probability `p`: 0 keeps `p`,
+/// -1 gives none, 1 gives `full` (the most the rule allows).
+pub fn plant_bias(p: f32, v: f32, full: f32) -> f32 {
+    let v = v.clamp(-1.0, 1.0);
+    if v < 0.0 { p * (1.0 + v) } else { p + (full.max(p) - p) * v }
 }
 
 /// Terrace profile: flat treads, smooth steep risers taking `RISER` of each step.
@@ -321,6 +360,15 @@ impl Heightfield {
                     }
                     continue;
                 }
+                if let BrushKind::Plants { plant, amount } = stroke.brush {
+                    if self.plants.len() != self.h.len() {
+                        self.plants = vec![[0.0; 3]; self.h.len()];
+                    }
+                    let a = (stroke.strength * f).clamp(0.0, 1.0);
+                    let v = &mut self.plants[i][plant.layer()];
+                    *v += (amount.clamp(-1.0, 1.0) - *v) * a;
+                    continue;
+                }
                 if let BrushKind::Grass { height, density } = stroke.brush {
                     // Like paint: each dab moves the layer toward the target by strength × falloff.
                     if self.grass.len() != self.h.len() {
@@ -367,7 +415,10 @@ impl Heightfield {
                         let b = state.base[i];
                         b + (floor.min(b) - b) * *w
                     }
-                    BrushKind::Paint { .. } | BrushKind::Grass { .. } | BrushKind::Water { .. } => h,
+                    BrushKind::Paint { .. }
+                    | BrushKind::Grass { .. }
+                    | BrushKind::Plants { .. }
+                    | BrushKind::Water { .. } => h,
                     BrushKind::Roughen { seed } => {
                         let k = 1.0 / (r * 0.35).max(self.cell * 2.0);
                         h + stroke.strength * f * fbm2(wx * k, wz * k, seed, 3, 2.0, 0.5)
@@ -439,6 +490,32 @@ impl Heightfield {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_plants_layer_is_untouched_ground_until_brushed() {
+        let mut hf = Heightfield::flat(41, 0.5, [-10.0, -10.0]);
+        assert_eq!(hf.plants_at(0.0, 0.0), [0.0; 3]);
+        assert!(hf.flower_rect([0, 0, 40, 40]).iter().all(|&b| b == 128), "0 encodes exactly");
+        let stroke = |amount| BrushStroke {
+            brush: BrushKind::Plants { plant: PlantKind::Flowers, amount },
+            radius: 3.0,
+            strength: 1.0,
+            dabs: vec![[0.0, 0.0]; 4],
+            hardness: 0.5,
+        };
+        hf.apply_stroke(&stroke(1.0));
+        let p = hf.plants_at(0.0, 0.0);
+        assert!(p[0] > 0.99 && p[1] == 0.0 && p[2] == 0.0, "{p:?}");
+        assert_eq!(hf.plants_at(8.0, 8.0), [0.0; 3], "outside the brush");
+        assert_eq!(hf.flower_rect([20, 20, 20, 20]), vec![255]);
+        hf.apply_stroke(&stroke(-1.0));
+        assert!(hf.plants_at(0.0, 0.0)[0] < -0.99);
+        assert_eq!(hf.flower_rect([20, 20, 20, 20]), vec![1]);
+        assert!(hf.h.iter().all(|&h| h == 0.0), "heights unchanged");
+        assert_eq!(plant_bias(0.2, 0.0, 0.7), 0.2);
+        assert_eq!(plant_bias(0.2, -1.0, 0.7), 0.0);
+        assert!((plant_bias(0.2, 1.0, 0.7) - 0.7).abs() < 1e-6);
+    }
     use crate::TerrainSpec;
 
     fn flat() -> Heightfield {

@@ -17,7 +17,7 @@ pub mod water_plants;
 pub mod waterfall;
 
 pub use boulder::{Boulder, BoulderLook, BoulderSpec, RockIntent};
-pub use brush::{BrushKind, BrushStroke, DirtyRect, GRASS_HEIGHT_MAX, PaintMaterial};
+pub use brush::{BrushKind, BrushStroke, DirtyRect, GRASS_HEIGHT_MAX, PaintMaterial, PlantKind};
 pub use conform::Footprint;
 pub use grass::{GrassSample, GrassSpec};
 pub use rocks::{PathIntent, RockSample, RockSpec, TerrainFeatures, WaterIntent};

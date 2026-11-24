@@ -520,6 +520,9 @@ struct GrassGpu {
     /// Grass attributes per sample (RGBA8: height scale / GRASS_HEIGHT_MAX, moisture, dryness, path proximity).
     attr: wgpu::Texture,
     attr_view: wgpu::TextureView,
+    /// Flowers brush layer per sample (R8: 128 + 127 × layer, ADR-096; `Heightfield::flower_rect`).
+    bloom: wgpu::Texture,
+    bloom_view: wgpu::TextureView,
     blades: wgpu::Buffer,
     args: wgpu::Buffer,
     /// Far blades (vertex LOD) and their indirect args.
@@ -2170,8 +2173,8 @@ impl Renderer {
     }
 
     /// Install the grass: terrain heights, the grass field (sRGB tint + density per sample, from
-    /// `Heightfield::grass_grid`) and the grass attributes (`Heightfield::grass_attrs`) on the terrain's `n`×`n`
-    /// grid (origin, cell).
+    /// `Heightfield::grass_grid`), the grass attributes (`Heightfield::grass_attrs`) and the flowers brush layer
+    /// (`Heightfield::flower_rect`) on the terrain's `n`×`n` grid (origin, cell).
     pub fn set_grass(
         &mut self,
         ctx: &GpuContext,
@@ -2179,6 +2182,7 @@ impl Renderer {
         heights: &[f32],
         field: &[[u8; 4]],
         attrs: &[[u8; 4]],
+        bloom: &[u8],
     ) {
         self.ensure_rock_cover(ctx, grid.2);
         let d = &ctx.device;
@@ -2188,6 +2192,7 @@ impl Renderer {
         // sRGB format: the shader reads linear tint.
         let field_t = tex2d(d, "grass_field", n, n, wgpu::TextureFormat::Rgba8UnormSrgb, usage);
         let attr_t = tex2d(d, "grass_attr", n, n, wgpu::TextureFormat::Rgba8Unorm, usage);
+        let bloom_t = tex2d(d, "grass_bloom", n, n, wgpu::TextureFormat::R8Unorm, usage);
         let blades = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("grass_blades"),
             size: u64::from(GRASS_CAP) * PLANT_BYTES,
@@ -2282,6 +2287,8 @@ impl Renderer {
             field_view: view(&field_t),
             attr_view: view(&attr_t),
             attr: attr_t,
+            bloom_view: view(&bloom_t),
+            bloom: bloom_t,
             height,
             field: field_t,
             blades,
@@ -2294,7 +2301,7 @@ impl Renderer {
             fargs,
             uniforms,
         });
-        self.update_grass_rect(ctx, [0, 0, n, n], heights, field, attrs);
+        self.update_grass_rect(ctx, [0, 0, n, n], heights, field, attrs, bloom);
     }
 
     /// Overwrite a grid sub-rectangle [x0, z0, width, height] of the grass inputs (row-major within it).
@@ -2305,6 +2312,7 @@ impl Renderer {
         heights: &[f32],
         field: &[[u8; 4]],
         attrs: &[[u8; 4]],
+        bloom: &[u8],
     ) {
         let Some(g) = &self.grass else { return };
         let [x0, z0, w, h] = rect;
@@ -2316,6 +2324,7 @@ impl Renderer {
             || heights.len() < cells
             || field.len() < cells
             || attrs.len() < cells
+            || bloom.len() < cells
         {
             return;
         }
@@ -2339,6 +2348,7 @@ impl Renderer {
         write(&g.height, bytemuck::cast_slice(&heights[..cells]), 4);
         write(&g.field, bytemuck::cast_slice(&field[..cells]), 4);
         write(&g.attr, bytemuck::cast_slice(&attrs[..cells]), 4);
+        write(&g.bloom, &bloom[..cells], 1);
     }
 
     /// Set the foliage wind clock (s). It advances by itself only on non-still frames; documentation shots set it to
@@ -3024,6 +3034,7 @@ impl Renderer {
                         wgpu::BindGroupEntry { binding: 10, resource: self.rock_cover.as_entire_binding() },
                         wgpu::BindGroupEntry { binding: 13, resource: g.tufts.as_entire_binding() },
                         wgpu::BindGroupEntry { binding: 14, resource: g.args_tuft.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 15, resource: tv(&g.bloom_view) },
                     ],
                 });
                 p.set_pipeline(&self.pipes.tuft_spawn);
@@ -3050,6 +3061,7 @@ impl Renderer {
                     wgpu::BindGroupEntry { binding: 8, resource: tv(&g.push[cur]) },
                     wgpu::BindGroupEntry { binding: 9, resource: tv(&g.attr_view) },
                     wgpu::BindGroupEntry { binding: 10, resource: self.rock_cover.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 15, resource: tv(&g.bloom_view) },
                 ],
             });
             p.set_pipeline(&self.pipes.flower_spawn);

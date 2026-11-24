@@ -89,6 +89,9 @@ pub struct Heightfield {
     pub grass: Vec<[f32; 2]>,
     /// Canopy shade per sample 0..1 (trees, ADR-037): grass grows thinner and shorter under crowns. Empty = none.
     pub canopy: Vec<f32>,
+    /// Plants brush layer per sample (ADR-096, `brush::PlantKind`): [flowers, cattails, lily pads], each
+    /// -1..1: 0 leaves the automatic rules alone, 1 plants as densely as the rules allow, -1 none. Empty = all 0.
+    pub plants: Vec<[f32; 3]>,
 }
 
 impl Heightfield {
@@ -113,6 +116,7 @@ impl Heightfield {
             paint: Vec::new(),
             grass: Vec::new(),
             canopy: Vec::new(),
+            plants: Vec::new(),
         }
     }
 
@@ -127,6 +131,7 @@ impl Heightfield {
             paint: Vec::new(),
             grass: Vec::new(),
             canopy: Vec::new(),
+            plants: Vec::new(),
         }
     }
 
@@ -146,6 +151,33 @@ impl Heightfield {
         let a = lerp(self.at(ix, iz), self.at(ix + 1, iz), tx);
         let b = lerp(self.at(ix, iz + 1), self.at(ix + 1, iz + 1), tx);
         lerp(a, b, tz)
+    }
+
+    /// Plants brush layer at a world point (bilinear; 0 where nothing was brushed). See [`Heightfield::plants`].
+    pub fn plants_at(&self, wx: f32, wz: f32) -> [f32; 3] {
+        if self.plants.len() != self.h.len() {
+            return [0.0; 3];
+        }
+        let gx = ((wx - self.origin[0]) / self.cell).clamp(0.0, (self.n - 1) as f32);
+        let gz = ((wz - self.origin[1]) / self.cell).clamp(0.0, (self.n - 1) as f32);
+        let (ix, iz) = ((gx as usize).min(self.n - 2), (gz as usize).min(self.n - 2));
+        let (tx, tz) = (gx - ix as f32, gz - iz as f32);
+        let p = |x: usize, z: usize| self.plants[z * self.n + x];
+        let (a, b, c, d) = (p(ix, iz), p(ix + 1, iz), p(ix, iz + 1), p(ix + 1, iz + 1));
+        std::array::from_fn(|k| lerp(lerp(a[k], b[k], tx), lerp(c[k], d[k], tx), tz))
+    }
+
+    /// Flowers brush layer for an inclusive grid rectangle, row-major, packed for upload (R8: 128 + 127 × layer, so
+    /// untouched ground is exactly 0 to the shader).
+    pub fn flower_rect(&self, [x0, z0, x1, z1]: [usize; 4]) -> Vec<u8> {
+        let mut out = Vec::with_capacity((x1 - x0 + 1) * (z1 - z0 + 1));
+        for z in z0..=z1 {
+            for x in x0..=x1 {
+                let v = self.plants.get(z * self.n + x).map_or(0.0, |p| p[0]);
+                out.push((128.0 + 127.0 * v.clamp(-1.0, 1.0)).round() as u8);
+            }
+        }
+        out
     }
 
     /// Smooth normal from central differences.

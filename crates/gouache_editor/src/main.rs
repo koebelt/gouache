@@ -278,6 +278,7 @@ fn upload_world(ctx: &GpuContext, renderer: &mut Renderer, doc: &SceneDoc) -> go
             &hf.h,
             &field,
             &hf.grass_attrs(&doc.terrain),
+            &hf.flower_rect([0, 0, hf.n - 1, hf.n - 1]),
         );
     }
     hf
@@ -586,8 +587,8 @@ impl Running {
             self.renderer.disturb_grass(x, z, r, TREE_KICK);
         }
         // Rocks follow the sculpt live: upload the edited part of the heights + rock mask (re-drapes next frame).
-        if let Some((rect, heights, field, attrs)) = self.sculptor.take_grass_rect() {
-            self.renderer.update_grass_rect(&self.ctx, rect, &heights, &field, &attrs);
+        if let Some((rect, heights, field, attrs, bloom)) = self.sculptor.take_grass_rect() {
+            self.renderer.update_grass_rect(&self.ctx, rect, &heights, &field, &attrs, &bloom);
         }
         if let Some((rect, heights, mask)) = self.sculptor.take_rock_rect() {
             self.renderer.update_rock_rect(&self.ctx, rect, &heights, &mask);
@@ -1254,6 +1255,7 @@ impl ApplicationHandler for EditorApp {
                     KeyCode::Digit0 => r.sculptor.set_tool(Tool::Grass),
                     KeyCode::KeyG => r.sculptor.set_tool(Tool::Tree),
                     KeyCode::KeyB => r.sculptor.set_tool(Tool::Rock),
+                    KeyCode::KeyP => r.sculptor.set_tool(Tool::Plants),
                     KeyCode::Delete | KeyCode::Backspace if r.sculptor.tool == Tool::Rock => {
                         r.sculptor.rock_delete_selected();
                     }

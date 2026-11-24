@@ -10,7 +10,8 @@ use gouache_math::mesh::Vertex;
 use gouache_procgen::boulder::{PLACED_LEVEL, UnitRock};
 use gouache_procgen::brush::{DAB_SPACING, StrokeState, resample_path, segment_dabs, stroke_water};
 use gouache_procgen::{
-    BrushKind, BrushStroke, DirtyRect, Heightfield, PaintMaterial, RockIntent, Species, TreeIntent, TreeModel,
+    BrushKind, BrushStroke, DirtyRect, Heightfield, PaintMaterial, PlantKind, RockIntent, Species,
+    TreeIntent, TreeModel,
 };
 use gouache_render::volume::SceneVolume;
 use gouache_world::SceneDoc;
@@ -43,6 +44,8 @@ pub enum Tool {
     Tree,
     /// Place single rocks; select, move, resize and turn them (key B; ADR-089).
     Rock,
+    /// Brush flowers, cattails or lily pads in or out (key P; ADR-096); where they may grow stays automatic.
+    Plants,
 }
 
 /// Rock tool mode (ADR-089).
@@ -141,7 +144,7 @@ fn spacing_factor(s: Species) -> f32 {
 
 impl Tool {
     /// All tools in panel/key order.
-    pub const ALL: [Tool; 12] = [
+    pub const ALL: [Tool; 13] = [
         Tool::Raise,
         Tool::Lower,
         Tool::Smooth,
@@ -154,6 +157,7 @@ impl Tool {
         Tool::Grass,
         Tool::Tree,
         Tool::Rock,
+        Tool::Plants,
     ];
 
     /// Default strength per dab and flat-core hardness.
@@ -166,7 +170,7 @@ impl Tool {
             Tool::Terrace => (0.4, 0.0),
             Tool::Ramp => (0.6, 0.5),
             Tool::Water => (1.0, 0.3),
-            Tool::Paint | Tool::Grass => (0.25, 0.4),
+            Tool::Paint | Tool::Grass | Tool::Plants => (0.25, 0.4),
             Tool::Tree | Tool::Rock => (1.0, 0.0),
         }
     }
@@ -186,6 +190,7 @@ impl Tool {
             Tool::Grass => "0",
             Tool::Tree => "G",
             Tool::Rock => "B",
+            Tool::Plants => "P",
         }
     }
 
@@ -212,6 +217,7 @@ impl Tool {
             Tool::Grass => "Grass height / density",
             Tool::Tree => "Tree / bush",
             Tool::Rock => "Rock",
+            Tool::Plants => "Plants",
         }
     }
 
@@ -239,6 +245,10 @@ impl Tool {
             Tool::Rock => {
                 "Click to place a rock. Edit: click a rock, drag inside its ring to move it, drag the ring to \
                  resize it; turn and reshape it in the panel."
+            }
+            Tool::Plants => {
+                "Brush flowers, cattails or lily pads in; Shift brushes them out. They still only grow where they \
+                 belong: flowers in grass (none in winter), pads on still water, cattails in the shallows."
             }
             Tool::Grass => {
                 "Brush blade height and density: mow a lawn, grow a tall meadow, thin a patch. Rock, \
@@ -279,7 +289,7 @@ pub type VertexRows = Vec<(u32, Vec<Vertex>)>;
 pub type RockRect = ([u32; 4], Vec<f32>, Vec<[f32; 4]>);
 
 /// Grass inputs to upload after an edit: ([x0, z0, w, h], heights, grass field texels, grass attributes).
-pub type GrassRect = ([u32; 4], Vec<f32>, Vec<[u8; 4]>, Vec<[u8; 4]>);
+pub type GrassRect = ([u32; 4], Vec<f32>, Vec<[u8; 4]>, Vec<[u8; 4]>, Vec<u8>);
 
 /// Result of the background rebuild after a stroke: the GI volume for the new terrain.
 pub struct Rebuilt {
@@ -319,6 +329,8 @@ pub struct Sculptor {
     pub grass_height: f32,
     /// Grass tool target: density 0..1.
     pub grass_density: f32,
+    /// Plants tool: which plants it brushes (ADR-096).
+    pub plant_kind: PlantKind,
     active: Option<Active>,
     redo: Vec<Redo>,
     /// Undo history (strokes and tree placements, newest last).
@@ -416,6 +428,7 @@ impl Sculptor {
             paint_material: PaintMaterial::Dirt,
             grass_height: 1.0,
             grass_density: 1.0,
+            plant_kind: PlantKind::Flowers,
             active: None,
             redo: Vec::new(),
             history,
@@ -537,6 +550,9 @@ impl Sculptor {
             }
             Tool::Paint => BrushKind::Paint { material: self.paint_material },
             Tool::Grass => BrushKind::Grass { height: self.grass_height, density: self.grass_density },
+            Tool::Plants => {
+                BrushKind::Plants { plant: self.plant_kind, amount: if invert { -1.0 } else { 1.0 } }
+            }
             // Routed to `tree_begin` / the rock tool by the editor; a neutral grass stroke if called anyway.
             Tool::Tree | Tool::Rock => BrushKind::Grass { height: 1.0, density: 1.0 },
             Tool::Water => BrushKind::Water { depth: self.water_depth.max(0.2) },
@@ -789,7 +805,14 @@ impl Sculptor {
             heights.extend_from_slice(&self.hf.h[z * n + x0..=z * n + x1]);
         }
         let attrs = self.hf.grass_attr_rect(&self.doc.terrain, [x0, z0, x1, z1]);
-        Some(([x0 as u32, z0 as u32, (x1 - x0 + 1) as u32, (z1 - z0 + 1) as u32], heights, field, attrs))
+        let bloom = self.hf.flower_rect([x0, z0, x1, z1]);
+        Some((
+            [x0 as u32, z0 as u32, (x1 - x0 + 1) as u32, (z1 - z0 + 1) as u32],
+            heights,
+            field,
+            attrs,
+            bloom,
+        ))
     }
 
     /// End the stroke: record it as intent and start a GI volume rebuild.
@@ -1723,6 +1746,27 @@ mod tests {
         };
         let meshes = rb.meshes.expect("meshes are uploaded when there is water");
         assert!(meshes.len() >= 2, "terrain + water plants");
+    }
+
+    #[test]
+    fn the_plants_tool_brushes_flowers_in_and_out_with_undo() {
+        let mut s = sculptor();
+        s.set_tool(Tool::Plants);
+        s.plant_kind = PlantKind::Flowers;
+        s.radius = 3.0;
+        s.begin(Vec2::new(0.0, 0.0), false);
+        s.end();
+        assert!(s.hf.plants_at(0.0, 0.0)[0] > 0.0, "drag adds");
+        let (.., bloom) = s.take_grass_rect().expect("the flowers upload live with the grass");
+        assert!(bloom.iter().any(|&b| b > 128));
+        s.begin(Vec2::new(0.0, 0.0), true);
+        s.end();
+        assert!(s.hf.plants_at(0.0, 0.0)[0] < 0.0, "Shift removes");
+        let n = s.doc.terrain_edits.len();
+        assert!(matches!(s.doc.terrain_edits[n - 1].brush, BrushKind::Plants { amount, .. } if amount < 0.0));
+        s.undo();
+        s.undo();
+        assert_eq!(s.hf.plants_at(0.0, 0.0), [0.0; 3], "undo takes both strokes back");
     }
 
     #[test]

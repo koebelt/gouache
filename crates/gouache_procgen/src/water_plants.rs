@@ -187,13 +187,26 @@ pub fn water_plants(hf: &Heightfield) -> MeshData {
             let depth = hit.surface - g;
             let still = hit.speed < SLOW_SPEED;
             let roll = h01(h, 4);
-            if still && depth > 0.3 && roll < 0.2 {
+            // Plants brush (ADR-096): more or fewer of each where the rules let it grow. Brushed-in pads crowd, so each
+            // floats a few mm apart from its neighbours (none where unbrushed: same mesh as before).
+            let brushed = hf.plants_at(x, z);
+            let p_pad = crate::brush::plant_bias(0.2, brushed[2], 0.55);
+            let p_cat = crate::brush::plant_bias(0.2, brushed[1], 0.7);
+            if still && depth > 0.3 && roll < p_pad {
                 let r = 0.2 + h01(h, 5) * 0.22;
                 let flower = (h01(h, 6) < 0.18)
                     .then(|| if h01(h, 7) < 0.6 { [236, 150, 178] } else { [240, 236, 226] });
                 let turn = h01(h, 8) * std::f32::consts::TAU;
-                lily_pad(&mut m, [x, z], hit.surface + 0.012, r, turn, 0.85 + h01(h, 9) * 0.3, flower);
-            } else if (-0.12..0.45).contains(&depth) && roll > 0.8 {
+                lily_pad(
+                    &mut m,
+                    [x, z],
+                    hit.surface + 0.012 + h01(h, 10) * 0.004 * brushed[2].max(0.0),
+                    r,
+                    turn,
+                    0.85 + h01(h, 9) * 0.3,
+                    flower,
+                );
+            } else if (-0.12..0.45).contains(&depth) && roll >= 1.0 - p_cat {
                 cattails(&mut m, [x, z], g, h);
             }
         }
@@ -235,6 +248,38 @@ mod tests {
         assert!(pads(&still) > 0 && pads(&slow) == 0);
         assert!(count(&slow, 0.5) > 0, "cattails stand up");
         assert_eq!(still.vertices, water_plants(&with_body(0.0)).vertices, "deterministic");
+    }
+
+    #[test]
+    fn the_plants_brush_adds_and_removes_pads_and_cattails() {
+        use crate::brush::{BrushKind, BrushStroke, PlantKind};
+        let pads = |m: &MeshData| m.vertices.iter().filter(|v| v.params[2] == MAT_FLOAT).count();
+        let stems = |m: &MeshData| m.vertices.iter().filter(|v| v.params[2] == MAT_SWAY).count();
+        let brushed = |plant: PlantKind, amount: f32| {
+            let mut hf = with_body(0.0);
+            let dabs = (-24..=24).map(|x| [x as f32, 0.0]).collect();
+            let stroke = BrushStroke {
+                brush: BrushKind::Plants { plant, amount },
+                radius: 9.0,
+                strength: 1.0,
+                dabs,
+                hardness: 0.9,
+            };
+            hf.apply_stroke(&stroke);
+            water_plants(&hf)
+        };
+        let base = water_plants(&with_body(0.0));
+        // Brushing to 0 is the automatic rules, bit for bit.
+        assert_eq!(brushed(PlantKind::LilyPads, 0.0).vertices, base.vertices);
+        assert!(pads(&brushed(PlantKind::LilyPads, 1.0)) > pads(&base) * 2);
+        assert_eq!(pads(&brushed(PlantKind::LilyPads, -1.0)), 0);
+        assert!(stems(&brushed(PlantKind::Cattails, 1.0)) > stems(&base) * 2);
+        assert_eq!(stems(&brushed(PlantKind::Cattails, -1.0)), 0);
+        // Where they may grow stays automatic: fast water gets nothing however much it is brushed.
+        let mut fast = with_body(0.15);
+        let n = fast.h.len();
+        fast.plants = vec![[1.0; 3]; n];
+        assert!(water_plants(&fast).vertices.is_empty());
     }
 
     #[test]

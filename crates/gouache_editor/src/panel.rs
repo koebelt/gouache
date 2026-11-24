@@ -6,7 +6,7 @@ use winit::window::Window;
 
 use crate::sculpt::{RockMode, Sculptor, Tool, TreeMode};
 use crate::settings::{Preset, RenderPrefs, Upscale};
-use gouache_procgen::PaintMaterial;
+use gouache_procgen::{PaintMaterial, PlantKind};
 use gouache_render::ViewMode;
 use gouache_world::{DayClock, TimeOfDay, WindLook};
 
@@ -212,7 +212,7 @@ fn world_ui(ui: &mut egui::Ui, stats: &Stats, new_name: &mut String, actions: &m
 }
 
 fn brush_ui(ui: &mut egui::Ui, s: &mut Sculptor, stats: &Stats, actions: &mut Vec<Action>) {
-    ui.label("Brush (keys 1-9, 0, G, B)");
+    ui.label("Brush (keys 1-9, 0, G, B, P)");
     for tool in Tool::ALL.iter() {
         let selected = s.tool == *tool;
         if ui.selectable_label(selected, format!("{}  {}", tool.key(), tool.label())).clicked() {
@@ -243,6 +243,18 @@ fn brush_ui(ui: &mut egui::Ui, s: &mut Sculptor, stats: &Stats, actions: &mut Ve
                 ui.radio_value(&mut s.paint_material, m, name);
             }
         });
+    }
+    if s.tool == Tool::Plants {
+        ui.horizontal(|ui| {
+            for (k, name) in [
+                (PlantKind::Flowers, "Flowers"),
+                (PlantKind::Cattails, "Cattails"),
+                (PlantKind::LilyPads, "Lily pads"),
+            ] {
+                ui.radio_value(&mut s.plant_kind, k, name);
+            }
+        });
+        ui.small("Drag to add, Shift-drag to remove.");
     }
     if s.tool == Tool::Grass {
         // Lengths shown at the engine's default blade length (scenes may override it in Look.grass).
