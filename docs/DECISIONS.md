@@ -1834,3 +1834,7 @@ yet (revisit for very long walls). Editor smoke with the wall tool 11.8-13 ms/fr
 **Look.** docs/LOOKDEV_G7.md: 4 iterations; blind critic 2.5/5 overall — palette, brick variety/wear, crown and base
 grounding are the next fixes. Not done yet: corners (sharp turns), height handle on existing walls, arches/holes,
 closing loops, trees/rocks avoiding walls.
+**Amendment 1 (2026-11-24, user: "it misses the 'ciment' between the bricks"): mortar.** Joints widen to 2.4 cm and
+fill with mortar (pale warm lime, set back ≥ 2.3 cm from the faces): a flat 12-triangle box behind every brick,
+reaching only towards its actual neighbours (not past open ends, merlon flanks or open tops), sheared and grown with
+the brick, so drawing, erasing and the spring-in keep it. 10 m wall: mesh 1.06 → 1.24 ms. LOOKDEV_G7 iter04.

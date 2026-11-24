@@ -27,7 +27,11 @@ pub const COURSE_H: f32 = 0.22;
 /// Typical brick length along the wall (m).
 pub const BRICK_L: f32 = 0.3;
 /// Seam between bricks (m).
-const GAP: f32 = 0.01;
+const GAP: f32 = 0.024;
+/// How far the mortar sits back from the brick faces (m).
+const MORTAR_INSET: f32 = 0.008;
+/// Mortar colour (sRGB): pale warm lime.
+const MORTAR_COLOR: [f32; 3] = [0.8, 0.76, 0.68];
 /// Amplitude of the course seam wave (m).
 const WAVE_AMP: f32 = 0.022;
 /// How far the bottom course reaches below the lowest ground under a brick (m).
@@ -64,6 +68,9 @@ pub struct Brick {
     pub seed: u32,
     /// How much the top face is covered by the course above (1 in the body, 0 for the crown).
     pub seam_top: f32,
+    /// Mortar box behind the brick, in the brick's frame (centre offset, half extents): it fills the joints to the
+    /// neighbours and sits `MORTAR_INSET` back from the wall faces.
+    pub mortar: (Vec3, Vec3),
 }
 
 fn h01(h: u32) -> f32 {
@@ -266,6 +273,26 @@ pub fn wall_bricks(wall: &WallIntent, ground: &dyn Fn(f32, f32) -> f32) -> Optio
                 )
                 .max(Vec3::splat(0.02));
                 let center = Vec3::new(p.x, 0.5 * (top + bottom), p.z) + nrm * jut;
+                // Mortar: reaches past the brick to its neighbours (sideways and down; up only where a course sits
+                // on top), never jutting with the brick. Merlons only get a bed under them.
+                // Sideways it reaches only towards a neighbour; at an open end or a merlon's flank it stays inside the
+                // brick's rounded edge (a square mortar corner would poke through the bevel).
+                let reach = 0.5 * GAP + 0.004;
+                let joint = 0.5 * (ub - ua) - half.x + 0.004;
+                let inside = -0.04;
+                let left = if crown || ua <= a + 1e-4 { inside } else { joint };
+                let right = if crown || ub >= b - 1e-4 { inside } else { joint };
+                let up = if crown || k + 1 == top_course { -0.02 } else { reach };
+                let down = if k == 0 { 0.0 } else { reach };
+                let mortar = (
+                    Vec3::new(0.5 * (right - left), 0.5 * (up - down), -jut),
+                    // Behind the thinnest, most set-back brick face (depth ×0.93, 7 mm recess, 8 mm corner nudge).
+                    Vec3::new(
+                        half.x + 0.5 * (left + right),
+                        half.y + 0.5 * (up + down),
+                        0.5 * thick * 0.93 - 0.015 - MORTAR_INSET,
+                    ),
+                );
                 bricks.push(Brick {
                     key: (k as u32, i),
                     center,
@@ -283,6 +310,7 @@ pub fn wall_bricks(wall: &WallIntent, ground: &dyn Fn(f32, f32) -> f32) -> Optio
                     } else {
                         0.6
                     },
+                    mortar,
                 });
             }
         };
@@ -388,7 +416,7 @@ pub fn brick_mesh(b: &Brick, grow: f32, out: &mut MeshData) {
                 // tops except the crown's), deepest where they meet the neighbour: the joints read as dark lines.
                 let mut ao = 0.6 + 0.4 * ((world.y - b.ground) / 0.6).clamp(0.0, 1.0).sqrt();
                 let seam = nrm.x.abs().max(-nrm.y).max(nrm.y * b.seam_top);
-                ao *= 1.0 - 0.5 * seam.clamp(0.0, 1.0);
+                ao *= 1.0 - 0.3 * seam.clamp(0.0, 1.0);
                 out.vertices.push(Vertex {
                     pos: world.to_array(),
                     normal: (b.rot * nrm).to_array(),
@@ -404,6 +432,44 @@ pub fn brick_mesh(b: &Brick, grow: f32, out: &mut MeshData) {
                 out.indices.extend_from_slice(&[a, a + 1, a + w + 1, a, a + w + 1, a + w]);
             }
         }
+    }
+    mortar_mesh(b, grow, out);
+}
+
+/// The mortar box behind a brick (flat faces: only its joint strips show), sheared and grown with the brick.
+fn mortar_mesh(b: &Brick, grow: f32, out: &mut MeshData) {
+    let (off, mh) = b.mortar;
+    if mh.min_element() <= 0.0 {
+        return;
+    }
+    let foot = Vec3::new(0.0, -b.half.y, 0.0);
+    let v = 0.94 + 0.1 * h01(hash_u32(b.seed ^ 0x3077));
+    let col = MORTAR_COLOR.map(|c| unorm8(c * v));
+    let faces: [(Vec3, Vec3, Vec3); 6] = [
+        (Vec3::X, Vec3::NEG_Z, Vec3::Y),
+        (Vec3::NEG_X, Vec3::Z, Vec3::Y),
+        (Vec3::Y, Vec3::X, Vec3::NEG_Z),
+        (Vec3::NEG_Y, Vec3::X, Vec3::Z),
+        (Vec3::Z, Vec3::X, Vec3::Y),
+        (Vec3::NEG_Z, Vec3::NEG_X, Vec3::Y),
+    ];
+    for (n, u, w) in faces {
+        let base = out.vertices.len() as u32;
+        for (su, sw) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            let mut l = off + (n + u * su + w * sw) * mh;
+            let fy = ((l.y + b.half.y) / (2.0 * b.half.y)).clamp(0.0, 1.0);
+            l.y += (b.shear[0] + (b.shear[1] - b.shear[0]) * fy) * l.x;
+            let l = foot + (l - foot) * grow;
+            let world = b.center + b.rot * l;
+            let ao = 0.55 + 0.25 * ((world.y - b.ground) / 0.6).clamp(0.0, 1.0).sqrt();
+            out.vertices.push(Vertex {
+                pos: world.to_array(),
+                normal: (b.rot * n).to_array(),
+                color: [col[0], col[1], col[2], unorm8(ao)],
+                params: [235, 0, 2, 0],
+            });
+        }
+        out.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
 }
 

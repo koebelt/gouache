@@ -31,3 +31,11 @@ over a path and a slope, and a straight 1 m wall); bookmarks `g7_wall`, `g7_wall
   nudges and bevel radius; occasional chipped corner), softer joints (less seam darkening); (c) crown merlons
   embedded (share the course seam, some 2 courses high) and the base buried in soil/grass (grass up to the wall,
   dirt skirt).
+- iter04 (user: "it misses the 'ciment' between the bricks"; docs/shots/g7/iter04_mortar_crop.png,
+  iter04_mortar_close.png): joints 1 → 2.4 cm, filled with pale warm lime mortar set back from the faces. Each brick
+  carries a flat mortar box behind it, reaching to its neighbours (sideways only towards a neighbour, down to the
+  course below, up only under a course above), so curves, toothed ends, merlons and erased cuts all get mortar.
+  First try showed mortar through thin/set-back bricks and on merlon tops/flanks → the box sits behind the thinnest,
+  most recessed face, stays 2 cm under open tops and inside the bevel at open ends and merlon flanks. Joint faces of
+  the bricks are darkened less (the mortar now carries the joint). Remaining nit: a pale sliver at one end merlon
+  of the close view (to check at the next iteration).
