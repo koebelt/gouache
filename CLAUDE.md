@@ -60,6 +60,7 @@ assets/shaders/          WGSL: common, atmosphere (sky gradient), sky_sh, shadow
                          lighting, accumulate (TAA), exposure_reduce, bloom_down/up, tonemap (AgX), blit
                          grass_common/grass_spawn/grass/flowers, grass_push (push spring), wind_lines (post),
                          canopy (+canopy_prep, leaf_mask, leaf_atlas): tree leaf cards, masses, litter; blit (upscale)
+                         water (surface/falls/clumps/debris/splashes), water_refl + water_comp (half-res reflections), plants
 scenes/  bookmarks/      committed JSON scene docs and camera bookmarks
 docs/reference/          reference images (git-ignored, local only) + <name>.match.json (committed)
 docs/shots/              match iterations (iter_* ignored), side-by-sides referenced from LOOKDEV
@@ -67,7 +68,7 @@ docs/STUDY/              Phase 0 research
 ```
 Frame graph: sky SH → sun shadow map (PCSS) → G-buffer → GI probes (SDF ray march; feed SSGI misses) →
 half-res geometry + GTAO → SSGI (half-res screen march → SDF fallback, temporal, à-trous) → deferred lighting
-→ TAA → shadow-aware exposure → bloom → AgX tonemap. Reversed-Z (view depth = near/depth), Y up, north = −Z. `Frame` uniform in `common.wgsl` must mirror `FrameUniforms` in `frame.rs` exactly.
+→ water (forward, + half-res reflections) → TAA → shadow-aware exposure → bloom → AgX tonemap. Reversed-Z (view depth = near/depth), Y up, north = −Z. `Frame` uniform in `common.wgsl` must mirror `FrameUniforms` in `frame.rs` exactly.
 
 ## Hard rules
 - Never claim something "looks good" without a saved side-by-side vs a reference; open and look at it.

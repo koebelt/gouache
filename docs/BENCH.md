@@ -216,3 +216,20 @@ compared MB of cached grids: ~30 % of the main thread); grass field rows, edited
 terrain mesh in parallel. Full rebuilds (bit-identical, hashed): grass field + attributes g2_base 341 → 30 ms, g5_water
 150 → 14 ms; terrain mesh g2_base 139 → 28 ms, g5_water 82 → 23 ms. Left in a water drag: the stroke itself
 (`apply_water`, sequential) and waiting on the GPU.
+
+Water under 1 ms (ADR-094 am. 2, 2026-11-24): reflections traced at half resolution in their own pass, faded ripple
+octaves and rings skipped. Water cost = wall p50 with water − with `GOUACHE_WATER=0`, same session, min of 3, `--steady`:
+| view | 1080p before → now | 50 % scale (editor default) before → now |
+|---|---|---|
+| g5_pond | 1.9 → 1.30 | 0.67 → 0.47 |
+| g5_pond_low | 2.9 → 2.03 | 1.02 → 0.62 |
+| g5_falls | 1.3 → 1.08 | 0.66 → 0.55 |
+| g5_wide | 3.0 → 1.91 | 1.86 → 0.99 |
+| g5_cascade | 1.5 → 1.13 | — → 0.54 |
+| g5_river | 1.0 → 0.78 | — → 0.42 |
+| g5_slope | 1.3 → 0.89 | — → 0.79 |
+Reflection trace (half res) ~0.2 ms and composite ~0.05 ms at 1080p (g5_wide); the surface shader itself ~1.8 ms there,
+spread thin: ripples 0.24, flecks 0.37, still-water extras 0.28, floor variation 0.19, gusts 0.12, sun 0.05, haze
+0.02, foam block 0.27. Tried without gain: sharing lattice products in `vnoise3` (bit-identical, 0 ms: the compiler
+already does it; a dynamically indexed array version was 2 ms slower), cone-stepped / 48-step SDF march (0 ms),
+tetrahedral SDF normal and sky ambient for SDF hits (0 ms). Stability (§12) unchanged on g5_pond / pond_low / wide.

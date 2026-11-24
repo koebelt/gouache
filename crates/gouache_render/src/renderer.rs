@@ -99,6 +99,10 @@ struct Targets {
     /// The water pass's own depth (ADR-079): its layers (surface, foam clumps, fall bodies) sort among themselves; the
     /// opaque scene's depth is tested in the shader.
     water_depth: wgpu::TextureView,
+    /// Reflection requests of the water surface (ADR-094 am. 2): [ray direction, weight], full internal resolution.
+    water_req: wgpu::TextureView,
+    /// Traced water reflections, one pixel of each 2×2 block: [radiance, which pixel of the block (−1: none)].
+    water_refl: wgpu::TextureView,
     /// Sun visibility: raw PCSS and denoised (ADR-045).
     sun_raw: wgpu::TextureView,
     sun: wgpu::TextureView,
@@ -204,6 +208,9 @@ struct Pipelines {
     water: [wgpu::RenderPipeline; WATER_KINDS],
     /// Fall splashes (ADR-084): drops blended over the water, no depth or motion writes.
     splash: wgpu::RenderPipeline,
+    /// Water reflections traced at half resolution (ADR-094 am. 2), then added back to the image.
+    water_refl: wgpu::ComputePipeline,
+    water_comp: wgpu::RenderPipeline,
     gi_update: wgpu::ComputePipeline,
     /// Shadow map → min-depth map (ADR-025).
     shadow_reduce: wgpu::ComputePipeline,
@@ -955,7 +962,10 @@ impl Renderer {
             gi_filt: [half("gi_filt0", HDR), half("gi_filt1", HDR)],
             gi_geo: half("gi_geo", HDR),
             depth: view(&tex2d(d, "depth", w, h, DEPTH, rt)),
-            water_depth: view(&tex2d(d, "water_depth", w, h, DEPTH, U::RENDER_ATTACHMENT)),
+            // Sampled by the reflection passes (ADR-094 am. 2).
+            water_depth: view(&tex2d(d, "water_depth", w, h, DEPTH, rt)),
+            water_req: view(&tex2d(d, "water_req", w, h, HDR, rt)),
+            water_refl: view(&tex2d(d, "water_refl", w.div_ceil(2), h.div_ceil(2), HDR, st)),
             albedo: view(&tex2d(d, "albedo", w, h, wgpu::TextureFormat::Rgba8UnormSrgb, rt)),
             normal: view(&tex2d(d, "normal", w, h, GB_NORMAL, rt)),
             ao: half("ao", HDR),
@@ -1502,6 +1512,16 @@ impl Renderer {
                                 wgpu::ColorWrites::ALL
                             },
                         }),
+                        // Reflection request (ADR-094 am. 2): the nearest water layer's (zero but on the surface).
+                        Some(wgpu::ColorTargetState {
+                            format: HDR,
+                            blend: None,
+                            write_mask: if splash {
+                                wgpu::ColorWrites::empty()
+                            } else {
+                                wgpu::ColorWrites::ALL
+                            },
+                        }),
                     ],
                 }),
                 multiview_mask: None,
@@ -1515,6 +1535,40 @@ impl Renderer {
             water_pipe("water_fall", "fs_fall", false),
         ];
         let splash = water_pipe("splash", "fs_splash", true);
+        let wcm = lib.module(d, "water_comp.wgsl")?;
+        let water_comp = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("water_comp"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &wcm,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &wcm,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                // Added to the image (the water pass already blended everything else).
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: HDR,
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::One,
+                            dst_factor: wgpu::BlendFactor::One,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                        alpha: wgpu::BlendComponent::REPLACE,
+                    }),
+                    write_mask: wgpu::ColorWrites::COLOR,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
         let cm = lib.module(d, "canopy.wgsl")?;
         let canopy = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("canopy"),
@@ -1715,6 +1769,8 @@ impl Renderer {
             wind_lines,
             water,
             splash,
+            water_refl: compute(lib, "water_refl.wgsl")?,
+            water_comp,
             flower_spawn,
             flowers,
             flower_shadow,
@@ -3887,12 +3943,25 @@ impl Renderer {
             let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("water"),
                 timestamp_writes: self.profiler.as_ref().map(|p| p.render(slot::WATER)),
-                color_attachments: &[att(&t.hdr), att(&t.velocity)],
+                color_attachments: &[
+                    att(&t.hdr),
+                    att(&t.velocity),
+                    Some(wgpu::RenderPassColorAttachment {
+                        view: &t.water_req,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    }),
+                ],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &t.water_depth,
+                    // Kept for the reflection passes (ADR-094 am. 2).
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(0.0),
-                        store: wgpu::StoreOp::Discard,
+                        store: wgpu::StoreOp::Store,
                     }),
                     stencil_ops: None,
                 }),
@@ -3915,6 +3984,60 @@ impl Renderer {
                 p.set_index_buffer(ob.slice(..), wgpu::IndexFormat::Uint32);
                 p.draw_indexed(0..*oc, 0, 0..1);
             }
+            drop(p);
+            // Reflections (ADR-094 am. 2): traced at half resolution, then added to the image.
+            let tv = wgpu::BindingResource::TextureView;
+            let rbg = self.bind(
+                d,
+                &self.pipes.water_refl.get_bind_group_layout(0),
+                &[
+                    self.uniforms.as_entire_binding(),
+                    tv(&t.depth),
+                    tv(&t.normal),
+                    tv(&t.radiance),
+                    tv(&scene.gi.sdf_view),
+                    tv(&scene.gi.alb_view),
+                    wgpu::BindingResource::Sampler(&self.s_linear),
+                    tv(&self.shadow_view),
+                    wgpu::BindingResource::Sampler(&self.s_shadow),
+                    self.sky_buf.as_entire_binding(),
+                    scene.gi.probes.as_entire_binding(),
+                    tv(&t.water_req),
+                    tv(&t.water_depth),
+                    tv(&t.water_refl),
+                ],
+            );
+            {
+                let mut p = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("water_refl"),
+                    timestamp_writes: self.profiler.as_ref().map(|p| p.compute(slot::WATER_REFL)),
+                });
+                p.set_pipeline(&self.pipes.water_refl);
+                p.set_bind_group(0, &rbg, &[]);
+                p.dispatch_workgroups(w.div_ceil(2).div_ceil(8), h.div_ceil(2).div_ceil(8), 1);
+            }
+            let cbg = self.bind(
+                d,
+                &self.pipes.water_comp.get_bind_group_layout(0),
+                &[
+                    self.uniforms.as_entire_binding(),
+                    tv(&t.water_req),
+                    tv(&t.water_depth),
+                    tv(&t.water_refl),
+                    self.sky_buf.as_entire_binding(),
+                ],
+            );
+            let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("water_comp"),
+                timestamp_writes: None,
+                color_attachments: &[att(&t.hdr)],
+                depth_stencil_attachment: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            p.set_pipeline(&self.pipes.water_comp);
+            p.set_bind_group(0, &cbg, &[]);
+            p.draw(0..3, 0..1);
         }
         // Temporal accumulation.
         let (src, dst) = ((self.frame_index as usize + 1) % 2, self.frame_index as usize % 2);

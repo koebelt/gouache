@@ -1751,3 +1751,16 @@ bodies without it (`without_lookup`). (3) Rows in parallel (rayon; each sample a
 schedule-independent, hashed identical): `grass_grid_rect` (+ its rock pre-pass), `grass_attr_rect`, `Sculptor::rows`,
 `Heightfield::mesh`. Water drag 29 → 15 ms/frame, raise brush sculpt CPU 46 → 7.5 ms (docs/BENCH.md). Test
 `the_water_surface_is_built_off_the_frame_and_the_latest_edit_wins`.
+**Amendment 2 (2026-11-24, user: water under 1 ms per frame): half-resolution reflections.** At 50 % scale g5_wide's
+water did not scale with pixels; the reflection (SSR + SDF fallback with probe lookup) was half of it, slow through the
+registers it held in the water shader rather than its march (cone-stepped or capped marches: no change). The surface
+now writes a reflection request (location 2: ray direction, the weight of the reflection in its final colour — Fresnel,
+gust sheen, chute mix, white, out alpha and `haze_keep`, exact because everything after the reflection is affine in
+it) and stores the water depth; `water_refl.wgsl` traces one pixel of each 2×2 block, rotating with the frame so the
+history gathers all four; `water_comp.wgsl` adds them back (additive full-screen draw), weighting the four nearest
+blocks by distance, ray direction (cos³²) and view depth, the sky where none matches. Other kinds write weight 0.
+`haze.wgsl` gains `haze_weights` / `haze_keep` / `sky_seen` (`apply_haze` unchanged in value). Also skipped where
+their weight is exactly 0: ripple octaves past the first fully faded one, rings past their footprint fade. Shots ΔE
+max 2 (converged stills), stability report identical. Water cost 1080p 0.8-2.0 ms (was 1.0-3.0), 50 % scale 0.42-0.99
+ms on every G5 view (docs/BENCH.md). Not done (look): a texture noise (ALU was shown not to be the limit), fewer
+octaves, half-resolution water. Evidence: docs/shots/g5/perf_adr094_am2_halfres_reflections.png (before | after).

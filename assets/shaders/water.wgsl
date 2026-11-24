@@ -53,9 +53,6 @@ const FALL_LIGHT: vec3<f32> = SHALLOW * 1.6;
 const REFL_SCALE: f32 = 0.6;
 // Glint roughness (GGX alpha): a broad soft highlight on rippled water, not a pinpoint.
 const GLINT_ALPHA: f32 = 0.06;
-const SSR_STEPS: i32 = 28;
-const SSR_MAX_M: f32 = 45.0;
-const SDF_MAX_M: f32 = 60.0;
 
 struct VsOut {
     @builtin(position) clip: vec4<f32>,
@@ -272,6 +269,10 @@ fn vs(
 struct FsOut {
     @location(0) color: vec4<f32>,
     @location(1) motion: vec4<f32>,
+    // Reflection request (ADR-094 am. 2): [ray direction, weight of the reflection in the final colour]; zero (no
+    // reflection) unless the surface sets it — `water_refl.wgsl` traces it at half resolution, `water_comp.wgsl`
+    // adds it back.
+    @location(2) refl: vec4<f32>,
 };
 
 fn project(p: vec3<f32>, vp: mat4x4<f32>) -> vec3<f32> {
@@ -296,6 +297,8 @@ fn ripple_slope(xz: vec2<f32>, t: f32, footprint: f32) -> vec2<f32> {
         let q = vec2(c * xz.x - sn * xz.y, sn * xz.x + c * xz.y) * freq;
         let drift = vec2(0.35, 0.12) * t * (0.6 + 0.25 * fi);
         let fade = 1.0 - smoothstep(0.12, 0.35, footprint * freq);
+        // Finer octaves fade out sooner: from the first one gone, none contributes (far water stops here).
+        if (fade <= 0.0) { break; }
         let g = vnoise3_d(vec3(q + drift, t * (0.25 + 0.1 * fi) + fi * 17.3)).yz;
         // Back through the rotation: d/dx = (c, s)·g, d/dz = (−s, c)·g.
         s += vec2(c * g.x + sn * g.y, c * g.y - sn * g.x) * (freq * amp * fade);
@@ -336,6 +339,8 @@ fn foam_pattern(across: f32, along: f32, steep: f32, t: f32) -> f32 {
 // 0.35 m/s for 3 s (two crests). Returns [slope x, slope z, line]: the slope tilts the normal (it shows in the
 // reflection), the line is a faint light along the crest.
 fn ripple_rings(xz: vec2<f32>, t: f32, footprint: f32) -> vec3<f32> {
+    // Thin features fade before they alias (the factor at the end): nothing to draw past it.
+    if (footprint >= 0.08) { return vec3(0.0); }
     let cell = 3.0;
     let c0 = floor(xz / cell);
     var out = vec3(0.0);
@@ -571,77 +576,6 @@ fn surface_sun(p: vec3<f32>, noise: f32) -> f32 {
         v += textureSampleCompareLevel(t_shadow, s_shadow, uv + o, sp.z - 0.002);
     }
     return v * 0.25;
-}
-
-// What the visible sky shows in direction `d` (lighting.wgsl's backdrop: haze below the horizon, gradient above).
-fn sky_seen(d: vec3<f32>, sun: vec3<f32>, sun_rad: vec3<f32>) -> vec3<f32> {
-    let grad = sky_gradient(d, sun, frame.sky_low.rgb, frame.sky_high.rgb, frame.sun_color.rgb)
-        * frame.params.w * frame.sun_color.w * frame.sky_tint.rgb;
-    return mix(haze_color(d, sun, sun_rad), grad, smoothstep(0.0, 0.3, d.y));
-}
-
-// Reflected radiance along `dir` from `origin` on the surface.
-fn reflection(origin: vec3<f32>, dir: vec3<f32>, noise: f32, sun: vec3<f32>, sun_rad: vec3<f32>) -> vec3<f32> {
-    let res = vec2<i32>(frame.resolution.xy);
-    // 1. Screen-space march: geometric steps, then a short bisection on the first crossing.
-    var t = 0.05 + 0.1 * noise;
-    var prev_t = 0.0;
-    var hit = false;
-    var hit_uv = vec2(0.0);
-    for (var i = 0; i < SSR_STEPS; i++) {
-        let s = project(origin + dir * t, frame.view_proj);
-        if (any(s.xy < vec2(0.0)) || any(s.xy > vec2(1.0)) || s.z <= 0.0) { break; }
-        let sd = textureLoad(t_depth, clamp(vec2<i32>(s.xy * frame.resolution.xy), vec2(0), res - 1), 0);
-        if (sd > 0.0) {
-            let surf = frame.camera_pos.w / sd;
-            if (s.z > surf && s.z - surf < 0.3 + t * 0.06) {
-                // Refine between the last step in front and this one.
-                var lo = prev_t;
-                var hi = t;
-                for (var b = 0; b < 4; b++) {
-                    let m = 0.5 * (lo + hi);
-                    let sm = project(origin + dir * m, frame.view_proj);
-                    let dm = textureLoad(t_depth, clamp(vec2<i32>(sm.xy * frame.resolution.xy), vec2(0), res - 1), 0);
-                    if (dm > 0.0 && sm.z > frame.camera_pos.w / dm) { hi = m; } else { lo = m; }
-                }
-                let sh = project(origin + dir * hi, frame.view_proj);
-                let spx = clamp(vec2<i32>(sh.xy * frame.resolution.xy), vec2(0), res - 1);
-                // Surfaces facing away from the ray were seen through a gap: not a hit.
-                let sn = gb_unpack(textureLoad(t_normal, spx, 0)).xyz;
-                if (dot(sn, dir) < 0.25) {
-                    hit = true;
-                    hit_uv = sh.xy;
-                }
-                break;
-            }
-        }
-        prev_t = t;
-        t = t * 1.22 + 0.06;
-        if (t > SSR_MAX_M) { break; }
-    }
-    var screen = vec3(0.0);
-    var w_screen = 0.0;
-    if (hit) {
-        screen = textureSampleLevel(t_radiance, s_lin, hit_uv, 0.0).rgb;
-        // Fade toward the fallback at the screen border (no hard cut where the march leaves the image).
-        let edge = min(min(hit_uv.x, 1.0 - hit_uv.x), min(hit_uv.y, 1.0 - hit_uv.y));
-        w_screen = smoothstep(0.0, 0.08, edge);
-        if (w_screen >= 1.0) { return screen; }
-    }
-    // 2. Off screen: the SDF volume (coarse, so it only fills in what the screen does not have), else the sky.
-    var fallback: vec3<f32>;
-    let st = sdf_march(origin + dir * 0.1, dir, frame.vol_origin.w * 0.5, SDF_MAX_M);
-    if (st > 0.0) {
-        let p = origin + dir * (st + 0.1);
-        let hn = sdf_normal(p);
-        let surf = p + hn * frame.vol_origin.w;
-        let direct = sun_rad / PI * max(dot(hn, sun), 0.0) * sun_vis(surf);
-        let indirect = gi_sample(surf, hn, hn, frame);
-        fallback = vol_albedo(p) * (direct + indirect + fill_light(frame, hn));
-    } else {
-        fallback = sky_seen(dir, sun, sun_rad);
-    }
-    return mix(fallback, screen, w_screen);
 }
 
 // A fall body (ADR-080), shaded by the water it holds: per-pixel normal from the rope/bulge field, the local
@@ -938,7 +872,6 @@ fn fs(i: VsOut) -> FsOut {
     let n_refl = normalize(n + side * bands.x * 0.13 * still);
     var r = reflect(-v, n_refl);
     r = normalize(vec3(r.x, max(r.y, 0.02), r.z));
-    let refl = reflection(p + n * 0.02, r, noise, sun, sun_rad);
     let ndv = max(dot(n, v), 1e-3);
     // Gust patches (ADR-093) break the mirror: the reflection there turns to a soft, brighter sheen of the sky (many
     // small facets each catching a piece of it), so a passing gust reads as a pale, ruffled patch running downwind.
@@ -956,14 +889,19 @@ fn fs(i: VsOut) -> FsOut {
     let fh = F0 + (1.0 - F0) * pow(1.0 - max(dot(h, v), 0.0), 5.0);
     let glint = sun_rad * d_ggx * fh / (4.0 * ndv) * step(1e-4, ndl) * vis * (1.0 - frame.night.y * 0.7) * 0.5;
 
-    var color = below * (1.0 - fres) + refl * fres + glint;
+    // The reflection is traced at half resolution and added after this pass (ADR-094 am. 2): everything below is
+    // affine in it, so `kr` follows its weight through each step (blends, the haze) and the pass writes it.
+    var color = below * (1.0 - fres) + glint;
+    var kr = fres;
     if (gw > 0.001) {
         var shg: array<vec4<f32>, 9>;
         for (var k = 0u; k < 9u; k++) { shg[k] = sky[k]; }
         let sheen = sh9_irradiance(shg, vec3(0.0, 1.0, 0.0)) * frame.params.w * frame.sun_color.w * frame.ambient_tint.rgb
             / PI;
         let facets = 0.6 + 0.8 * smoothstep(0.0, 0.05, length(gust.xy));
-        color = mix(color, color * 0.85 + sheen * 0.22 * facets, gw * 0.55 * smoothstep(0.03, 0.1, depth_v));
+        let gm = gw * 0.55 * smoothstep(0.03, 0.1, depth_v);
+        color = mix(color, color * 0.85 + sheen * 0.22 * facets, gm);
+        kr *= 1.0 - 0.15 * gm;
     }
     // The rings' crests catch a little light.
     color += (ambient + sun_rad / PI * vis * 0.3) * 0.4 * min(rings.z, 1.0) * smoothstep(0.03, 0.1, depth_v);
@@ -1023,12 +961,14 @@ fn fs(i: VsOut) -> FsOut {
         let alpha = mix(mix(0.45, 0.88, band), 0.1, gap);
         var sheet = sheet_col;
         // Light on moving water: the sky reflected (view-dependent) and a sheen sliding down the strands.
-        sheet = mix(sheet, refl, fres * 0.8 * (1.0 - gap));
+        let ks = fres * 0.8 * (1.0 - gap);
+        sheet *= 1.0 - ks;
         let down = p.y + 5.0 * t;
         let sheen = smoothstep(0.62, 0.7, vnoise3(vec3(p.x * 4.0 + p.z * 4.0, down * 0.5, t * 0.2)))
             * smoothstep(thr - 0.2, thr - 0.05, st);
         sheet += white * 0.25 * sheen;
         color = mix(color, sheet, fall);
+        kr = mix(kr, ks, fall);
         out_alpha = mix(1.0, alpha, fall);
         w = max(w, smoothstep(thr, thr + 0.025, st));
     }
@@ -1038,16 +978,21 @@ fn fs(i: VsOut) -> FsOut {
         let lump = vnoise3(p * 2.2 + vec3(0.0, -t * 0.8, 0.0)) * 0.6 + vnoise3(p * 5.1) * 0.4;
         let white_lit = white * mix(0.8, 1.0, smoothstep(0.42, 0.58, lump));
         color = mix(color, white_lit, wf);
+        kr *= 1.0 - wf;
         out_alpha = mix(out_alpha, 1.0, wf);
     }
 
     if (dbg == 0u || dbg == 5u) {
         color = apply_haze(color, p, sun, sun_rad);
+        kr *= haze_keep(p);
     } else if (dbg == 4u) {
         color = n * 0.5 + 0.5;
+        kr = 0.0;
     }
     var o: FsOut;
     o.color = vec4(color, out_alpha);
     o.motion = water_motion(i);
+    // Blended over what is behind with `out_alpha`: the reflection lands with that share too.
+    o.refl = vec4(r, kr * out_alpha);
     return o;
 }
