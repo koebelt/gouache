@@ -31,15 +31,15 @@ const GAP: f32 = 0.024;
 /// How far the mortar sits back from the brick faces (m).
 const MORTAR_INSET: f32 = 0.008;
 /// Mortar colour (sRGB): pale warm lime.
-const MORTAR_COLOR: [f32; 3] = [0.8, 0.76, 0.68];
+const MORTAR_COLOR: [f32; 3] = [0.82, 0.69, 0.57];
 /// Amplitude of the course seam wave (m).
 const WAVE_AMP: f32 = 0.022;
 /// How far the bottom course reaches below the lowest ground under a brick (m).
 const BURY: f32 = 0.07;
 /// Base brick colour (sRGB): warm terracotta.
-const BRICK_COLOR: [f32; 3] = [0.84, 0.56, 0.45];
+const BRICK_COLOR: [f32; 3] = [0.85, 0.63, 0.5];
 /// Pale (sandy) brick colour mixed into a few bricks.
-const PALE_COLOR: [f32; 3] = [0.88, 0.74, 0.62];
+const PALE_COLOR: [f32; 3] = [0.88, 0.76, 0.63];
 /// Rounded-box bevel segments per brick edge.
 const BEVEL_SEGS: u32 = 2;
 /// Ground profile sample spacing along the wall (m) and smoothing half-window (m).
@@ -273,12 +273,15 @@ pub fn wall_bricks(wall: &WallIntent, ground: &dyn Fn(f32, f32) -> f32) -> Optio
                 )
                 .max(Vec3::splat(0.02));
                 let center = Vec3::new(p.x, 0.5 * (top + bottom), p.z) + nrm * jut;
-                // Mortar: reaches past the brick to its neighbours (sideways and down; up only where a course sits
-                // on top), never jutting with the brick. Merlons only get a bed under them.
-                // Sideways it reaches only towards a neighbour; at an open end or a merlon's flank it stays inside the
-                // brick's rounded edge (a square mortar corner would poke through the bevel).
-                let reach = 0.5 * GAP + 0.004;
-                let joint = 0.5 * (ub - ua) - half.x + 0.004;
+                // Mortar: reaches well past the brick into its neighbours (sideways and down; up only where a
+                // course sits on top), hidden behind their faces, so small turns and tilts never open a slit; it
+                // never juts with the brick. Sideways it reaches only towards a neighbour; at an open end it stays
+                // inside the brick's rounded edge (a square mortar corner would poke through the bevel). End bricks
+                // of a course reach up and down only to the middle of the joint (the toothed end is open there).
+                // Merlons have none: they rest on the top course.
+                let end = ua <= a + 1e-4 || ub >= b - 1e-4;
+                let reach = 0.5 * GAP + if end { 0.004 } else { 0.02 };
+                let joint = 0.5 * (ub - ua) - half.x + 0.02;
                 let inside = -0.04;
                 let left = if crown || ua <= a + 1e-4 { inside } else { joint };
                 let right = if crown || ub >= b - 1e-4 { inside } else { joint };
@@ -293,6 +296,7 @@ pub fn wall_bricks(wall: &WallIntent, ground: &dyn Fn(f32, f32) -> f32) -> Optio
                         0.5 * thick * 0.93 - 0.015 - MORTAR_INSET,
                     ),
                 );
+                let mortar = if crown { (Vec3::ZERO, Vec3::ZERO) } else { mortar };
                 bricks.push(Brick {
                     key: (k as u32, i),
                     center,
@@ -322,7 +326,8 @@ pub fn wall_bricks(wall: &WallIntent, ground: &dyn Fn(f32, f32) -> f32) -> Optio
     }
     // Crown: one course of merlons on the top seam.
     let crown_h = COURSE_H * (0.95 + 0.15 * h01(hk(seed, courses as u32, 0, 0xc0)));
-    let y0 = |u: f32| ys[courses] + seam_wave(seed, courses, u);
+    // Merlons rest directly on the top course (no mortar bed): their bottom drops by the joint.
+    let y0 = |u: f32| ys[courses] + seam_wave(seed, courses, u) - GAP;
     let y1 = |u: f32| ys[courses] + seam_wave(seed, courses, u) + crown_h;
     lay(courses, u_a, u_b, &y0, &y1, true);
     Some(bricks)
@@ -331,7 +336,7 @@ pub fn wall_bricks(wall: &WallIntent, ground: &dyn Fn(f32, f32) -> f32) -> Optio
 /// A brick's colour: terracotta varied in value and warmth; a few pale, sandy bricks.
 fn brick_color(h: u32) -> [f32; 3] {
     let v = 0.9 + 0.16 * h01(hash_u32(h ^ 11));
-    let warm = (h01(hash_u32(h ^ 12)) - 0.5) * 0.12;
+    let warm = (h01(hash_u32(h ^ 12)) - 0.5) * 0.08;
     let pale = if h01(hash_u32(h ^ 13)) < 0.09 { 0.55 + 0.3 * h01(hash_u32(h ^ 14)) } else { 0.0 };
     let c = [
         BRICK_COLOR[0] * (1.0 + warm * 0.4),

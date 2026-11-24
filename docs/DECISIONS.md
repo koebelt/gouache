@@ -1838,3 +1838,6 @@ closing loops, trees/rocks avoiding walls.
 fill with mortar (pale warm lime, set back ≥ 2.3 cm from the faces): a flat 12-triangle box behind every brick,
 reaching only towards its actual neighbours (not past open ends, merlon flanks or open tops), sheared and grown with
 the brick, so drawing, erasing and the spring-in keep it. 10 m wall: mesh 1.06 → 1.24 ms. LOOKDEV_G7 iter04.
+**Amendment 2 (2026-11-24, user: gaps in the mortar, mortar nearer the brick colour, sandier wall, merlons without
+mortar):** mortar overlaps 2 cm into neighbouring bricks (end bricks mid-joint only); brick base (0.85, 0.63, 0.50),
+mortar (0.82, 0.69, 0.57); merlons sit directly on the top course with no mortar bed. LOOKDEV_G7 iter05.

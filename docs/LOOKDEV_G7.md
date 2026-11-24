@@ -39,3 +39,9 @@ over a path and a slope, and a straight 1 m wall); bookmarks `g7_wall`, `g7_wall
   most recessed face, stays 2 cm under open tops and inside the bevel at open ends and merlon flanks. Joint faces of
   the bricks are darkened less (the mortar now carries the joint). Remaining nit: a pale sliver at one end merlon
   of the close view (to check at the next iteration).
+- iter05 (user, editor screenshot: gaps in the mortar; mortar closer to the bricks; whole wall sandier; top bricks
+  resting on the wall without mortar; docs/shots/g7/iter05_g7_wall_low.png, iter05_g7_wall_close.png): the slits
+  came from neighbouring mortar boxes that only overlapped by 8 mm while bricks turn, tilt and follow the curve →
+  mortar reaches 2 cm into its neighbours (hidden behind their faces; end bricks of a course still stop mid-joint so
+  the toothed end stays clean). Bricks sandier (0.85, 0.63, 0.50) with less warm/cool spread, mortar a pale sandy
+  terracotta (0.82, 0.69, 0.57). Merlons have no mortar and drop by the joint to sit on the top course.
