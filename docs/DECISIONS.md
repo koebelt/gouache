@@ -1844,4 +1844,5 @@ mortar (0.82, 0.69, 0.57); merlons sit directly on the top course with no mortar
 **Amendment 3 (2026-11-24, user close-up of the target wall): hand-cut blocks.** Bricks are no longer rounded boxes:
 a sharp box on an edge-dense grid with per-edge wandering chamfers, occasional chipped corners, skewed outlines and
 slightly uneven faces, normals taken from the shaped grid (crisp facets, never razor edges); joints 1.1 cm; blocks
-0.33 × 0.25 m; peach palette with world-space painted mottling. LOOKDEV_G7 iter06.
+0.33 × 0.25 m; peach palette with world-space painted mottling. 10 m wall: mesh 1.2 → 3.2 ms (still well inside a
+frame; only moving walls re-mesh). LOOKDEV_G7 iter06.
