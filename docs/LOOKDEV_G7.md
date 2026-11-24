@@ -45,3 +45,12 @@ over a path and a slope, and a straight 1 m wall); bookmarks `g7_wall`, `g7_wall
   mortar reaches 2 cm into its neighbours (hidden behind their faces; end bricks of a course still stop mid-joint so
   the toothed end stays clean). Bricks sandier (0.85, 0.63, 0.50) with less warm/cool spread, mortar a pale sandy
   terracotta (0.82, 0.69, 0.57). Merlons have no mortar and drop by the joint to sit on the top course.
+- iter06 (user close-up screenshot of the target wall; docs/shots/g7/iter06_g7_wall_low.png, iter06_g7_wall_close.png).
+  Target: hand-cut sandstone blocks — flat faces, narrow chamfers of wandering width, chipped corners, slightly
+  out-of-square outlines, very thin joints, pale peach with soft blotches. Ours were pillowy rounded bricks.
+  → new block mesher: a sharp box on a grid dense near the edges; each of the 12 edges chamfered by a depth that
+  wanders along it (6-28 mm), 28 % of corners chipped (25-60 mm facet), outline skewed by per-corner nudges
+  (±2 cm along, ±1.5 cm up), faces a few millimetres uneven; normals from the shaped grid (crisp facets). Joints
+  2.4 → 1.1 cm; blocks 0.30 → 0.33 m, courses 0.22 → 0.25 m, more length/height jitter; palette peach
+  (0.90, 0.67, 0.55), mortar (0.80, 0.66, 0.56); painted mottling (world-space fBm, ±7/16/24 % r/g/b, warmer where
+  darker). Open: mottling still faint at mid range; faces flatter than the reference's slight bulge.

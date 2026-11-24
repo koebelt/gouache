@@ -1841,3 +1841,7 @@ the brick, so drawing, erasing and the spring-in keep it. 10 m wall: mesh 1.06 â
 **Amendment 2 (2026-11-24, user: gaps in the mortar, mortar nearer the brick colour, sandier wall, merlons without
 mortar):** mortar overlaps 2 cm into neighbouring bricks (end bricks mid-joint only); brick base (0.85, 0.63, 0.50),
 mortar (0.82, 0.69, 0.57); merlons sit directly on the top course with no mortar bed. LOOKDEV_G7 iter05.
+**Amendment 3 (2026-11-24, user close-up of the target wall): hand-cut blocks.** Bricks are no longer rounded boxes:
+a sharp box on an edge-dense grid with per-edge wandering chamfers, occasional chipped corners, skewed outlines and
+slightly uneven faces, normals taken from the shaped grid (crisp facets, never razor edges); joints 1.1 cm; blocks
+0.33 Ã— 0.25 m; peach palette with world-space painted mottling. LOOKDEV_G7 iter06.
