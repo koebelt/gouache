@@ -1798,3 +1798,39 @@ Tests: `the_plants_layer_is_untouched_ground_until_brushed`, `the_plants_brush_a
 `the_plants_tool_brushes_flowers_in_and_out_with_undo`.
 **Not done.** Choosing a flower species (drifts pick them by rule); plants on fast water or flowers on rock, paths
 and painted ground (the rules forbid them).
+
+## ADR-097 G7 stage 1: brick walls laid in wall space; the wall tool (accepted, 2026-11-24)
+**Context.** G7 asks for a wall tool: a drawn curve becomes irregular bevelled bricks along courses, conforming to
+the terrain, grass clearing around it, ends and height, regeneration under 16 ms perceived with spring-in, an
+animated eraser and animated undo/redo. The clean room (BUILDING_SYSTEM §1, §3, §10, §18.2) gives the layout; the
+Phase 0.4 capture (crenellated free-standing garden wall) gives proportions.
+**Decision.**
+- Intent: `SceneDoc.walls: Vec<WallIntent>` {path (x, z control points ~0.5 m apart), height (body, default 1.4 m),
+  thickness (0.42 m), seed, s0}. Bricks are derived (`gouache_buildings::brick_wall`, no GPU).
+- Wall space (u = absolute arc length, y = height above the smoothed ground): course seams at jittered heights
+  (~0.22 m), each seam a slow frequency-drifting sine (±2 cm; bottom seam flat); bricks on a jittered lattice in
+  absolute u (~0.30 m), offset half a brick on alternate courses; slivers merge into their neighbour; open ends
+  toothed (odd courses stop short); a crown of merlons (on-on-off-on-off pattern turned per five-brick group).
+  Bricks are *sheared* to their seams and the ground slope (verticals stay vertical, neighbours meet), the bottom
+  course reaches 7 cm below the lowest ground under each brick.
+- Bricks keyed by (seed, course, lattice index) in absolute u: extending a wall only adds bricks at the end; a
+  piece cut by the eraser keeps `s0` (its start along the original wall) and so its bricks.
+- Each brick: rounded box (2 bevel segments), corners nudged by ≤ 2.4 cm (hand-made), small yaw/pitch jitter, 10 %
+  jutting 1-3 cm from a face, own shade; baked darkening near the ground and on faces looking into joints.
+- Grass: each wall adds oriented footprints per path segment to `SceneDoc::pads` (grass gives way, 0.3 m skirt;
+  walls do not level the ground). `Footprint::coverage` gained a bounding reject (many small footprints).
+- Rendering: two wall buffers in the renderer (settled walls, walls with bricks in motion), drawn with the scene
+  G-buffer and shadow pipelines; walls are in the GI volume (`BuiltScene::walls` → `volume_meshes`).
+- Editor (key K): drag draws (cursor trail smoothed by a 5-point moving average, resampled at 0.5 m); a stroke
+  starting within 0.8 m of a wall end continues that wall (at its start, `s0` moves back by the added length);
+  Shift-drag erases within the ring (radius/2), splitting walls; panel: wall height. One history entry per stroke
+  (`Edit::Walls(before)`). Animation: every change re-lays all walls and compares brick keys — new bricks spring up
+  from their bottom face (0.45 s overshoot spring, 35 ms delay per course so walls rise from the ground), removed
+  bricks shrink away (0.22 s), kept bricks follow. Drawing, erasing, undo and redo all animate through this.
+  Terrain edits re-lay walls (no animation). Grass updates live around the growing end / the eraser.
+**Cost.** A 10 m wall (≈220 bricks) lays out in 0.09 ms and meshes in 1.1 ms (≈50 k vertices): regeneration runs
+on the main thread well inside a frame; only walls with moving bricks are re-meshed per frame. No worker needed
+yet (revisit for very long walls). Editor smoke with the wall tool 11.8-13 ms/frame, as before.
+**Look.** docs/LOOKDEV_G7.md: 4 iterations; blind critic 2.5/5 overall — palette, brick variety/wear, crown and base
+grounding are the next fixes. Not done yet: corners (sharp turns), height handle on existing walls, arches/holes,
+closing loops, trees/rocks avoiding walls.

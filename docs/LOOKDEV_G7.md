@@ -1,0 +1,33 @@
+# LOOKDEV G7 — wall tool
+
+Reference: the local Phase 0.4 capture `docs/reference/captured/tool_drag_wall/frame_007.jpg` (wall region crop;
+captures are never committed) — a free-standing crenellated brick garden wall, ~1.5 m, pale salmon bricks. Ref 01/02
+`stone_wall_base` regions join at the formal match pass. Scene `g7_walls` (g2_pass terrain + a 6 m-radius curved wall
+over a path and a slope, and a straight 1 m wall); bookmarks `g7_wall`, `g7_wall_ref` (≈ the capture's angle),
+`g7_wall_close`.
+
+## Stage 1 (2026-11-24, ADR-097): bricks laid in wall space, the wall tool
+- iter00 (docs/shots/g7/iter00_wall.png): courses read, toothed ends and crown work. Where the curve climbs the slope
+  the bricks were *rolled* to the ground slope one by one → a jumble of tilted bricks.
+- iter01: bricks are *sheared* to their seams and the ground (clean-room §18.2: bricks bend with the row wave) →
+  continuous courses on slopes.
+- iter02: baked darkening on the faces that look into the joints; paler terracotta.
+- iter03 (docs/shots/g7/iter03_wall_crop.png, iter03_wall_noon.png): top 5 differences vs the capture, fixed 1-3:
+  1. Bricks long and thin (1.7:1), toy-like; capture squarer (≈1.3:1), more varied → course 0.22 m, brick 0.30 m,
+     lattice jitter ±21 % (geometry).
+  2. Joints open and visible; capture packs bricks tight, edges read by shading → gap 2.2 → 1.0 cm (geometry).
+  3. Crown strictly alternating; capture mixes 1- and 2-brick merlons → five-brick pattern on-on-off-on-off turned
+     per group (tool logic).
+  4. Face relief: capture has more bricks proud/recessed (open).
+  5. Colour: ours more saturated, pale outliers too strong (open).
+- Critic (blind, iter03 crop vs capture crop): picked ours as the imitation (85 %). Scores: brick shape 3, joints 2,
+  crown 2, surface variation 2, grounding 3, overall 2.5. Gives ours away: crown still reads regular and merlons
+  look loose; uniform brick size/bevel and perfect bond; joints still too dark and even (bricks look stacked, no
+  mortar mass); saturated orange with random outlier bricks, plastic sheen; no wear/chips on faces and corners;
+  perfectly even plan, height and base line. Checklist: rounded edges PASS; no two identical FAIL (shape/bevel);
+  contact darkening marginal FAIL; programmer art FAIL.
+- Next iteration (top 3 from the critic): (a) palette — desaturated salmon, broad low-frequency tonal drift along
+  the wall instead of per-brick outliers, matte; (b) per-brick size/bevel variety + worn corners (noise on corner
+  nudges and bevel radius; occasional chipped corner), softer joints (less seam darkening); (c) crown merlons
+  embedded (share the course seam, some 2 courses high) and the base buried in soil/grass (grass up to the wall,
+  dirt skirt).

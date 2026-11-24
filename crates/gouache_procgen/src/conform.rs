@@ -32,6 +32,12 @@ impl Footprint {
 
     /// Coverage 0..1: 1 inside, a smooth falloff to 0 at `margin` outside (grass flattening, scatter exclusion).
     pub fn coverage(&self, x: f32, z: f32, margin: f32) -> f32 {
+        // Cheap reject first (walls bring many small footprints to every grass sample).
+        let (dx, dz) = (x - self.center[0], z - self.center[1]);
+        let r = self.half[0] + self.half[1] + margin;
+        if dx.abs() > r || dz.abs() > r {
+            return 0.0;
+        }
         let d = self.sdf(x, z);
         if d <= 0.0 { 1.0 } else { falloff(d, margin.max(1e-3)) }
     }

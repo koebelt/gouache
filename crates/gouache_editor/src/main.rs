@@ -265,6 +265,7 @@ fn upload_world(ctx: &GpuContext, renderer: &mut Renderer, doc: &SceneDoc) -> go
     renderer.set_scene(ctx, &built.meshes, &vol);
     renderer.set_trees(ctx, &built.trees);
     renderer.set_boulders(ctx, &built.boulders());
+    renderer.set_walls(ctx, &built.walls);
     if let Some(rect) = gouache_buildings::scene_build::rock_rect(doc, &hf) {
         let mask = hf.rock_grid(&doc.terrain.rocks);
         renderer.set_rocks(ctx, rect, (hf.origin, hf.cell, hf.n as u32), &hf.h, &mask);
@@ -483,6 +484,9 @@ impl Running {
         } else {
             let ring = if self.sculptor.tool == Tool::Tree && self.sculptor.tree_mode == TreeMode::Place {
                 2.5 * self.sculptor.tree_size
+            } else if self.sculptor.tool == Tool::Wall {
+                // Drawing: a wall's width; Shift: the eraser.
+                if invert { self.sculptor.radius.min(4.0) * 0.5 } else { 0.3 }
             } else {
                 self.sculptor.radius
             };
@@ -495,6 +499,7 @@ impl Running {
         let mut rows = Vec::new();
         let mut changed = false;
         let tree_tool = self.sculptor.tool == Tool::Tree;
+        let wall_tool = self.sculptor.tool == Tool::Wall;
         match (dragging, hit) {
             // Tree edit (ADR-041): select / move / resize with the gizmo.
             (true, Some(p)) if edit_mode => {
@@ -539,6 +544,18 @@ impl Running {
             (false, _) if self.sculptor.tree_active() => {
                 self.sculptor.tree_end();
             }
+            // Wall tool (G7, ADR-097): draw / continue a wall, Shift erases.
+            (true, Some(p)) if wall_tool => {
+                let p = Vec2::new(p.x, p.z);
+                if self.sculptor.wall_active() {
+                    self.sculptor.wall_drag(p);
+                } else {
+                    self.sculptor.wall_begin(p, invert);
+                }
+            }
+            (false, _) if self.sculptor.wall_active() => {
+                self.sculptor.wall_end();
+            }
             (true, Some(p)) => {
                 let p = Vec2::new(p.x, p.z);
                 // Tools disturb the grass (ADR-030): a flick outward when the stroke starts, then a gentle push
@@ -573,6 +590,14 @@ impl Running {
             let (scales, growing) = self.sculptor.tree_scales();
             self.renderer.set_tree_scales(&self.ctx, &scales);
             self.trees_growing = growing;
+            changed = true;
+        }
+        // Walls (G7): the settled walls when they change, the moving bricks every frame while anything moves.
+        if let Some((settled, live)) = self.sculptor.take_walls() {
+            if let Some(m) = settled {
+                self.renderer.set_walls(&self.ctx, &m);
+            }
+            self.renderer.set_walls_live(&self.ctx, &live);
             changed = true;
         }
         // Placed rocks and cliff boulders (ADR-089): re-placed live while a rock is moved or resized.
@@ -672,6 +697,7 @@ impl Running {
             primitives: Vec::new(),
             trees: Vec::new(),
             rocks: Vec::new(),
+            walls: Vec::new(),
             look: cur.look.clone(),
         };
         doc.terrain.seed = (gouache_math::rng::hash_u64(seed) >> 32) as u32;
@@ -1256,6 +1282,7 @@ impl ApplicationHandler for EditorApp {
                     KeyCode::KeyG => r.sculptor.set_tool(Tool::Tree),
                     KeyCode::KeyB => r.sculptor.set_tool(Tool::Rock),
                     KeyCode::KeyP => r.sculptor.set_tool(Tool::Plants),
+                    KeyCode::KeyK => r.sculptor.set_tool(Tool::Wall),
                     KeyCode::Delete | KeyCode::Backspace if r.sculptor.tool == Tool::Rock => {
                         r.sculptor.rock_delete_selected();
                     }

@@ -280,6 +280,9 @@ pub struct Renderer {
     rocks: Option<RockGpu>,
     /// Boulders (ADR-089): placed rocks and cliff boulders (vertices, indices, index count).
     boulders: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
+    /// Brick walls (G7, ADR-097): drawn like the scene, from their own buffers: [settled walls, walls with bricks
+    /// in motion] (the wall tool re-meshes only the second every frame).
+    walls: [Option<(wgpu::Buffer, wgpu::Buffer, u32)>; 2],
     grass: Option<GrassGpu>,
     /// Rock cover per terrain sample (u32 mm of rock surface above the ground, atomic max), written by the rock drape
     /// and read by the grass spawn: grass grows right up to the visible rock (ADR-023). Sized to the terrain grid.
@@ -828,6 +831,7 @@ impl Renderer {
             brush: None,
             rocks: None,
             boulders: None,
+            walls: [None, None],
             grass: None,
             wind_time: 0.0,
             wind_prev: None,
@@ -2396,6 +2400,39 @@ impl Renderer {
         ));
     }
 
+    /// Install the brick walls (G7, ADR-097; `gouache_buildings::brick_wall`). Empty removes them.
+    pub fn set_walls(&mut self, ctx: &GpuContext, mesh: &MeshData) {
+        self.set_wall_slot(ctx, 0, mesh);
+    }
+
+    /// The walls whose bricks are moving (spring-in, erase), re-meshed every frame by the editor. Empty removes them.
+    pub fn set_walls_live(&mut self, ctx: &GpuContext, mesh: &MeshData) {
+        self.set_wall_slot(ctx, 1, mesh);
+    }
+
+    fn set_wall_slot(&mut self, ctx: &GpuContext, slot: usize, mesh: &MeshData) {
+        if mesh.indices.is_empty() && self.walls[slot].is_none() {
+            return;
+        }
+        self.static_gen += 1;
+        if mesh.indices.is_empty() {
+            self.walls[slot] = None;
+            return;
+        }
+        let init = |label, contents: &[u8], usage| {
+            ctx.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents,
+                usage,
+            })
+        };
+        self.walls[slot] = Some((
+            init("wall_v", bytemuck::cast_slice(&mesh.vertices), wgpu::BufferUsages::VERTEX),
+            init("wall_i", bytemuck::cast_slice(&mesh.indices), wgpu::BufferUsages::INDEX),
+            mesh.indices.len() as u32,
+        ));
+    }
+
     /// Install the trees (ADR-032): bark meshes (drawn per tree) and leaf clusters; every tree at full scale.
     /// Empty removes them.
     pub fn set_trees(&mut self, ctx: &GpuContext, trees: &[gouache_procgen::TreeModel]) {
@@ -3163,6 +3200,11 @@ impl Renderer {
                 p.set_vertex_buffer(0, scene.vbuf.slice(..));
                 p.set_index_buffer(scene.ibuf.slice(..), wgpu::IndexFormat::Uint32);
                 p.draw_indexed(0..scene.index_count, 0, 0..1);
+                for (vb, ib, n) in self.walls.iter().flatten() {
+                    p.set_vertex_buffer(0, vb.slice(..));
+                    p.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                    p.draw_indexed(0..*n, 0, 0..1);
+                }
                 if let Some(r) = &self.rocks {
                     p.set_vertex_buffer(0, r.out.slice(..));
                     p.set_index_buffer(r.index.slice(..), wgpu::IndexFormat::Uint32);
@@ -3422,6 +3464,11 @@ impl Renderer {
             p.set_vertex_buffer(0, scene.vbuf.slice(..));
             p.set_index_buffer(scene.ibuf.slice(..), wgpu::IndexFormat::Uint32);
             p.draw_indexed(0..scene.index_count, 0, 0..1);
+            for (vb, ib, n) in self.walls.iter().flatten() {
+                p.set_vertex_buffer(0, vb.slice(..));
+                p.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                p.draw_indexed(0..*n, 0, 0..1);
+            }
             if let Some(r) = &self.rocks {
                 let rbg = self.bind(
                     d,

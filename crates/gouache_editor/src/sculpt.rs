@@ -14,7 +14,9 @@ use gouache_procgen::{
     TreeIntent, TreeModel,
 };
 use gouache_render::volume::SceneVolume;
-use gouache_world::SceneDoc;
+use gouache_world::{SceneDoc, WallIntent};
+
+mod walls;
 
 /// Brush presets (keys 1-9, 0 or the panel).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +48,8 @@ pub enum Tool {
     Rock,
     /// Brush flowers, cattails or lily pads in or out (key P; ADR-096); where they may grow stays automatic.
     Plants,
+    /// Draw brick walls; continue one from its end; Shift-drag erases (key K; G7, ADR-097).
+    Wall,
 }
 
 /// Rock tool mode (ADR-089).
@@ -92,7 +96,7 @@ struct TreeDrag {
 }
 
 /// One undoable edit (ADR-033: strokes and tree placements share one history).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum Edit {
     Stroke,
     Trees(usize),
@@ -106,6 +110,8 @@ enum Edit {
     RockModify(usize, RockIntent),
     /// A rock was removed (index, its intent).
     RockRemove(usize, RockIntent),
+    /// The walls changed (all walls before the edit; G7).
+    Walls(Vec<WallIntent>),
 }
 
 /// One redoable edit.
@@ -118,6 +124,7 @@ enum Redo {
     RockAdd(RockIntent),
     RockModify(usize, RockIntent),
     RockRemove(usize),
+    Walls(Vec<WallIntent>),
 }
 
 /// Spring growth of a newly placed tree (scale over seconds since placement): overshoots a little and settles.
@@ -144,7 +151,7 @@ fn spacing_factor(s: Species) -> f32 {
 
 impl Tool {
     /// All tools in panel/key order.
-    pub const ALL: [Tool; 13] = [
+    pub const ALL: [Tool; 14] = [
         Tool::Raise,
         Tool::Lower,
         Tool::Smooth,
@@ -158,6 +165,7 @@ impl Tool {
         Tool::Tree,
         Tool::Rock,
         Tool::Plants,
+        Tool::Wall,
     ];
 
     /// Default strength per dab and flat-core hardness.
@@ -171,7 +179,7 @@ impl Tool {
             Tool::Ramp => (0.6, 0.5),
             Tool::Water => (1.0, 0.3),
             Tool::Paint | Tool::Grass | Tool::Plants => (0.25, 0.4),
-            Tool::Tree | Tool::Rock => (1.0, 0.0),
+            Tool::Tree | Tool::Rock | Tool::Wall => (1.0, 0.0),
         }
     }
 
@@ -191,6 +199,7 @@ impl Tool {
             Tool::Tree => "G",
             Tool::Rock => "B",
             Tool::Plants => "P",
+            Tool::Wall => "K",
         }
     }
 
@@ -218,6 +227,7 @@ impl Tool {
             Tool::Tree => "Tree / bush",
             Tool::Rock => "Rock",
             Tool::Plants => "Plants",
+            Tool::Wall => "Wall",
         }
     }
 
@@ -245,6 +255,10 @@ impl Tool {
             Tool::Rock => {
                 "Click to place a rock. Edit: click a rock, drag inside its ring to move it, drag the ring to \
                  resize it; turn and reshape it in the panel."
+            }
+            Tool::Wall => {
+                "Drag to build a brick wall; start at a wall's end to continue it. Shift-drag erases (the ring). \
+                 Walls sit on the ground and follow it."
             }
             Tool::Plants => {
                 "Brush flowers, cattails or lily pads in; Shift brushes them out. They still only grow where they \
@@ -397,6 +411,11 @@ pub struct Sculptor {
     /// Set when another rebuild was requested while one was running.
     rebuild_pending: bool,
     anim: Option<UndoAnim>,
+    /// Wall tool (G7, ADR-097): height of new walls, the bricks on screen, and a running draw or erase stroke.
+    pub wall_height: f32,
+    wall_view: walls::WallView,
+    wall_draw: Option<walls::WallDraw>,
+    wall_erase: Option<walls::WallErase>,
 }
 
 impl Sculptor {
@@ -416,7 +435,7 @@ impl Sculptor {
         let rock_shapes =
             doc.rocks.iter().map(|r| gouache_procgen::boulder::unit_rock(r.seed, PLACED_LEVEL)).collect();
         let cliff = gouache_buildings::scene_build::cliff_boulders(&doc, &hf);
-        Self {
+        let mut s = Self {
             doc,
             hf,
             tool: Tool::Raise,
@@ -469,7 +488,13 @@ impl Sculptor {
             grass_dirty: None,
             rebuild_pending: false,
             anim: None,
-        }
+            wall_height: 1.4,
+            wall_view: walls::WallView::default(),
+            wall_draw: None,
+            wall_erase: None,
+        };
+        s.walls_follow_terrain();
+        s
     }
 
     /// Select a tool (resets the plateau core to the tool's default).
@@ -554,7 +579,7 @@ impl Sculptor {
                 BrushKind::Plants { plant: self.plant_kind, amount: if invert { -1.0 } else { 1.0 } }
             }
             // Routed to `tree_begin` / the rock tool by the editor; a neutral grass stroke if called anyway.
-            Tool::Tree | Tool::Rock => BrushKind::Grass { height: 1.0, density: 1.0 },
+            Tool::Tree | Tool::Rock | Tool::Wall => BrushKind::Grass { height: 1.0, density: 1.0 },
             Tool::Water => BrushKind::Water { depth: self.water_depth.max(0.2) },
         };
         let stroke = BrushStroke { brush, radius: self.radius, strength, dabs: Vec::new(), hardness };
@@ -851,6 +876,7 @@ impl Sculptor {
     pub fn undo(&mut self) -> Option<Vec<Vertex>> {
         self.end();
         self.tree_end();
+        self.wall_end();
         self.anim_step(f32::INFINITY);
         match self.history.pop()? {
             Edit::Stroke => {
@@ -885,6 +911,11 @@ impl Sculptor {
             Edit::RockRemove(i, r) => {
                 self.insert_rock(i, r);
                 self.redo.push(Redo::RockRemove(i));
+                None
+            }
+            Edit::Walls(before) => {
+                let now = self.walls_swap(before);
+                self.redo.push(Redo::Walls(now));
                 None
             }
             Edit::Trees(n) => {
@@ -941,6 +972,11 @@ impl Sculptor {
             Redo::RockRemove(i) => {
                 let r = self.remove_rock(i);
                 self.history.push(Edit::RockRemove(i, r));
+                None
+            }
+            Redo::Walls(w) => {
+                let before = self.walls_swap(w);
+                self.history.push(Edit::Walls(before));
                 None
             }
             Redo::Trees(v) => {
@@ -1606,6 +1642,8 @@ impl Sculptor {
     }
 
     fn request_rebuild(&mut self) {
+        // Walls re-lay on the edited ground (no animation: same bricks, new heights).
+        self.walls_follow_terrain();
         if self.worker.is_some() {
             self.rebuild_pending = true;
             return;
@@ -1669,6 +1707,57 @@ mod tests {
         doc.terrain.cell_m = 0.5;
         let hf = gouache_buildings::scene_build::terrain(&doc);
         Sculptor::new(doc, hf)
+    }
+
+    fn draw_wall(s: &mut Sculptor, from: Vec2, to: Vec2, erase: bool) {
+        s.wall_begin(from, erase);
+        for i in 1..=40 {
+            s.wall_drag(from.lerp(to, i as f32 / 40.0));
+            s.tick(1.0 / 60.0);
+            s.take_walls();
+        }
+        s.wall_end();
+    }
+
+    #[test]
+    fn walls_draw_continue_erase_and_undo() {
+        let mut s = sculptor();
+        s.set_tool(Tool::Wall);
+        draw_wall(&mut s, Vec2::new(-6.0, 0.0), Vec2::new(2.0, 0.0), false);
+        assert_eq!(s.doc.walls.len(), 1);
+        let len = |w: &WallIntent| {
+            w.path.windows(2).map(|p| (p[1][0] - p[0][0]).hypot(p[1][1] - p[0][1])).sum::<f32>()
+        };
+        assert!((len(&s.doc.walls[0]) - 8.0).abs() < 0.3, "{}", len(&s.doc.walls[0]));
+        // New bricks are moving; once settled everything is in the static mesh.
+        let (_, live) = s.take_walls().expect("bricks spring in");
+        assert!(!live.indices.is_empty());
+        s.tick(3.0);
+        let (settled, live) = s.take_walls().expect("last frame of the animation");
+        assert!(settled.is_some_and(|m| !m.indices.is_empty()) && live.indices.is_empty());
+        assert!(s.take_walls().is_none(), "nothing to upload once still");
+        // Starting at its end continues the same wall.
+        draw_wall(&mut s, Vec2::new(2.2, 0.0), Vec2::new(6.0, 0.0), false);
+        assert_eq!(s.doc.walls.len(), 1);
+        assert!(len(&s.doc.walls[0]) > 11.5, "{}", len(&s.doc.walls[0]));
+        // Shift-drag across the middle cuts it in two; the right piece keeps its place along the wall.
+        s.radius = 2.0;
+        draw_wall(&mut s, Vec2::new(0.0, -2.0), Vec2::new(0.0, 2.0), true);
+        assert_eq!(s.doc.walls.len(), 2);
+        assert!(s.doc.walls[1].s0 > 6.0, "{}", s.doc.walls[1].s0);
+        // The grass under the walls re-derives.
+        assert!(s.take_grass_rect().is_some());
+        s.undo();
+        assert_eq!(s.doc.walls.len(), 1);
+        s.undo();
+        assert!(len(&s.doc.walls[0]) < 8.5);
+        s.undo();
+        assert!(s.doc.walls.is_empty());
+        s.redo();
+        assert_eq!(s.doc.walls.len(), 1);
+        // A click without a drag leaves no wall.
+        draw_wall(&mut s, Vec2::new(10.0, 10.0), Vec2::new(10.1, 10.0), false);
+        assert_eq!(s.doc.walls.len(), 1);
     }
 
     #[test]

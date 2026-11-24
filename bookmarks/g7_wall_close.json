@@ -1,0 +1,17 @@
+{
+ "name": "g7_wall_close",
+ "scene": "scenes/g7_walls.json",
+ "camera": {
+  "eye": [
+   2.5,
+   1.8,
+   11.5
+  ],
+  "target": [
+   -1.0,
+   0.9,
+   7.6
+  ],
+  "fov_y_deg": 40.0
+ }
+}

@@ -212,7 +212,7 @@ fn world_ui(ui: &mut egui::Ui, stats: &Stats, new_name: &mut String, actions: &m
 }
 
 fn brush_ui(ui: &mut egui::Ui, s: &mut Sculptor, stats: &Stats, actions: &mut Vec<Action>) {
-    ui.label("Brush (keys 1-9, 0, G, B, P)");
+    ui.label("Brush (keys 1-9, 0, G, B, P, K)");
     for tool in Tool::ALL.iter() {
         let selected = s.tool == *tool;
         if ui.selectable_label(selected, format!("{}  {}", tool.key(), tool.label())).clicked() {
@@ -243,6 +243,10 @@ fn brush_ui(ui: &mut egui::Ui, s: &mut Sculptor, stats: &Stats, actions: &mut Ve
                 ui.radio_value(&mut s.paint_material, m, name);
             }
         });
+    }
+    if s.tool == Tool::Wall {
+        ui.add(egui::Slider::new(&mut s.wall_height, 0.6..=4.0).text("Wall height").suffix(" m"));
+        ui.small("Radius sets the eraser (Shift-drag).");
     }
     if s.tool == Tool::Plants {
         ui.horizontal(|ui| {

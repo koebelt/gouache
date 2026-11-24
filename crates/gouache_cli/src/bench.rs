@@ -37,6 +37,7 @@ pub fn run(bookmark: &Path, frames: u32, w: u32, h: u32, steady: bool, out: Opti
     r.set_scene(&ctx, &built.meshes, &vol);
     r.set_trees(&ctx, &built.trees);
     r.set_boulders(&ctx, &built.boulders());
+    r.set_walls(&ctx, &built.walls);
     crate::install_rocks(&mut r, &ctx, &doc, &built.heightfield);
     let warmup = 16;
     let mut per_pass = vec![Vec::new(); PASSES.len()];

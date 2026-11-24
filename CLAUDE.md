@@ -37,6 +37,7 @@ GOUACHE_RENDER_SCALE=1 GOUACHE_EDITOR_VSYNC=0 ./target/release/gouache_editor  #
 GOUACHE_EDITOR_TOOL=tree GOUACHE_EDITOR_TREE_MODE=hedge GOUACHE_EDITOR_EXIT_AFTER=150 ./target/release/gouache_editor  # tree tool smoke
 GOUACHE_EDITOR_TOOL=rock GOUACHE_EDITOR_ROCK_MODE=edit GOUACHE_EDITOR_EXIT_AFTER=120 ./target/release/gouache_editor  # rock tool (key B, ADR-089)
 GOUACHE_EDITOR_TOOL=plants GOUACHE_EDITOR_EXIT_AFTER=120 ./target/release/gouache_editor  # plants brush (key P, ADR-096)
+GOUACHE_EDITOR_TOOL=wall GOUACHE_EDITOR_EXIT_AFTER=120 ./target/release/gouache_editor  # wall tool (key K, ADR-097)
 GOUACHE_WIND_TIME=1.5 GOUACHE_PUSH="x,y,z,r" ./target/release/gouache_cli shot …  # wind moment, grass push (ADR-021)
 GOUACHE_DISTURB="x,z,r,kick" GOUACHE_DISTURB_AT=0.3 ./target/release/gouache_cli shot …  # tool disturbance moment (ADR-030)
 GOUACHE_DAY=320 ./target/release/gouache_cli shot --tod 0.45 …  # season (day of year, ADR-031); editor: GOUACHE_EDITOR_DAY
@@ -50,7 +51,7 @@ picks the primary GI (default screen, ADR-010).
 crates/gouache_math      f64 WorldPos, TileCoord quadtree, PCG32/hash, Catmull-Rom, MeshData   [no GPU]
 crates/gouache_procgen   noise/fBm, Heightfield + colouring, grass rules, seasons, trees (grow_tree) [no GPU]
 crates/gouache_world     SceneDoc, Look (+ resolved()), Bookmark, tod (keyframes, solar sun), wind  [no GPU]
-crates/gouache_buildings beveled primitives, scene_build (intent -> meshes)                        [no GPU]
+crates/gouache_buildings beveled primitives, brick_wall (G7 walls in wall space), scene_build (intent -> meshes)                        [no GPU]
 crates/gouache_paint     procedural materials/palettes (stub)
 crates/gouache_render    wgpu renderer: context, shader lib (#import + hot reload), volume (CPU SDF
                          voxeliser), renderer (frame graph), frame (uniforms/camera), profiler (timestamps)

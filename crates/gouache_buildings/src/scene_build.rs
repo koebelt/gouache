@@ -19,6 +19,8 @@ pub struct BuiltScene {
     pub rocks: MeshData,
     /// Boulders on cliffs (ADR-089).
     pub cliff: MeshData,
+    /// Brick walls (G7, ADR-097), drawn from their own buffer (the editor re-lays them live).
+    pub walls: MeshData,
 }
 
 impl BuiltScene {
@@ -34,6 +36,7 @@ impl BuiltScene {
     pub fn volume_meshes(&self) -> Vec<MeshData> {
         let mut v = self.meshes.clone();
         v.push(self.boulders());
+        v.push(self.walls.clone());
         for t in &self.trees {
             v.push(t.bark.clone());
             v.push(gouache_procgen::tree::cluster_proxies(&t.clusters));
@@ -137,7 +140,8 @@ pub fn build_with(doc: &SceneDoc, hf: Heightfield) -> BuiltScene {
     let look = boulder_look(doc);
     let rocks = gouache_procgen::boulder::placed_rocks_mesh(&doc.rocks, &|x, z| hf.sample(x, z), &look);
     let cliff = cliff_boulders(doc, &hf);
-    BuiltScene { heightfield: hf, meshes, trees, rocks, cliff }
+    let walls = crate::brick_wall::walls_mesh(&doc.walls, &|x, z| hf.sample(x, z));
+    BuiltScene { heightfield: hf, meshes, trees, rocks, cliff, walls }
 }
 
 /// The boulder colours: the look's rock colour, so boulders and the rock drape match.

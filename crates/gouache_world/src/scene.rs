@@ -95,6 +95,58 @@ impl Default for WallSpec {
     }
 }
 
+/// A wall drawn with the wall tool (G7, ADR-097; intent: the bricks are laid deterministically at build time).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WallIntent {
+    /// Base curve: world x, z control points (smoothed, about half a metre apart).
+    pub path: Vec<[f32; 2]>,
+    /// Height of the wall body above the local ground (m); the crenellations stand on top.
+    #[serde(default = "default_wall_height")]
+    pub height: f32,
+    /// Thickness (m).
+    #[serde(default = "default_wall_thickness")]
+    pub thickness: f32,
+    /// Brick seed.
+    #[serde(default)]
+    pub seed: u32,
+    /// Arc length of the path's first point along the wall it was cut from (m; 0 for a drawn wall): the bricks
+    /// of a cut piece stay where they were.
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub s0: f32,
+}
+
+fn default_wall_height() -> f32 {
+    1.4
+}
+
+fn default_wall_thickness() -> f32 {
+    0.42
+}
+
+fn is_zero_f32(v: &f32) -> bool {
+    *v == 0.0
+}
+
+impl WallIntent {
+    /// Ground footprints of the wall (one oriented rectangle per path segment, `margin` m wider on each side).
+    pub fn footprints(&self, margin: f32) -> Vec<Footprint> {
+        self.path
+            .windows(2)
+            .filter_map(|w| {
+                let (a, b) = (w[0], w[1]);
+                let d = [b[0] - a[0], b[1] - a[1]];
+                let len = (d[0] * d[0] + d[1] * d[1]).sqrt();
+                (len > 1e-4).then(|| Footprint {
+                    center: [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5],
+                    // Segments overlap a little so the footprint has no seams at bends.
+                    half: [len * 0.5 + self.thickness * 0.25, self.thickness * 0.5 + margin],
+                    yaw_deg: -d[1].atan2(d[0]).to_degrees(),
+                })
+            })
+            .collect()
+    }
+}
+
 /// A camera.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CameraSpec {
@@ -143,15 +195,27 @@ pub struct SceneDoc {
     /// Rocks placed one by one (ADR-089, intent; meshed deterministically at build time).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rocks: Vec<gouache_procgen::RockIntent>,
+    /// Walls (G7, ADR-097).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub walls: Vec<WallIntent>,
     /// Default look.
     #[serde(default)]
     pub look: Look,
 }
 
+/// Soft grass skirt around a wall's footprint (m).
+pub const WALL_GRASS_SKIRT: f32 = 0.3;
+
 impl SceneDoc {
     /// Building pads (footprint, skirt width) of every primitive that conforms the terrain.
     pub fn pads(&self) -> Vec<(Footprint, f32)> {
-        self.primitives.iter().filter_map(Primitive::conform_pad).collect()
+        let mut pads: Vec<(Footprint, f32)> =
+            self.primitives.iter().filter_map(Primitive::conform_pad).collect();
+        // Walls clear the grass under them with a short soft skirt (they do not level the ground).
+        for w in &self.walls {
+            pads.extend(w.footprints(0.04).into_iter().map(|f| (f, WALL_GRASS_SKIRT)));
+        }
+        pads
     }
 
     /// Set the terrain palette's season from `look` (the effective look: a bookmark or CLI may override the scene's;

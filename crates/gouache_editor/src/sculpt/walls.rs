@@ -1,0 +1,465 @@
+//! Wall tool (G7, ADR-097): draw a wall along the cursor, continue one from either end, Shift-drag to erase.
+//!
+//! The bricks are laid by `gouache_buildings::brick_wall` from the walls in the document. Every change (a drag, an
+//! erase, undo/redo, a terrain edit under a wall) re-lays every wall and compares bricks by key (wall seed, course,
+//! lattice index): new bricks spring up out of the course below, bottom courses first; removed bricks shrink away;
+//! bricks that stay simply follow. One mechanism animates drawing, erasing and history.
+//!
+//! Walls with no brick in motion are meshed once into a static mesh; walls with moving bricks (and dying bricks)
+//! are meshed every frame into a small live mesh, so a long drag stays cheap.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use glam::Vec2;
+use gouache_buildings::brick_wall::{Brick, brick_mesh, wall_bricks};
+use gouache_math::mesh::MeshData;
+use gouache_world::WallIntent;
+
+use super::{DirtyRect, Edit, Sculptor};
+
+/// Spacing of the points the cursor leaves while drawing (m).
+const DRAW_STEP: f32 = 0.35;
+/// Distance from a wall end within which a new stroke continues that wall (m).
+const SNAP: f32 = 0.8;
+/// Shortest wall kept (m).
+const MIN_WALL: f32 = 0.5;
+/// Spring-in: seconds per course of delay (bottom courses rise first) and time scale of the spring.
+const COURSE_DELAY: f32 = 0.035;
+const SPRING_RATE: f32 = 3.6;
+/// Shrink-out time of a removed brick (s).
+const SHRINK_S: f32 = 0.22;
+
+/// Key of a brick across re-lays: (wall seed, course, lattice index). Pieces cut from a wall share its seed but not
+/// its lattice positions, so keys stay unique.
+type BrickKey = (u32, u32, i32);
+
+#[derive(Clone, Copy, Debug)]
+struct Laid {
+    brick: Brick,
+    born: f32,
+    /// Index of the wall it belongs to (in `doc.walls`).
+    wall: usize,
+}
+
+/// The bricks on screen and their animation state.
+#[derive(Default)]
+pub struct WallView {
+    alive: BTreeMap<BrickKey, Laid>,
+    dying: Vec<(Brick, f32)>,
+    /// Mesh of the walls with nothing in motion, and which walls it holds.
+    static_mesh: MeshData,
+    static_walls: BTreeSet<usize>,
+    /// The static mesh must be rebuilt.
+    static_dirty: bool,
+    /// Something changed since the last upload.
+    dirty: bool,
+}
+
+/// Spring with a small overshoot (0 → 1 over about half a second at `SPRING_RATE`).
+fn spring(t: f32) -> f32 {
+    crate::sculpt::growth(t * SPRING_RATE)
+}
+
+impl WallView {
+    fn grow(&self, l: &Laid, now: f32) -> f32 {
+        if now - l.born >= 1.6 / SPRING_RATE { 1.0 } else { spring(now - l.born) }
+    }
+
+    fn moving(&self, l: &Laid, now: f32) -> bool {
+        now - l.born < 1.6 / SPRING_RATE
+    }
+
+    /// Re-lay from `walls`: new keys spring in from `now` (`animate`), missing keys shrink away.
+    fn sync(&mut self, walls: &[WallIntent], ground: &dyn Fn(f32, f32) -> f32, now: f32, animate: bool) {
+        let mut next = BTreeMap::new();
+        for (wi, w) in walls.iter().enumerate() {
+            for b in wall_bricks(w, ground).unwrap_or_default() {
+                let key = (w.seed, b.key.0, b.key.1);
+                let born = match self.alive.get(&key) {
+                    Some(old) => old.born,
+                    None if animate => now + COURSE_DELAY * b.key.0 as f32,
+                    None => f32::NEG_INFINITY,
+                };
+                next.insert(key, Laid { brick: b, born, wall: wi });
+            }
+        }
+        if animate {
+            for (k, l) in &self.alive {
+                if !next.contains_key(k) {
+                    self.dying.push((l.brick, now));
+                }
+            }
+        }
+        self.alive = next;
+        self.static_dirty = true;
+        self.dirty = true;
+    }
+
+    /// Whether anything is still moving.
+    fn animating(&self, now: f32) -> bool {
+        !self.dying.is_empty() || self.alive.values().any(|l| self.moving(l, now))
+    }
+
+    /// The meshes to draw now (static, live), or `None` when nothing changed since the last call.
+    fn take(&mut self, now: f32) -> Option<(Option<MeshData>, MeshData)> {
+        let anim = self.animating(now);
+        if !self.dirty && !anim {
+            return None;
+        }
+        self.dying.retain(|(_, d)| now - d < SHRINK_S);
+        let live_walls: BTreeSet<usize> =
+            self.alive.values().filter(|l| self.moving(l, now)).map(|l| l.wall).collect();
+        let static_walls: BTreeSet<usize> =
+            self.alive.values().map(|l| l.wall).filter(|w| !live_walls.contains(w)).collect();
+        let mut static_out = None;
+        if self.static_dirty || static_walls != self.static_walls {
+            let mut m = MeshData::default();
+            for l in self.alive.values().filter(|l| static_walls.contains(&l.wall)) {
+                brick_mesh(&l.brick, 1.0, &mut m);
+            }
+            self.static_mesh = m;
+            self.static_walls = static_walls;
+            self.static_dirty = false;
+            static_out = Some(self.static_mesh.clone());
+        }
+        let mut live = MeshData::default();
+        for l in self.alive.values().filter(|l| live_walls.contains(&l.wall)) {
+            brick_mesh(&l.brick, self.grow(l, now), &mut live);
+        }
+        for (b, d) in &self.dying {
+            let t = ((now - d) / SHRINK_S).clamp(0.0, 1.0);
+            brick_mesh(b, 1.0 - t * t * (3.0 - 2.0 * t), &mut live);
+        }
+        self.dirty = anim;
+        Some((static_out, live))
+    }
+}
+
+/// A wall being drawn: its index in `doc.walls`, the raw cursor points, and the walls before the stroke.
+pub struct WallDraw {
+    idx: usize,
+    raw: Vec<Vec2>,
+    /// Points kept from the wall it continues (prepended or appended), and whether the stroke extends its start.
+    kept: Vec<Vec2>,
+    at_start: bool,
+    s0_kept: f32,
+    before: Vec<WallIntent>,
+}
+
+/// A running erase stroke: the walls before it.
+pub struct WallErase {
+    before: Vec<WallIntent>,
+}
+
+/// Arc length of a polyline.
+fn poly_len(p: &[Vec2]) -> f32 {
+    p.windows(2).map(|w| w[0].distance(w[1])).sum()
+}
+
+/// Smooth and resample the cursor trail into a wall path: a moving average (ends fixed), then points every
+/// half metre. Depends only on nearby points, so the start of a wall does not shift while its end is drawn.
+pub fn wall_path(raw: &[Vec2]) -> Vec<[f32; 2]> {
+    if raw.len() < 2 {
+        return raw.iter().map(|p| [p.x, p.y]).collect();
+    }
+    let n = raw.len();
+    let smooth: Vec<Vec2> = (0..n)
+        .map(|i| {
+            if i == 0 || i == n - 1 {
+                return raw[i];
+            }
+            let r = 2.min(i).min(n - 1 - i);
+            let s: Vec2 = raw[i - r..=i + r].iter().copied().sum();
+            s / (2 * r + 1) as f32
+        })
+        .collect();
+    let len = poly_len(&smooth);
+    let k = ((len / 0.5).round() as usize).max(1);
+    let step = len / k as f32;
+    let mut out = vec![[smooth[0].x, smooth[0].y]];
+    let (mut seg, mut acc) = (0usize, 0.0f32);
+    for j in 1..k {
+        let target = j as f32 * step;
+        while seg + 1 < n && acc + smooth[seg].distance(smooth[seg + 1]) < target {
+            acc += smooth[seg].distance(smooth[seg + 1]);
+            seg += 1;
+        }
+        if seg + 1 >= n {
+            break;
+        }
+        let d = smooth[seg].distance(smooth[seg + 1]).max(1e-6);
+        let p = smooth[seg].lerp(smooth[seg + 1], (target - acc) / d);
+        out.push([p.x, p.y]);
+    }
+    out.push([smooth[n - 1].x, smooth[n - 1].y]);
+    out
+}
+
+/// Cut the parts of `w` within `r` of `c` away. Returns the remaining pieces (bricks keep their places: each
+/// piece's `s0` is where it started along the original wall).
+pub fn erase_wall(w: &WallIntent, c: Vec2, r: f32) -> Option<Vec<WallIntent>> {
+    let pts: Vec<Vec2> = w.path.iter().map(|p| Vec2::new(p[0], p[1])).collect();
+    // Dense polyline with arc lengths.
+    let mut dense: Vec<(Vec2, f32)> = Vec::new();
+    let mut s = w.s0;
+    for seg in pts.windows(2) {
+        let d = seg[0].distance(seg[1]);
+        let k = (d / 0.1).ceil().max(1.0) as usize;
+        for i in 0..k {
+            dense.push((seg[0].lerp(seg[1], i as f32 / k as f32), s + d * i as f32 / k as f32));
+        }
+        s += d;
+    }
+    if let Some(&last) = pts.last() {
+        dense.push((last, s));
+    }
+    let reach = r + w.thickness * 0.5;
+    if !dense.iter().any(|(p, _)| p.distance(c) < reach) {
+        return None;
+    }
+    let mut pieces = Vec::new();
+    let mut run: Vec<(Vec2, f32)> = Vec::new();
+    let mut flush = |run: &mut Vec<(Vec2, f32)>| {
+        if run.len() >= 2 && run[run.len() - 1].1 - run[0].1 >= MIN_WALL {
+            // Back to half-metre control points.
+            let mut path = vec![[run[0].0.x, run[0].0.y]];
+            let mut last = run[0].1;
+            for &(p, s) in &run[1..run.len() - 1] {
+                if s - last >= 0.5 {
+                    path.push([p.x, p.y]);
+                    last = s;
+                }
+            }
+            let (pe, _) = run[run.len() - 1];
+            path.push([pe.x, pe.y]);
+            pieces.push(WallIntent { path, s0: run[0].1, ..w.clone() });
+        }
+        run.clear();
+    };
+    for &(p, s) in &dense {
+        if p.distance(c) < reach {
+            flush(&mut run);
+        } else {
+            run.push((p, s));
+        }
+    }
+    flush(&mut run);
+    Some(pieces)
+}
+
+impl Sculptor {
+    /// Whether a wall stroke (draw or erase) is running.
+    pub fn wall_active(&self) -> bool {
+        self.wall_draw.is_some() || self.wall_erase.is_some()
+    }
+
+    fn walls_sync(&mut self, animate: bool) {
+        let hf = &self.hf;
+        self.wall_view.sync(&self.doc.walls, &|x, z| hf.sample(x, z), self.clock, animate);
+    }
+
+    /// Re-lay the walls on the current terrain (after sculpting under them); no animation.
+    pub(super) fn walls_follow_terrain(&mut self) {
+        if !self.doc.walls.is_empty() {
+            self.walls_sync(false);
+        }
+    }
+
+    /// Start a wall stroke at `p`: draw (continuing a wall whose end is within reach), or erase with `erase`.
+    pub fn wall_begin(&mut self, p: Vec2, erase: bool) {
+        self.anim_step(f32::INFINITY);
+        let before = self.doc.walls.clone();
+        if erase {
+            self.wall_erase = Some(WallErase { before });
+            self.wall_erase_at(p);
+            return;
+        }
+        // Continue the nearest wall end within reach.
+        let end = self
+            .doc
+            .walls
+            .iter()
+            .enumerate()
+            .flat_map(|(i, w)| {
+                let a = w.path.first().map(|q| (i, true, Vec2::new(q[0], q[1])));
+                let b = w.path.last().map(|q| (i, false, Vec2::new(q[0], q[1])));
+                [a, b].into_iter().flatten()
+            })
+            .map(|(i, start, q)| (q.distance(p), i, start, q))
+            .filter(|e| e.0 < SNAP)
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        let (idx, kept, at_start, s0_kept, start) = match end {
+            Some((_, i, at_start, q)) => {
+                let w = &self.doc.walls[i];
+                let mut kept: Vec<Vec2> = w.path.iter().map(|q| Vec2::new(q[0], q[1])).collect();
+                if at_start {
+                    kept.reverse();
+                }
+                (i, kept, at_start, w.s0, q)
+            }
+            None => {
+                let seed = gouache_math::rng::hash_u32(
+                    (self.clock * 1000.0) as u32 ^ (self.doc.walls.len() as u32).wrapping_mul(0x9e37_79b9),
+                );
+                self.doc.walls.push(WallIntent {
+                    path: vec![[p.x, p.y], [p.x, p.y]],
+                    height: self.wall_height,
+                    thickness: gouache_buildings::brick_wall::THICKNESS,
+                    seed,
+                    s0: 0.0,
+                });
+                (self.doc.walls.len() - 1, Vec::new(), false, 0.0, p)
+            }
+        };
+        self.redo.clear();
+        self.wall_draw = Some(WallDraw { idx, raw: vec![start], kept, at_start, s0_kept, before });
+        self.wall_draw_to(p);
+    }
+
+    /// Continue the running wall stroke to `p`.
+    pub fn wall_drag(&mut self, p: Vec2) {
+        if self.wall_erase.is_some() {
+            self.wall_erase_at(p);
+        } else {
+            self.wall_draw_to(p);
+        }
+    }
+
+    fn wall_draw_to(&mut self, p: Vec2) {
+        let Some(d) = self.wall_draw.as_mut() else { return };
+        let last = *d.raw.last().unwrap_or(&p);
+        if last.distance(p) >= DRAW_STEP {
+            d.raw.push(p);
+        }
+        // The trail to the cursor (the cursor point itself is provisional until it is a step away).
+        let mut trail = d.raw.clone();
+        if last.distance(p) > 0.05 && trail.last() != Some(&p) {
+            trail.push(p);
+        }
+        let drawn = wall_path(&trail);
+        let mut path: Vec<Vec2> = d.kept.clone();
+        path.extend(drawn.iter().skip(usize::from(!d.kept.is_empty())).map(|q| Vec2::new(q[0], q[1])));
+        let mut s0 = d.s0_kept;
+        if d.at_start {
+            // Extending the start: the path runs backwards; flip it and move s0 back by what was added, so the
+            // bricks already laid keep their lattice places.
+            path.reverse();
+            s0 -= poly_len(&path) - poly_len(&d.kept);
+        }
+        let w = &mut self.doc.walls[d.idx];
+        w.path = path.iter().map(|q| [q.x, q.y]).collect();
+        w.s0 = s0;
+        self.walls_sync(true);
+        // The grass gives way live around the growing end (the rest of the wall is unchanged).
+        let m = 1.5 + gouache_world::WALL_GRASS_SKIRT;
+        self.grass_world_dirty([p.x - m, p.y - m, p.x + m, p.y + m]);
+    }
+
+    fn grass_world_dirty(&mut self, r: [f32; 4]) {
+        if let Some(d) = self.world_rect(r) {
+            self.grass_dirty = Some(self.grass_dirty.map_or(d, |g| g.union(d)));
+        }
+    }
+
+    fn wall_erase_at(&mut self, p: Vec2) {
+        let r = self.radius.min(4.0) * 0.5;
+        let mut out = Vec::with_capacity(self.doc.walls.len());
+        let mut changed = false;
+        for w in &self.doc.walls {
+            match erase_wall(w, p, r) {
+                Some(pieces) => {
+                    out.extend(pieces);
+                    changed = true;
+                }
+                None => out.push(w.clone()),
+            }
+        }
+        if changed {
+            self.doc.walls = out;
+            self.walls_sync(true);
+            let m = r + 1.0 + gouache_world::WALL_GRASS_SKIRT;
+            self.grass_world_dirty([p.x - m, p.y - m, p.x + m, p.y + m]);
+        }
+    }
+
+    /// Replace the walls (grass and GI follow; bricks animate when `animate`).
+    fn set_walls(&mut self, walls: Vec<WallIntent>, animate: bool) {
+        let touched = walls_rect(&self.doc.walls).into_iter().chain(walls_rect(&walls));
+        self.doc.walls = walls;
+        self.walls_sync(animate);
+        for r in touched {
+            self.grass_world_dirty(r);
+        }
+    }
+
+    /// End the wall stroke: a short wall is dropped; the edit joins the history.
+    pub fn wall_end(&mut self) {
+        if let Some(d) = self.wall_draw.take() {
+            let too_short = self.doc.walls.get(d.idx).is_none_or(|w| {
+                poly_len(&w.path.iter().map(|q| Vec2::new(q[0], q[1])).collect::<Vec<_>>()) < MIN_WALL
+            });
+            if too_short && d.kept.is_empty() {
+                self.doc.walls.remove(d.idx);
+                self.walls_sync(true);
+                return;
+            }
+            self.wall_commit(d.before);
+        }
+        if let Some(e) = self.wall_erase.take()
+            && e.before != self.doc.walls
+        {
+            self.wall_commit(e.before);
+        }
+    }
+
+    fn wall_commit(&mut self, before: Vec<WallIntent>) {
+        // The grass already followed the stroke; the GI volume rebuilds.
+        self.history.push(Edit::Walls(before));
+        self.request_rebuild();
+    }
+
+    /// Undo/redo of a wall edit: swap the walls back (animated).
+    pub(super) fn walls_swap(&mut self, walls: Vec<WallIntent>) -> Vec<WallIntent> {
+        let now = self.doc.walls.clone();
+        self.set_walls(walls, true);
+        self.request_rebuild();
+        now
+    }
+
+    /// Wall meshes to upload: (static mesh if it changed, live mesh), or `None` when nothing changed.
+    pub fn take_walls(&mut self) -> Option<(Option<MeshData>, MeshData)> {
+        self.wall_view.take(self.clock)
+    }
+
+    /// Grid rectangle of a world rectangle [x0, z0, x1, z1] (clamped), if it overlaps the terrain.
+    fn world_rect(&self, [x0, z0, x1, z1]: [f32; 4]) -> Option<DirtyRect> {
+        let (o, c, n) = (self.hf.origin, self.hf.cell, self.hf.n as f32 - 1.0);
+        let g = |v: f32, o: f32| (v - o) / c;
+        let (gx0, gx1) = (g(x0, o[0]).floor(), g(x1, o[0]).ceil());
+        let (gz0, gz1) = (g(z0, o[1]).floor(), g(z1, o[1]).ceil());
+        if gx1 < 0.0 || gz1 < 0.0 || gx0 > n || gz0 > n {
+            return None;
+        }
+        Some(DirtyRect {
+            x0: gx0.max(0.0) as usize,
+            z0: gz0.max(0.0) as usize,
+            x1: gx1.min(n) as usize,
+            z1: gz1.min(n) as usize,
+        })
+    }
+}
+
+/// World rectangles around each wall (its path grown by its footprint and the grass skirt).
+fn walls_rect(walls: &[WallIntent]) -> Vec<[f32; 4]> {
+    walls
+        .iter()
+        .filter_map(|w| {
+            let m = w.thickness + gouache_world::WALL_GRASS_SKIRT + 0.5;
+            let xs = w.path.iter().map(|p| p[0]);
+            let zs = w.path.iter().map(|p| p[1]);
+            let (x0, x1) = xs.fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(v), b.max(v)));
+            let (z0, z1) = zs.fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(v), b.max(v)));
+            (x0 <= x1).then_some([x0 - m, z0 - m, x1 + m, z1 + m])
+        })
+        .collect()
+}
