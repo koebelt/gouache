@@ -3,6 +3,7 @@
 use glam::Vec3;
 use gouache_math::mesh::{MeshData, Vertex, unorm8};
 use gouache_math::{lerp, smoothstep};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::noise::fbm2;
@@ -237,12 +238,9 @@ impl Heightfield {
     /// Build the render mesh with procedural vertex colouring.
     pub fn mesh(&self, spec: &TerrainSpec) -> MeshData {
         let n = self.n;
-        let mut m = MeshData { vertices: Vec::with_capacity(n * n), indices: Vec::new() };
-        for z in 0..n {
-            for x in 0..n {
-                m.vertices.push(self.vertex(spec, x, z));
-            }
-        }
+        // Vertices in parallel (each a function of the heightfield alone; ADR-094: ~50 ms serial at 0.25 m cells).
+        let vertices = (0..n * n).into_par_iter().map(|k| self.vertex(spec, k % n, k / n)).collect();
+        let mut m = MeshData { vertices, indices: Vec::new() };
         for z in 0..n - 1 {
             for x in 0..n - 1 {
                 let i = (z * n + x) as u32;

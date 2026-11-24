@@ -1734,10 +1734,20 @@ footprint; lumps: where white is drawn); (3) one pipeline and fragment entry per
 their order within a kind; the splash pipeline shares the layout and bind group; (4) the level blur reads compact
 level/body arrays and runs its rows in parallel (rayon, already a workspace dependency; each output reads only the
 previous pass: schedule-independent, the same arithmetic in the same order).
-**Not done (would change the look; for the user):** cheaper SDF-hit shading (4-tap normal, fewer probes), a
-lower-resolution reflection, skipping the reflection where it is faint (the Fresnel floor F0 × 0.6 × bands keeps it
-≥ 0.5 % everywhere, so there is no free threshold), rebuilding water off the main thread (one frame of latency).
+**Not done:** a lower-resolution reflection or skipping it where faint (the Fresnel floor F0 × 0.6 × bands keeps it
+≥ 0.5 % everywhere, so there is no free threshold) would change the look. Measured and rejected: a 4-tap tetrahedral
+SDF normal and sky ambient instead of the probes for SDF reflection hits (no gain within noise).
 **Result.** Shots identical (golden ΔE max 2 on all seven G5 bookmarks, as between two shots of the same build);
 water meshes bit-identical (hash of vertices + indices on seven scenes). Wall p50 per view in docs/BENCH.md
 (G5 cost pass). Water rebuild: g2_base 46.7 → 20.1 ms, g5_wide 8.4 → 3.5 ms, g5_water 4.6 → 1.9 ms.
 **Evidence.** docs/shots/g5/perf_adr094_before_after.png (before | after: g5_pond_low, g5_wide, g5_falls).
+**Amendment 1 (2026-11-24, user: "do what you believe is best for performance"): editor CPU.** Profiled a water drag
+on g2_base (15 bodies): the main thread spent ~30 % comparing `WaterBody`s (derived equality included the lookup
+grid, a cache of MBs per body) and most of the rest in the grass-field refresh and the edited terrain vertex rows.
+(1) The water surface is rebuilt on a worker thread from a copy of the heightfield (1 ms), latest wins, never two at
+once; it lands a frame or two after the edit (the only behaviour change: a brief shoreline lag while dragging).
+(2) `WaterBody` equality is the course's (the lookup is derived from it and the grid); the editor's snapshot copies
+bodies without it (`without_lookup`). (3) Rows in parallel (rayon; each sample a function of the heightfield alone:
+schedule-independent, hashed identical): `grass_grid_rect` (+ its rock pre-pass), `grass_attr_rect`, `Sculptor::rows`,
+`Heightfield::mesh`. Water drag 29 → 15 ms/frame, raise brush sculpt CPU 46 → 7.5 ms (docs/BENCH.md). Test
+`the_water_surface_is_built_off_the_frame_and_the_latest_edit_wins`.

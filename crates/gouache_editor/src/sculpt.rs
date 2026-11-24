@@ -2,7 +2,8 @@
 //! (`SceneDoc::terrain_edits`, the same dab format `gouache_cli sculpt` writes), produces vertex-row updates for
 //! dirty rectangles, and rebuilds the GI volume on a worker thread when a stroke ends.
 
-use std::sync::mpsc::{Receiver, channel};
+use rayon::prelude::*;
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use glam::Vec2;
 use gouache_math::mesh::Vertex;
@@ -375,6 +376,10 @@ pub struct Sculptor {
     water_meshes_shown: bool,
     /// The water intent the current surface was derived from (undo/redo replays can change it).
     water_seen: (Vec<gouache_procgen::WaterIntent>, Vec<gouache_procgen::WaterBody>),
+    /// Water surface being rebuilt on a worker thread (ADR-094: ~20 ms on a 15-body scene, off the frame).
+    water_worker: Option<Receiver<gouache_procgen::WaterMesh>>,
+    /// The water changed again while the worker ran: rebuild once more when it lands (latest wins).
+    water_pending: bool,
     /// Same for the grass field (`take_grass_rect`).
     grass_dirty: Option<DirtyRect>,
     /// Set when another rebuild was requested while one was running.
@@ -446,6 +451,8 @@ impl Sculptor {
             water_dirty: false,
             water_meshes_shown,
             water_seen: (Vec::new(), Vec::new()),
+            water_worker: None,
+            water_pending: false,
             grass_dirty: None,
             rebuild_pending: false,
             anim: None,
@@ -683,9 +690,12 @@ impl Sculptor {
         let n = self.hf.n;
         let (x0, x1) = (d.x0.saturating_sub(reach), (d.x1 + reach).min(n - 1));
         let (z0, z1) = (d.z0.saturating_sub(reach), (d.z1 + reach).min(n - 1));
+        // Rows in parallel (ADR-094: half a frame next to a long water stroke); the order is kept.
+        let (hf, spec) = (&self.hf, &self.doc.terrain);
         (z0..=z1)
+            .into_par_iter()
             .map(|z| {
-                let verts = (x0..=x1).map(|x| self.hf.vertex(&self.doc.terrain, x, z)).collect();
+                let verts = (x0..=x1).map(|x| hf.vertex(spec, x, z)).collect();
                 ((z * n + x0) as u32, verts)
             })
             .collect()
@@ -705,19 +715,41 @@ impl Sculptor {
         Some(([x0 as u32, z0 as u32, (x1 - x0 + 1) as u32, (z1 - z0 + 1) as u32], heights, mask))
     }
 
-    /// A fresh water surface when the terrain or the water intent changed since the last call and there is (or was)
-    /// water; `None` otherwise. Cheap: the fill only visits the bodies' reach.
+    /// A fresh water surface when one finished building; `None` otherwise. A change of the terrain or the water
+    /// intent (while there is, or was, water) starts a rebuild on a worker thread from a copy of the heightfield
+    /// (ADR-094): the frame never waits for it, and the surface lands a frame or two later. Changes made while a
+    /// rebuild runs start one more when it lands (latest wins, never two at once).
     pub fn take_water(&mut self) -> Option<gouache_procgen::WaterMesh> {
+        let mut out = None;
+        if let Some(rx) = &self.water_worker {
+            match rx.try_recv() {
+                Ok(mesh) => {
+                    out = Some(mesh);
+                    self.water_worker = None;
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => self.water_worker = None,
+            }
+        }
         let f = &self.hf.features;
         let changed = self.water_seen.0 != f.water || self.water_seen.1 != f.bodies;
         let any = !self.water_seen.0.is_empty() || !self.water_seen.1.is_empty();
-        if !(changed || (self.water_dirty && any)) {
-            self.water_dirty = false;
-            return None;
+        if changed || (self.water_dirty && any) {
+            self.water_seen = (f.water.clone(), f.bodies.iter().map(|b| b.without_lookup()).collect());
+            self.water_pending = true;
         }
         self.water_dirty = false;
-        self.water_seen = (f.water.clone(), f.bodies.clone());
-        Some(gouache_procgen::water_mesh(&self.hf))
+        if self.water_pending && self.water_worker.is_none() {
+            self.water_pending = false;
+            let (tx, rx) = channel();
+            let hf = self.hf.clone();
+            std::thread::spawn(move || {
+                // The receiver may be gone if the editor closed; nothing to do then.
+                let _ = tx.send(gouache_procgen::water_mesh(&hf));
+            });
+            self.water_worker = Some(rx);
+        }
+        out
     }
 
     /// Full heights + mask (after undo/redo replays).
@@ -1640,6 +1672,39 @@ mod tests {
             assert!(levels[k] >= levels[0] - 0.05, "pass {k} sank the water: {levels:?}");
             assert!(mins[k] >= mins[0] - 0.35, "pass {k} dug deeper: {mins:?}");
         }
+    }
+
+    #[test]
+    fn the_water_surface_is_built_off_the_frame_and_the_latest_edit_wins() {
+        let mut s = sculptor();
+        s.set_tool(Tool::Water);
+        s.radius = 4.0;
+        let wait = |s: &mut Sculptor| {
+            for _ in 0..2000 {
+                if let Some(m) = s.take_water() {
+                    return m;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            panic!("the water surface never landed");
+        };
+        s.begin(Vec2::new(0.0, 0.0), false);
+        s.end();
+        let first = wait(&mut s);
+        assert!(!first.is_empty(), "a pond has a surface");
+        // A second pond while nothing runs, then a third before the second lands: the last surface holds all three.
+        s.begin(Vec2::new(10.0, 0.0), false);
+        s.end();
+        // The call that starts a rebuild returns at once, without a surface: the frame does not wait for it.
+        assert!(s.take_water().is_none() && s.water_worker.is_some());
+        s.begin(Vec2::new(-10.0, 0.0), false);
+        s.end();
+        let mut last = wait(&mut s);
+        while s.water_worker.is_some() || s.water_pending {
+            last = wait(&mut s);
+        }
+        assert_eq!(last.positions.len(), gouache_procgen::water_mesh(&s.hf).positions.len());
+        assert!(s.take_water().is_none(), "nothing left to build");
     }
 
     #[test]

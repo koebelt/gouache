@@ -89,8 +89,9 @@ pub const FAST_SPEED: f32 = 1.2;
 /// Segments per acceleration chunk.
 const CHUNK: usize = 16;
 
-/// A water body derived from a water stroke.
-#[derive(Clone, Debug, PartialEq)]
+/// A water body derived from a water stroke. Equality is the course's: the lookup grid is a cache derived from it
+/// and the heightfield's grid (comparing it made the editor's per-frame change check ~30 % of a frame, ADR-094).
+#[derive(Clone, Debug)]
 pub struct WaterBody {
     /// Course samples (x, surface y, z), `STEP` apart (one point for a pond stamped in place).
     pub points: Vec<[f32; 3]>,
@@ -201,6 +202,38 @@ fn extend_to_foot(hf: &Heightfield, pts: &mut Vec<[f32; 2]>, radius: f32) {
 
 /// Where the banks are read, × the carve radius (outside the channel and the plunge pools).
 const BANK_REACH: f32 = 1.4;
+
+impl PartialEq for WaterBody {
+    fn eq(&self, other: &Self) -> bool {
+        self.points == other.points
+            && self.radius == other.radius
+            && self.depth == other.depth
+            && self.dir == other.dir
+            && self.speed == other.speed
+            && self.foam == other.foam
+            && self.falls == other.falls
+            && self.hardness == other.hardness
+            && self.chunks == other.chunks
+    }
+}
+
+impl WaterBody {
+    /// A copy without the lookup grid (a cache of several MB on a long course): enough to compare against later.
+    pub fn without_lookup(&self) -> Self {
+        Self {
+            points: self.points.clone(),
+            radius: self.radius.clone(),
+            depth: self.depth.clone(),
+            dir: self.dir.clone(),
+            speed: self.speed.clone(),
+            foam: self.foam.clone(),
+            falls: self.falls.clone(),
+            hardness: self.hardness,
+            chunks: self.chunks.clone(),
+            lookup: None,
+        }
+    }
+}
 
 /// Nearest-point answers on a heightfield grid rectangle, up to `reach` beyond the carve radius.
 #[derive(Clone, Debug, PartialEq)]

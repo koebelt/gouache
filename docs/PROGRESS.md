@@ -161,8 +161,9 @@ _Last updated: 2026-11-24 (G5 cost pass, ADR-094)._ Resume: read this, then DECI
    debris drifts with gusts and is shoved by the cursor, gust patches run over calm water (ADR-093, stage 30); ducks
    dropped from G5 (user: out of scope). G5 cost pass (ADR-094, docs/BENCH.md): same pixels, water shading −1.3 to −2.2 ms
    wall at 1080p (analytic noise gradients, masked layers skipped, one pipeline per water kind), water rebuild 47 → 20 ms on
-   g2_base (compact parallel level blur); open: re-run the A/B for g5_cascade/river/slope + water-off baseline (machine
-   throttled), look-changing options listed in ADR-094 for the user. Next: ref 02 match (pond + reeds + small fall), uphill-drag editor cost. Carried from G3/G4: BotW reference frames for a match
+   g2_base (compact parallel level blur); am. 1: water surface rebuilt off the frame, grass/terrain rows in parallel —
+   editor water drag on g2_base 29 → 15 ms/frame, raise brush sculpt CPU 46 → 7.5 ms. Water still costs 1.0-3.0 ms
+   wall at 1080p (half of it the reflection). Next: ref 02 match (pond + reeds + small fall), uphill-drag editor cost. Carried from G3/G4: BotW reference frames for a match
    pass (user), stronger mid-range waves, cloud shadows, foliage motion vectors, flower read at mid range.
 2. Perf (ADR-044 done 2026-11-21: editor render scale, shadow cache, screen-density grass, cheaper GI/AO in motion;
    Retina editor 18 → 8-9 ms/frame; ADR-045: TAA un-jitter + denoised sun visibility; ADR-046: F2 render settings screen with presets, every knob live; ADR-047: live GTAO denoise removed the crawling grain in shade; ADR-048: foliage motion vectors + temporal AO, GPU frame time in F2; ADR-049: footprint-sized PCSS, close views 15.7 → 9.9 ms; ADR-050: temporal upscaling, Balanced = 50 % TAAU; ADR-051: AO/GI pixel budget; ADR-052-055: motion vectors in the G-buffer draw, dynamic resolution, packed G-buffer, trees measured cheap). 1080p wall 8.5-11.4 ms vs ≤4 ms working budget (docs/BENCH.md). Next: tree
@@ -173,8 +174,8 @@ _Last updated: 2026-11-24 (G5 cost pass, ADR-094)._ Resume: read this, then DECI
 5. G0 leftovers: CI once a remote exists. 0.4 observation still PARTIAL (terrain-brush sequence would help G2).
 
 ### Known issues
-- Editor: dragging water in a scene with many large bodies costs ~80 ms/frame CPU (water redraw 23 ms with the
-  boundary blend — halved by ADR-094, grass refresh ~8 ms, stroke ~5 ms per move).
+- Editor: dragging water on g2_base (15 bodies) 15 ms/frame after ADR-094 am. 1 (was 29; water surface off the frame,
+  grass/vertex rows parallel); what is left is the stroke itself (`apply_water`, sequential) and GPU time.
 - Rock drape on near-vertical pond pit walls: jagged white teeth and smears seen from low cameras (g5_pond_low).
 - Low-sun sunlit ground too dark vs walls (needs G3 grass blades); faint warm crease lines on far terrain (SSGI).
 - Editor window colour (non-sRGB present) verified by reasoning + smoke test only, not by eye.

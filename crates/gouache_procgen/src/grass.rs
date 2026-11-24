@@ -2,6 +2,7 @@
 //! world state as everything else (rock mask, paths, water, painted materials, building pads), CPU-authoritative and
 //! deterministic; the renderer uploads it and placement queries read it, so drawn grass and queries agree.
 
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::brush::GRASS_HEIGHT_MAX;
@@ -147,17 +148,22 @@ impl Heightfield {
             (x1 + ROCK_REACH).min(self.n - 1),
             (z1 + ROCK_REACH).min(self.n - 1),
         ];
+        // Rows in parallel (ADR-094: ~20 ms per frame next to a long water stroke): every sample is a function of
+        // the heightfield alone, so the result does not depend on the schedule.
         let gw = gx1 - gx0 + 1;
-        let mut rock = Vec::with_capacity(gw * (gz1 - gz0 + 1));
-        for z in gz0..=gz1 {
-            for x in gx0..=gx1 {
-                rock.push(self.rock_amount(spec, x, z));
+        let mut rock = vec![0.0f32; gw * (gz1 - gz0 + 1)];
+        rock.par_chunks_mut(gw).enumerate().for_each(|(j, row)| {
+            for (i, r) in row.iter_mut().enumerate() {
+                *r = self.rock_amount(spec, gx0 + i, gz0 + j);
             }
-        }
+        });
         let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-        let mut out = Vec::with_capacity((x1 - x0 + 1) * (z1 - z0 + 1));
-        for z in z0..=z1 {
-            for x in x0..=x1 {
+        let w = x1 - x0 + 1;
+        let mut out = vec![[0u8; 4]; w * (z1 - z0 + 1)];
+        out.par_chunks_mut(w).enumerate().for_each(|(j, row)| {
+            let z = z0 + j;
+            for (i, o) in row.iter_mut().enumerate() {
+                let x = x0 + i;
                 let [wx0, wz0, wx1, wz1] = self.window(x, z, ROCK_REACH);
                 let mut rock_max: f32 = 0.0;
                 for zz in wz0..=wz1 {
@@ -167,9 +173,9 @@ impl Heightfield {
                     }
                 }
                 let s = self.grass_sample_with(spec, pads, x, z, rock_max);
-                out.push([q(s.tint[0]), q(s.tint[1]), q(s.tint[2]), q(s.density)]);
+                *o = [q(s.tint[0]), q(s.tint[1]), q(s.tint[2]), q(s.density)];
             }
-        }
+        });
         out
     }
 
@@ -200,9 +206,13 @@ impl Heightfield {
     /// r = blade height scale / `GRASS_HEIGHT_MAX` (grass brush), g = moisture, b = dryness, a = path proximity.
     pub fn grass_attr_rect(&self, spec: &TerrainSpec, [x0, z0, x1, z1]: [usize; 4]) -> Vec<[u8; 4]> {
         let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-        let mut out = Vec::with_capacity((x1 - x0 + 1) * (z1 - z0 + 1));
-        for z in z0..=z1 {
-            for x in x0..=x1 {
+        let w = x1 - x0 + 1;
+        let mut out = vec![[0u8; 4]; w * (z1 - z0 + 1)];
+        // Rows in parallel, like `grass_grid_rect`.
+        out.par_chunks_mut(w).enumerate().for_each(|(j, row)| {
+            let z = z0 + j;
+            for (i, o) in row.iter_mut().enumerate() {
+                let x = x0 + i;
                 let wx = self.origin[0] + x as f32 * self.cell;
                 let wz = self.origin[1] + z as f32 * self.cell;
                 let shade = self.canopy.get(z * self.n + x).copied().unwrap_or(0.0)
@@ -211,9 +221,9 @@ impl Heightfield {
                 let wx = self.origin[0] + x as f32 * self.cell;
                 let wz = self.origin[1] + z as f32 * self.cell;
                 let (m, d, p) = self.grass_climate(&spec.grass_field, x, z, wx, wz);
-                out.push([q(h / GRASS_HEIGHT_MAX), q(m), q(d), q(p)]);
+                *o = [q(h / GRASS_HEIGHT_MAX), q(m), q(d), q(p)];
             }
-        }
+        });
         out
     }
 

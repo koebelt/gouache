@@ -186,10 +186,12 @@ the `water` timestamp (8.6-9.9 ms) includes the tail of the lighting compute (5-
 | g5_pond_low | 13.99 | 11.80 (−2.19) |
 | g5_falls | 12.21 | 10.54 (−1.67) |
 | g5_wide | 13.21 | 11.13 (−2.08) |
-g5_cascade / g5_river / g5_slope: a first A/B in the same session gave 10.86 → 10.07, 11.87 → 10.79, 10.49 → 10.01
-(min of 3, before the debris/fall draw-order fix, which does not change the work); the final run was invalidated by the
-machine dropping into a low-power state mid-run (every view ~40-110 ms, both builds). Water-off baseline
-(`GOUACHE_WATER=0`) still to measure.
+| g5_cascade | 10.64 | 9.82 (−0.82) |
+| g5_river | 11.57 | 10.52 (−1.05) |
+| g5_slope | 10.28 | 9.76 (−0.52) |
+(cascade/river/slope re-measured against the pre-ADR-094 build `ae16e8e` after the machine recovered from a low-power
+state that had invalidated the first run.) Water off (`GOUACHE_WATER=0`: no surfaces; plants and wet banks stay): pond
+8.65, pond_low 8.88, falls 9.25, wide 8.11, cascade 8.33, river 9.50, slope 8.44 → the water now costs 1.0-3.0 ms wall.
 
 Per-feature water cost before the pass (ablation, wall): ripple normals 0.6-1.0, SDF reflection fallback 0.4-0.8 (hit
 shading ≈ 80 % of it), flecks 0.4-0.6, still-water extras 0.1-0.5, one shader for all kinds 0.6. After: the surface
@@ -202,3 +204,15 @@ CPU water rebuild (`water_mesh`, every frame an edit reaches a body; bit-identic
 | g5_wide | 8.4 | 3.5 |
 | g5_water | 4.6 | 1.9 |
 g2_base after: blur ~5-8 ms (parallel), surface emit ~7.8, falls ~4.8.
+
+Editor (ADR-094 am. 1), g2_base (bookmark g2_overview, 15 water bodies), 2560×1440 window, vsync off, smoke test
+(orbit, then a stroke; "sculpt CPU" is the smoothed per-frame figure at the stroke's end), HEAD (`330e583`) → new:
+| tool | frame ms | sculpt CPU ms |
+|---|---|---|
+| water drag | 29.0 → 15.0 | 97 → 25 |
+| raise brush | 17.0 → 13.3 | 46 → 7.5 |
+Steps: water surface on a worker thread; `WaterBody` equality without its lookup cache (the per-frame change check
+compared MB of cached grids: ~30 % of the main thread); grass field rows, edited terrain vertex rows and the full
+terrain mesh in parallel. Full rebuilds (bit-identical, hashed): grass field + attributes g2_base 341 → 30 ms, g5_water
+150 → 14 ms; terrain mesh g2_base 139 → 28 ms, g5_water 82 → 23 ms. Left in a water drag: the stroke itself
+(`apply_water`, sequential) and waiting on the GPU.

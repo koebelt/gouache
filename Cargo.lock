@@ -1387,6 +1387,7 @@ dependencies = [
  "gouache_render",
  "gouache_world",
  "image",
+ "rayon",
  "serde",
  "serde_json",
  "wgpu",
