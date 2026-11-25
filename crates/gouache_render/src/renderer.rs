@@ -2,6 +2,8 @@
 //! sky SH -> sun shadow map -> G-buffer -> GI probe update -> SSAO -> SSGI trace/temporal/filter (half res)
 //! -> lighting -> TAA -> tonemap.
 
+use std::collections::BTreeMap;
+
 use glam::{Mat4, Vec3};
 use gouache_math::mesh::{MeshData, Vertex};
 use gouache_procgen::water_plants::{MAT_FLOAT, MAT_SWAY};
@@ -236,6 +238,48 @@ struct Pipelines {
     half_geo: wgpu::ComputePipeline,
 }
 
+/// Vertex and index buffers of a wall mesh, rewritten in place while the mesh fits (grown by half when not).
+struct WallBuf {
+    vb: wgpu::Buffer,
+    ib: wgpu::Buffer,
+    /// Index count drawn.
+    count: u32,
+}
+
+impl WallBuf {
+    fn new(ctx: &GpuContext, mesh: &MeshData) -> Self {
+        let (vb, ib) = Self::alloc(ctx, mesh);
+        Self { vb, ib, count: 0 }
+    }
+
+    fn alloc(ctx: &GpuContext, mesh: &MeshData) -> (wgpu::Buffer, wgpu::Buffer) {
+        let buf = |label, bytes: usize, usage| {
+            ctx.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                // Headroom so a growing mesh (a wall being drawn) is not reallocated every frame.
+                size: (bytes as u64 * 3 / 2).next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT).max(256),
+                usage: usage | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        (
+            buf("wall_v", std::mem::size_of_val(mesh.vertices.as_slice()), wgpu::BufferUsages::VERTEX),
+            buf("wall_i", std::mem::size_of_val(mesh.indices.as_slice()), wgpu::BufferUsages::INDEX),
+        )
+    }
+
+    fn write(&mut self, ctx: &GpuContext, mesh: &MeshData) {
+        let (v, i): (&[u8], &[u8]) =
+            (bytemuck::cast_slice(&mesh.vertices), bytemuck::cast_slice(&mesh.indices));
+        if v.len() as u64 > self.vb.size() || i.len() as u64 > self.ib.size() {
+            (self.vb, self.ib) = Self::alloc(ctx, mesh);
+        }
+        ctx.queue.write_buffer(&self.vb, 0, v);
+        ctx.queue.write_buffer(&self.ib, 0, i);
+        self.count = mesh.indices.len() as u32;
+    }
+}
+
 /// Owns all GPU resources for rendering one view.
 pub struct Renderer {
     settings: RenderSettings,
@@ -280,9 +324,11 @@ pub struct Renderer {
     rocks: Option<RockGpu>,
     /// Boulders (ADR-089): placed rocks and cliff boulders (vertices, indices, index count).
     boulders: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
-    /// Brick walls (G7, ADR-097): drawn like the scene, from their own buffers: [settled walls, walls with bricks
-    /// in motion] (the wall tool re-meshes only the second every frame).
-    walls: [Option<(wgpu::Buffer, wgpu::Buffer, u32)>; 2],
+    /// Brick walls (G7, ADR-097): drawn like the scene, from their own buffers: settled walls in chunks (the editor
+    /// keeps one per wall, so an edit re-uploads only that wall), and the bricks in motion (re-meshed every frame
+    /// by the wall tool; its buffers are reused while the mesh fits).
+    walls: BTreeMap<u32, WallBuf>,
+    walls_live: Option<WallBuf>,
     grass: Option<GrassGpu>,
     /// Rock cover per terrain sample (u32 mm of rock surface above the ground, atomic max), written by the rock drape
     /// and read by the grass spawn: grass grows right up to the visible rock (ADR-023). Sized to the terrain grid.
@@ -831,7 +877,8 @@ impl Renderer {
             brush: None,
             rocks: None,
             boulders: None,
-            walls: [None, None],
+            walls: BTreeMap::new(),
+            walls_live: None,
             grass: None,
             wind_time: 0.0,
             wind_prev: None,
@@ -2400,37 +2447,49 @@ impl Renderer {
         ));
     }
 
-    /// Install the brick walls (G7, ADR-097; `gouache_buildings::brick_wall`). Empty removes them.
+    /// Install the brick walls (G7, ADR-097; `gouache_buildings::brick_wall`) as one chunk, replacing every chunk.
+    /// Empty removes them.
     pub fn set_walls(&mut self, ctx: &GpuContext, mesh: &MeshData) {
-        self.set_wall_slot(ctx, 0, mesh);
+        self.clear_walls();
+        self.set_wall_chunk(ctx, 0, mesh);
+    }
+
+    /// Remove every settled wall chunk.
+    pub fn clear_walls(&mut self) {
+        if !self.walls.is_empty() {
+            self.walls.clear();
+            self.static_gen += 1;
+        }
+    }
+
+    /// Replace settled wall chunk `id` (the editor keys them by wall seed). Empty removes it.
+    pub fn set_wall_chunk(&mut self, ctx: &GpuContext, id: u32, mesh: &MeshData) {
+        if mesh.indices.is_empty() {
+            if self.walls.remove(&id).is_some() {
+                self.static_gen += 1;
+            }
+            return;
+        }
+        let slot = self.walls.entry(id).or_insert_with(|| WallBuf::new(ctx, mesh));
+        slot.write(ctx, mesh);
+        self.static_gen += 1;
     }
 
     /// The walls whose bricks are moving (spring-in, erase), re-meshed every frame by the editor. Empty removes them.
     pub fn set_walls_live(&mut self, ctx: &GpuContext, mesh: &MeshData) {
-        self.set_wall_slot(ctx, 1, mesh);
+        if mesh.indices.is_empty() {
+            if self.walls_live.as_mut().is_some_and(|w| std::mem::take(&mut w.count) > 0) {
+                self.static_gen += 1;
+            }
+            return;
+        }
+        self.walls_live.get_or_insert_with(|| WallBuf::new(ctx, mesh)).write(ctx, mesh);
+        self.static_gen += 1;
     }
 
-    fn set_wall_slot(&mut self, ctx: &GpuContext, slot: usize, mesh: &MeshData) {
-        if mesh.indices.is_empty() && self.walls[slot].is_none() {
-            return;
-        }
-        self.static_gen += 1;
-        if mesh.indices.is_empty() {
-            self.walls[slot] = None;
-            return;
-        }
-        let init = |label, contents: &[u8], usage| {
-            ctx.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(label),
-                contents,
-                usage,
-            })
-        };
-        self.walls[slot] = Some((
-            init("wall_v", bytemuck::cast_slice(&mesh.vertices), wgpu::BufferUsages::VERTEX),
-            init("wall_i", bytemuck::cast_slice(&mesh.indices), wgpu::BufferUsages::INDEX),
-            mesh.indices.len() as u32,
-        ));
+    /// Every wall buffer to draw (settled chunks, then the bricks in motion).
+    fn wall_draws(&self) -> impl Iterator<Item = &WallBuf> {
+        self.walls.values().chain(&self.walls_live).filter(|w| w.count > 0)
     }
 
     /// Install the trees (ADR-032): bark meshes (drawn per tree) and leaf clusters; every tree at full scale.
@@ -3200,10 +3259,10 @@ impl Renderer {
                 p.set_vertex_buffer(0, scene.vbuf.slice(..));
                 p.set_index_buffer(scene.ibuf.slice(..), wgpu::IndexFormat::Uint32);
                 p.draw_indexed(0..scene.index_count, 0, 0..1);
-                for (vb, ib, n) in self.walls.iter().flatten() {
-                    p.set_vertex_buffer(0, vb.slice(..));
-                    p.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
-                    p.draw_indexed(0..*n, 0, 0..1);
+                for w in self.wall_draws() {
+                    p.set_vertex_buffer(0, w.vb.slice(..));
+                    p.set_index_buffer(w.ib.slice(..), wgpu::IndexFormat::Uint32);
+                    p.draw_indexed(0..w.count, 0, 0..1);
                 }
                 if let Some(r) = &self.rocks {
                     p.set_vertex_buffer(0, r.out.slice(..));
@@ -3464,10 +3523,10 @@ impl Renderer {
             p.set_vertex_buffer(0, scene.vbuf.slice(..));
             p.set_index_buffer(scene.ibuf.slice(..), wgpu::IndexFormat::Uint32);
             p.draw_indexed(0..scene.index_count, 0, 0..1);
-            for (vb, ib, n) in self.walls.iter().flatten() {
-                p.set_vertex_buffer(0, vb.slice(..));
-                p.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
-                p.draw_indexed(0..*n, 0, 0..1);
+            for w in self.wall_draws() {
+                p.set_vertex_buffer(0, w.vb.slice(..));
+                p.set_index_buffer(w.ib.slice(..), wgpu::IndexFormat::Uint32);
+                p.draw_indexed(0..w.count, 0, 0..1);
             }
             if let Some(r) = &self.rocks {
                 let rbg = self.bind(

@@ -766,12 +766,16 @@ impl Running {
             self.trees_growing = growing;
             changed = true;
         }
-        // Walls (G7): the settled walls when they change, the moving bricks every frame while anything moves.
-        if let Some((settled, live)) = self.sculptor.take_walls() {
-            if let Some(m) = settled {
-                self.renderer.set_walls(&self.ctx, &m);
+        // Walls (G7): settled chunks (one per wall) when they change, the moving bricks every frame while anything
+        // moves.
+        if let Some(w) = self.sculptor.take_walls() {
+            if w.reset {
+                self.renderer.clear_walls();
             }
-            self.renderer.set_walls_live(&self.ctx, &live);
+            for (id, m) in &w.chunks {
+                self.renderer.set_wall_chunk(&self.ctx, *id, m);
+            }
+            self.renderer.set_walls_live(&self.ctx, &w.live);
             changed = true;
         }
         // Placed rocks and cliff boulders (ADR-089): re-placed live while a rock is moved or resized.

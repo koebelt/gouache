@@ -19,6 +19,7 @@ use gouache_math::CatmullRom;
 use gouache_math::mesh::{MeshData, Vertex, unorm8};
 use gouache_math::rng::hash_u32;
 use gouache_world::WallIntent;
+use rayon::prelude::*;
 
 /// Default wall thickness (m).
 pub const THICKNESS: f32 = 0.42;
@@ -80,6 +81,34 @@ pub struct Brick {
     /// Mortar box behind the brick, in the brick's frame (centre offset, half extents): it fills the joints to the
     /// neighbours and sits `MORTAR_INSET` back from the wall faces.
     pub mortar: (Vec3, Vec3),
+}
+
+impl Brick {
+    /// Whether `o` is this brick to within `tol` (m; also applied to the unitless fields): re-laying a wall whose
+    /// end moved shifts the other bricks by float noise only, and a mesh of either serves for both.
+    pub fn nearly_eq(&self, o: &Self, tol: f32) -> bool {
+        let v = |a: Vec3, b: Vec3| (a - b).abs().max_element() <= tol;
+        let f = |a: f32, b: f32| (a - b).abs() <= tol;
+        self.key == o.key
+            && self.seed == o.seed
+            && self.open == o.open
+            && self.color == o.color
+            && v(self.center, o.center)
+            && v(self.half, o.half)
+            && self.rot.abs_diff_eq(o.rot, tol)
+            && f(self.shear[0], o.shear[0])
+            && f(self.shear[1], o.shear[1])
+            && f(self.ground, o.ground)
+            && f(self.seam_top, o.seam_top)
+            && f(self.taper, o.taper)
+            && v(self.mortar.0, o.mortar.0)
+            && v(self.mortar.1, o.mortar.1)
+            && match (self.arch, o.arch) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a.iter().zip(&b).all(|(a, b)| f(*a, *b)),
+                _ => false,
+            }
+    }
 }
 
 fn h01(h: u32) -> f32 {
@@ -176,12 +205,16 @@ struct GroundProfile {
 }
 
 impl GroundProfile {
+    /// Samples every `GROUND_STEP` from the start of the run (the last one at or just past the end, continued
+    /// straight): the samples, and so the courses, stay where they are while the wall's end is drawn on.
     fn new(curve: &CatmullRom, len: f32, ground: &dyn Fn(f32, f32) -> f32) -> Self {
         let n = (len / GROUND_STEP).ceil() as usize + 1;
-        let step = len / (n - 1).max(1) as f32;
+        let step = GROUND_STEP;
         let raw: Vec<f32> = (0..n)
             .map(|i| {
-                let (p, _) = curve.frame_at_length(i as f32 * step);
+                let s = i as f32 * step;
+                let (p, t) = curve.frame_at_length(s.min(len));
+                let p = p + t * (s - len).max(0.0);
                 ground(p.x, p.z)
             })
             .collect();
@@ -777,6 +810,9 @@ struct BlockShape {
     corner: [Vec3; 8],
 }
 
+/// A block triangle: corners (local), outward direction of its part, chamfer/corner facet, part index.
+type BlockTri = ([[f32; 3]; 3], [f32; 3], bool, u8);
+
 /// Index of the edge between face (a, sa) and face (b, sb), a < b; it runs along the third axis.
 fn edge_index(a: usize, sa: f32, b: usize, sb: f32) -> usize {
     let pair = match (a, b) {
@@ -864,13 +900,15 @@ impl BlockShape {
         p + z0 + (z1 - z0) * f.z
     }
 
-    /// The block's triangles (local, before skew), each with the outward direction of the part it belongs to and
-    /// whether it is a chamfer/corner facet.
-    fn triangles(&self) -> Vec<([[f32; 3]; 3], [f32; 3], bool)> {
+    /// The block's triangles (local, before skew), each with the outward direction of the part it belongs to,
+    /// whether it is a chamfer/corner facet, and the part (one face, one chamfer quad, one corner facet; a part's
+    /// triangles are consecutive and share one normal and their vertices).
+    fn triangles(&self) -> Vec<BlockTri> {
         let n = CHAMFER_CTRL;
         let ts: Vec<f32> = (0..n).map(|k| k as f32 / (n - 1) as f32).collect();
         let mut tris = Vec::with_capacity(160);
         let signs = [-1.0f32, 1.0];
+        let mut part = 0u8;
         // Faces: a fan from the centre over the inset outline.
         for a in 0..3 {
             for sa in signs {
@@ -894,8 +932,9 @@ impl BlockShape {
                 let mut out = [0.0; 3];
                 out[a] = sa;
                 for k in 0..ring.len() {
-                    tris.push(([centre, ring[k], ring[(k + 1) % ring.len()]], out, false));
+                    tris.push(([centre, ring[k], ring[(k + 1) % ring.len()]], out, false, part));
                 }
+                part += 1;
             }
         }
         // Chamfer strips: between the two faces' sides along each edge.
@@ -910,8 +949,9 @@ impl BlockShape {
                         let p1 = self.side_point(a, sa, b, sb, ts[k + 1]);
                         let q0 = self.side_point(b, sb, a, sa, ts[k]);
                         let q1 = self.side_point(b, sb, a, sa, ts[k + 1]);
-                        tris.push(([p0, p1, q1], out, true));
-                        tris.push(([p0, q1, q0], out, true));
+                        tris.push(([p0, p1, q1], out, true, part));
+                        tris.push(([p0, q1, q0], out, true, part));
+                        part += 1;
                     }
                 }
             }
@@ -923,7 +963,8 @@ impl BlockShape {
             let pa = self.side_point(0, s[0], 1, s[1], t(s[2]));
             let pb = self.side_point(1, s[1], 2, s[2], t(s[0]));
             let pc = self.side_point(2, s[2], 0, s[0], t(s[1]));
-            tris.push(([pa, pb, pc], s, true));
+            tris.push(([pa, pb, pc], s, true, part));
+            part += 1;
         }
         tris
     }
@@ -977,6 +1018,67 @@ impl BulgeBox {
     }
 }
 
+/// Distinct local points of one block: the bit pattern of an unwarped point → its index in the warped list (a
+/// small open-addressing table; a block has under a hundred).
+struct PointMemo {
+    keys: [[u32; 3]; Self::SLOTS],
+    idx: [u16; Self::SLOTS],
+}
+
+impl PointMemo {
+    const SLOTS: usize = 256;
+
+    fn new() -> Self {
+        Self { keys: [[0; 3]; Self::SLOTS], idx: [u16::MAX; Self::SLOTS] }
+    }
+
+    /// Index of `p` in `warped`, warping it with `f` the first time it is seen.
+    fn id(&mut self, p: [f32; 3], warped: &mut Vec<Vec3>, f: &dyn Fn([f32; 3]) -> Vec3) -> u16 {
+        let k = p.map(f32::to_bits);
+        let h =
+            k[0].wrapping_mul(0x9e37_79b1) ^ k[1].wrapping_mul(0x85eb_ca77) ^ k[2].wrapping_mul(0xc2b2_ae3d);
+        let mut s = (h >> 24) as usize;
+        for _ in 0..Self::SLOTS {
+            if self.idx[s] == u16::MAX {
+                self.keys[s] = k;
+                self.idx[s] = warped.len() as u16;
+                warped.push(f(p));
+                return self.idx[s];
+            }
+            if self.keys[s] == k {
+                return self.idx[s];
+            }
+            s = (s + 1) % Self::SLOTS;
+        }
+        // Full (never for a block): no sharing for this point.
+        warped.push(f(p));
+        (warped.len() - 1) as u16
+    }
+}
+
+/// The point brick `b` grows from in [`brick_mesh`] (the middle of its bottom face, with the wall bulge), at full
+/// size: scaling a fully grown brick mesh about it matches meshing the brick at a smaller `grow` to within the
+/// bulge's change across the brick (well under a millimetre; the colours stay put).
+pub fn brick_pivot(b: &Brick) -> Vec3 {
+    let foot = Vec3::new(0.0, -b.half.y, 0.0);
+    let to_world = |l: Vec3| b.center + b.rot * l;
+    to_world(foot) + BulgeBox::new(b, &to_world).at(foot)
+}
+
+/// Append `mesh` (a fully grown brick) scaled by `grow` about `pivot` ([`brick_pivot`]).
+pub fn append_grown(mesh: &MeshData, pivot: Vec3, grow: f32, out: &mut MeshData) {
+    if grow <= 0.0 {
+        return;
+    }
+    let base = out.vertices.len() as u32;
+    out.vertices.extend(
+        mesh.vertices
+            .iter()
+            .map(|v| Vertex { pos: (pivot + (Vec3::from(v.pos) - pivot) * grow).to_array(), ..*v }),
+    );
+    out.indices.extend(mesh.indices.iter().map(|i| i + base));
+}
+
 /// Append brick `b` to `out`, scaled by `grow` (0..~1.1) about the middle of its bottom face (spring-in).
 pub fn brick_mesh(b: &Brick, grow: f32, out: &mut MeshData) {
     if grow <= 0.0 {
@@ -1005,46 +1107,81 @@ pub fn brick_mesh(b: &Brick, grow: f32, out: &mut MeshData) {
         }
         l
     };
-    for (tri, dir, bevel) in shape.triangles() {
-        let l = tri.map(local);
-        let mut nrm = (l[1] - l[0]).cross(l[2] - l[0]);
+    // A block has ~80 distinct corner points, each shared by about six triangles: warp each once (`PointMemo`).
+    // Then each part (a face fan, a chamfer quad, a corner facet) is shaded with one normal (its area-weighted
+    // triangle normals) and shares its vertices.
+    let tris = shape.triangles();
+    let mut memo = PointMemo::new();
+    let mut warped: Vec<Vec3> = Vec::with_capacity(96);
+    let ids: Vec<[u16; 3]> =
+        tris.iter().map(|(tri, ..)| tri.map(|p| memo.id(p, &mut warped, &local))).collect();
+    let n_parts = tris.last().map_or(0, |t| t.3 as usize + 1);
+    let mut part_n = vec![Vec3::ZERO; n_parts];
+    // Per triangle: kept (not degenerate) and flipped to face its part's outward direction.
+    let mut keep = Vec::with_capacity(tris.len());
+    for ((_, dir, _, part), id) in tris.iter().zip(&ids) {
+        let l = id.map(|i| warped[i as usize]);
+        let nrm = (l[1] - l[0]).cross(l[2] - l[0]);
         if nrm.length_squared() < 1e-14 {
+            keep.push(None);
             continue;
         }
-        let dir = Vec3::from(dir);
-        let flip = nrm.dot(dir) < 0.0;
-        if flip {
-            nrm = -nrm;
+        let flip = nrm.dot(Vec3::from(*dir)) < 0.0;
+        part_n[*part as usize] += if flip { -nrm } else { nrm };
+        keep.push(Some(flip));
+    }
+    // World position, mottling and ground darkening of each point, on first use.
+    let mut point: Vec<Option<(Vec3, f32, f32)>> = vec![None; warped.len()];
+    let mut part_verts: Vec<(u16, u32)> = Vec::with_capacity(16);
+    let mut cur_part = u8::MAX;
+    let mut part_attr = ([0.0f32; 3], 0.0f32, 1.0f32);
+    out.vertices.reserve(n_parts * 6);
+    out.indices.reserve(tris.len() * 3);
+    for (((_, dir, bevel, part), id), flip) in tris.iter().zip(&ids).zip(&keep) {
+        let Some(flip) = *flip else { continue };
+        if *part != cur_part {
+            cur_part = *part;
+            part_verts.clear();
+            let nrm = part_n[*part as usize].normalize_or(Vec3::from(*dir));
+            // Facets looking into a joint (towards a neighbour, or up under the course above) only ever see light
+            // from the open wall face: their shading normal leans towards it. Otherwise a low sun grazing along the
+            // wall lights them through the neighbour's corner, a few centimetres the shadow map cannot resolve.
+            let mut shade = nrm;
+            if (shade.x < 0.0 && !b.open[0]) || (shade.x > 0.0 && !b.open[1]) {
+                shade.x *= 0.2;
+            }
+            if shade.y > 0.0 {
+                shade.y *= 1.0 - 0.8 * (b.seam_top / 0.6).clamp(0.0, 1.0);
+            }
+            let shade = shade.normalize_or(nrm);
+            let dir = Vec3::from(*dir);
+            // Baked darkening on faces that look into the joints (ends, bottoms; covered tops).
+            let face_ao = 1.0 - 0.3 * dir.x.abs().max(-dir.y).max(dir.y * b.seam_top).clamp(0.0, 1.0);
+            let lift = if *bevel { 1.04 } else { 1.0 };
+            part_attr = ((b.rot * shade).to_array(), face_ao, lift);
         }
-        let nrm = nrm.normalize();
-        // Facets looking into a joint (towards a neighbour, or up under the course above) only ever see light
-        // from the open wall face: their shading normal leans towards it. Otherwise a low sun grazing along the
-        // wall lights them through the neighbour's corner, a few centimetres the shadow map cannot resolve.
-        let mut shade = nrm;
-        if (shade.x < 0.0 && !b.open[0]) || (shade.x > 0.0 && !b.open[1]) {
-            shade.x *= 0.2;
-        }
-        if shade.y > 0.0 {
-            shade.y *= 1.0 - 0.8 * (b.seam_top / 0.6).clamp(0.0, 1.0);
-        }
-        let shade = shade.normalize_or(nrm);
-        let normal = (b.rot * shade).to_array();
-        // Baked darkening on faces that look into the joints (ends, bottoms; covered tops).
-        let face_ao = 1.0 - 0.3 * dir.x.abs().max(-dir.y).max(dir.y * b.seam_top).clamp(0.0, 1.0);
-        let lift = if bevel { 1.04 } else { 1.0 };
-        let base = out.vertices.len() as u32;
-        for p in l {
-            let w = to_world(p) + bulge.at(p);
-            // Painted mottling: soft blotches a hand across, warmer where darker.
-            let m = gouache_procgen::noise::fbm2(
-                w.x * 1.3 + w.z * 1.1,
-                w.y * 1.7 - w.z * 0.6,
-                mottle_seed,
-                2,
-                2.2,
-                0.5,
-            );
-            let ao = (0.6 + 0.4 * ((w.y - b.ground) / 0.6).clamp(0.0, 1.0).sqrt()) * face_ao;
+        let (normal, face_ao, lift) = part_attr;
+        let mut tri_v = [0u32; 3];
+        for (v, &i) in tri_v.iter_mut().zip(id) {
+            if let Some(&(_, vi)) = part_verts.iter().find(|(p, _)| *p == i) {
+                *v = vi;
+                continue;
+            }
+            let (w, m, ground_ao) = *point[i as usize].get_or_insert_with(|| {
+                let l = warped[i as usize];
+                let w = to_world(l) + bulge.at(l);
+                // Painted mottling: soft blotches a hand across, warmer where darker.
+                let m = gouache_procgen::noise::fbm2(
+                    w.x * 1.3 + w.z * 1.1,
+                    w.y * 1.7 - w.z * 0.6,
+                    mottle_seed,
+                    2,
+                    2.2,
+                    0.5,
+                );
+                (w, m, 0.6 + 0.4 * ((w.y - b.ground) / 0.6).clamp(0.0, 1.0).sqrt())
+            });
+            let vi = out.vertices.len() as u32;
             out.vertices.push(Vertex {
                 pos: w.to_array(),
                 normal,
@@ -1052,29 +1189,30 @@ pub fn brick_mesh(b: &Brick, grow: f32, out: &mut MeshData) {
                     unorm8(b.color[0] * (1.0 + 0.07 * m) * lift),
                     unorm8(b.color[1] * (1.0 + 0.16 * m) * lift),
                     unorm8(b.color[2] * (1.0 + 0.24 * m) * lift),
-                    unorm8(ao),
+                    unorm8(ground_ao * face_ao),
                 ],
                 params: [225, 0, 2, 0],
             });
+            part_verts.push((i, vi));
+            *v = vi;
         }
         if flip {
-            out.indices.extend_from_slice(&[base, base + 2, base + 1]);
+            out.indices.extend_from_slice(&[tri_v[0], tri_v[2], tri_v[1]]);
         } else {
-            out.indices.extend_from_slice(&[base, base + 1, base + 2]);
+            out.indices.extend_from_slice(&tri_v);
         }
     }
-    mortar_mesh(b, grow, out);
+    mortar_mesh(b, grow, &bulge, out);
 }
 
 /// The mortar box behind a brick (flat faces: only its joint strips show), sheared and grown with the brick.
-fn mortar_mesh(b: &Brick, grow: f32, out: &mut MeshData) {
+/// `mb`: the brick's bulge (the mortar moves with it).
+fn mortar_mesh(b: &Brick, grow: f32, mb: &BulgeBox, out: &mut MeshData) {
     let (off, mh) = b.mortar;
     if mh.min_element() <= 0.0 {
         return;
     }
     let foot = Vec3::new(0.0, -b.half.y, 0.0);
-    let to_world = |l: Vec3| b.center + b.rot * (foot + (l - foot) * grow);
-    let mb = BulgeBox::new(b, &to_world);
     let v = 0.94 + 0.1 * h01(hash_u32(b.seed ^ 0x3077));
     let col = MORTAR_COLOR.map(|c| unorm8(c * v));
     let faces: [(Vec3, Vec3, Vec3); 6] = [
@@ -1107,13 +1245,28 @@ fn mortar_mesh(b: &Brick, grow: f32, out: &mut MeshData) {
     }
 }
 
-/// The whole wall as one mesh (every brick fully grown); empty for a degenerate path.
-pub fn wall_mesh(wall: &WallIntent, ground: &dyn Fn(f32, f32) -> f32) -> MeshData {
+/// Bricks meshed in parallel, appended in order (deterministic).
+fn bricks_mesh(bricks: &[Brick]) -> MeshData {
+    let parts: Vec<MeshData> = bricks
+        .par_chunks(64)
+        .map(|c| {
+            let mut m = MeshData::default();
+            for b in c {
+                brick_mesh(b, 1.0, &mut m);
+            }
+            m
+        })
+        .collect();
     let mut m = MeshData::default();
-    for b in wall_bricks(wall, ground).unwrap_or_default() {
-        brick_mesh(&b, 1.0, &mut m);
+    for p in &parts {
+        m.append(p);
     }
     m
+}
+
+/// The whole wall as one mesh (every brick fully grown); empty for a degenerate path.
+pub fn wall_mesh(wall: &WallIntent, ground: &dyn Fn(f32, f32) -> f32) -> MeshData {
+    bricks_mesh(&wall_bricks(wall, ground).unwrap_or_default())
 }
 
 /// Walls of a scene in one mesh, opening where the path raster `path(x, z)` crosses them.
@@ -1122,13 +1275,9 @@ pub fn walls_mesh(
     ground: &dyn Fn(f32, f32) -> f32,
     path: &dyn Fn(f32, f32) -> f32,
 ) -> MeshData {
-    let mut m = MeshData::default();
-    for w in walls {
-        for b in wall_bricks_on(w, ground, path).unwrap_or_default() {
-            brick_mesh(&b, 1.0, &mut m);
-        }
-    }
-    m
+    let bricks: Vec<Brick> =
+        walls.iter().flat_map(|w| wall_bricks_on(w, ground, path).unwrap_or_default()).collect();
+    bricks_mesh(&bricks)
 }
 
 #[cfg(test)]
@@ -1183,10 +1332,24 @@ mod tests {
             }
             std::hint::black_box(m);
         }
+        let mesh = t.elapsed().as_secs_f64() * 50.0;
+        let t = std::time::Instant::now();
+        for _ in 0..20 {
+            for br in &b {
+                std::hint::black_box(BlockShape::new(br).triangles());
+            }
+        }
+        let shape = t.elapsed().as_secs_f64() * 50.0;
+        let mut m = MeshData::default();
+        for br in &b {
+            brick_mesh(br, 1.0, &mut m);
+        }
         println!(
-            "10 m wall: {} bricks, lay {lay:.2} ms, mesh {:.2} ms",
+            "10 m wall: {} bricks, lay {lay:.2} ms, mesh {mesh:.2} ms (block shapes {shape:.2} ms), {} vertices, {} \
+             triangles",
             b.len(),
-            t.elapsed().as_secs_f64() * 50.0
+            m.vertices.len(),
+            m.triangles()
         );
     }
 

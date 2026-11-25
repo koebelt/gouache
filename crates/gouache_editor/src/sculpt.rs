@@ -1933,6 +1933,39 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "timing; run with --ignored --nocapture"]
+    fn timing_of_a_height_drag_among_walls() {
+        let mut s = sculptor();
+        s.set_tool(Tool::Wall);
+        for k in 0..8 {
+            let z = -14.0 + 4.0 * k as f32;
+            draw_wall(&mut s, Vec2::new(-15.0, z), Vec2::new(15.0, z + 1.0), false);
+        }
+        s.tick(3.0);
+        s.take_walls();
+        s.wall_lift_begin(3);
+        let h0 = s.doc.walls[3].height;
+        let (mut drag, mut take) = (0.0, 0.0);
+        let n = 60;
+        for i in 1..=n {
+            let t = std::time::Instant::now();
+            s.wall_lift_to(h0 + 1.5 * i as f32 / n as f32);
+            drag += t.elapsed().as_secs_f64();
+            s.tick(1.0 / 60.0);
+            let t = std::time::Instant::now();
+            let m = s.take_walls();
+            take += t.elapsed().as_secs_f64();
+            std::hint::black_box(m);
+        }
+        s.wall_end();
+        println!(
+            "height drag on 1 of 8 30 m walls, {n} frames: drag {:.2} ms/frame, take {:.2} ms/frame",
+            drag * 1e3 / n as f64,
+            take * 1e3 / n as f64
+        );
+    }
+
+    #[test]
     fn walls_draw_continue_erase_and_undo() {
         let mut s = sculptor();
         s.set_tool(Tool::Wall);
@@ -1943,11 +1976,12 @@ mod tests {
         };
         assert!((len(&s.doc.walls[0]) - 8.0).abs() < 0.3, "{}", len(&s.doc.walls[0]));
         // New bricks are moving; once settled everything is in the static mesh.
-        let (_, live) = s.take_walls().expect("bricks spring in");
-        assert!(!live.indices.is_empty());
+        let w = s.take_walls().expect("bricks spring in");
+        assert!(!w.live.indices.is_empty());
         s.tick(3.0);
-        let (settled, live) = s.take_walls().expect("last frame of the animation");
-        assert!(settled.is_some_and(|m| !m.indices.is_empty()) && live.indices.is_empty());
+        let w = s.take_walls().expect("last frame of the animation");
+        assert!(!w.reset && w.live.indices.is_empty());
+        assert!(w.chunks.len() == 1 && !w.chunks[0].1.indices.is_empty(), "the wall settles into its chunk");
         assert!(s.take_walls().is_none(), "nothing to upload once still");
         // Starting at its end continues the same wall.
         draw_wall(&mut s, Vec2::new(2.2, 0.0), Vec2::new(6.0, 0.0), false);

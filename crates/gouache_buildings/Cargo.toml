@@ -14,6 +14,7 @@ gouache_math.workspace = true
 gouache_procgen.workspace = true
 gouache_world.workspace = true
 glam.workspace = true
+rayon.workspace = true
 serde.workspace = true
 
 [dev-dependencies]

@@ -1902,3 +1902,17 @@ layers (⌈t/0.5⌉, ≤ 4) with per-layer lattices (crown shared), brick keys `
 `thick_walls_are_laid_in_layers_with_staggered_joints`.
 **Amendment 14 (2026-11-25, user: top and end blocks of thick walls should not match their neighbours):** crown uses
 per-layer lattices with the merlon pattern sampled by position (`merlon_at`); free ends shift per layer (±⅓ block).
+**Amendment 15 (2026-11-25, optimisation pass, no look change: golden ΔE ≤ 0.08 mean on five G7 bookmarks, side-by-sides
+checked):** (1) `brick_mesh` warps each distinct block point once (`PointMemo`, ~80 points per block instead of 456
+vertex evaluations) and shades each part (face fan, chamfer quad, corner facet) with one area-weighted normal on shared
+vertices: 268 vertices per brick instead of ~480, a 10 m wall meshes in 1.4 ms instead of 3.7; the mortar reuses the
+brick's bulge. (2) The ground profile samples every 0.25 m from the run start (the last continued past the end) instead
+of stretching its step with the run length, so drawing a wall's end no longer shifts every course. (3) Editor
+`WallView`: walls that did not change keep their laid bricks (all re-laid when the ground or paths change); static
+meshes are one chunk per wall seed (renderer `set_wall_chunk`; `set_walls` = one chunk), so an edit re-uploads only
+its wall; bricks within 0.5 mm (`Brick::nearly_eq`; curve noise while drawing) keep their cached mesh and chunk;
+moving and dying bricks scale their cached mesh about `brick_pivot` instead of being re-meshed every frame; cache
+misses mesh in parallel; the live buffer is rewritten in place (grown by half when it no longer fits). `walls_mesh`
+meshes in parallel (ordered, deterministic). Timings (ignored tests): drawing a 30 m wall take 2.6 → 0.35 ms/frame;
+height drag on one of eight 30 m walls sync 3.6 → 0.8 ms and take 10.8 → 2.1 ms per frame, upload one ~5 MB chunk
+instead of ~40 MB.
