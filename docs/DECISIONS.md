@@ -1897,3 +1897,6 @@ and rock rings, wall height arrow); Delete removes; the per-tool edit modes stay
 **Amendment 12 (2026-11-25, user: change wall thickness):** a thickness gizmo (arrow across the wall top along the
 wall normal) next to the height arrow, with the Wall and Select tools; drag sets thickness 0.25-1.2 m; the gizmo drag
 is generalised to (start, screen direction, metres per pixel). Panel: "New wall thickness".
+**Amendment 13 (2026-11-25, user: thick walls of several blocks across):** walls thicker than 0.5 m are laid in
+layers (⌈t/0.5⌉, ≤ 4) with per-layer lattices (crown shared), brick keys `i*4 + layer`; arch rings layered. Test
+`thick_walls_are_laid_in_layers_with_staggered_joints`.

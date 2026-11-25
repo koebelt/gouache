@@ -408,133 +408,168 @@ fn lay_run(
             if b - a < 0.05 {
                 continue;
             }
-            for (i, ua, ub) in course_spans(seed, k as u32, a, b, min_len) {
-                let h = hk(seed, k as u32, i, 0xb1c);
-                // Crenellations: merlons one or two bricks wide with one-brick gaps, the pattern shifting.
-                if crown && (!merlon(seed, i) || ub - ua < min_len) {
-                    continue;
-                }
-                // Over an arch: a brick wholly inside the ring or the opening is left out; one reaching into it has its
-                // underside follow the ring's outer curve.
-                let mut arch = None;
-                if !crown {
-                    let um = 0.5 * (ua + ub);
-                    let mut skip = false;
-                    for o in openings {
-                        let Some((spring, top)) = o.arch else { continue };
-                        if ys[k] < spring - 0.02 {
-                            continue;
-                        }
-                        let (rx, ry) = (o.hw + RING, top + RING - spring);
-                        let out = |u: f32| {
-                            let d = (u - o.c) / rx;
-                            if d.abs() < 1.0 { spring + ry * (1.0 - d * d).sqrt() } else { f32::NEG_INFINITY }
-                        };
-                        if ub < o.c - rx || ua > o.c + rx {
-                            continue;
-                        }
-                        if [ua, um, ub].iter().all(|&u| y1(u) <= out(u) + 0.04) {
-                            skip = true;
-                            break;
-                        }
-                        if [ua, um, ub].iter().any(|&u| y0(u) < out(u)) {
-                            arch = Some([o.c - um, rx, spring, top + RING, 0.5 * (y0(um) + y1(um))]);
-                        }
-                    }
-                    if skip {
+            // Thick walls: several layers across the depth, each with its own joint lattice (joints do not line up
+            // through the wall); the crown keeps one lattice so merlons stay aligned across the depth.
+            let nl = layers(thick);
+            let depth = thick / nl as f32;
+            for l in 0..nl {
+                let sl = if l == 0 || crown { seed } else { hash_u32(seed ^ 0x1a7e_0000 ^ l as u32) };
+                let off = -0.5 * thick + (l as f32 + 0.5) * depth;
+                for (i, ua, ub) in course_spans(sl, k as u32, a, b, min_len) {
+                    let h = hk(sl, k as u32, i, 0xb1c ^ l as u32);
+                    // Crenellations: merlons one or two bricks wide with one-brick gaps, the pattern shifting.
+                    if crown && (!merlon(seed, i) || ub - ua < min_len) {
                         continue;
                     }
-                }
-                let (sa, sb) = (ua - run.u0, ub - run.u0);
-                let sm = 0.5 * (sa + sb);
-                // Each brick is straight: centre half way along the curve, axis along the chord between its ends.
-                let (p, t_mid) = run.frame(sm);
-                let (pa, _) = run.frame(sa);
-                let (pb, _) = run.frame(sb);
-                let chord = Vec3::new(pb.x - pa.x, 0.0, pb.z - pa.z);
-                let t = chord.normalize_or(Vec3::new(t_mid.x, 0.0, t_mid.z).normalize_or(Vec3::X));
-                let nrm = Vec3::new(-t.z, 0.0, t.x);
-                let um = 0.5 * (ua + ub);
-                let base = run.profile.base(sm);
-                let lowest = run.profile.lowest(sa, sb);
-                let bottom = if k == 0 { lowest - BURY } else { base + y0(um) };
-                let top = base + y1(um);
-                if top - bottom < 0.05 {
-                    continue;
-                }
-                // Bend with the seams and the ground across the brick (sheared, not turned).
-                let slope = |f: &dyn Fn(f32) -> f32| (f(ub) - f(ua)) / (ub - ua);
-                let ground_slope = (run.profile.base(sb) - run.profile.base(sa)) / (sb - sa).max(1e-3);
-                let shear = [
-                    if k == 0 { 0.0 } else { (slope(y0) + ground_slope).clamp(-1.5, 1.5) },
-                    (slope(y1) + ground_slope).clamp(-1.5, 1.5),
-                ];
-                let roll = (h01(hash_u32(h ^ 3)) - 0.5) * 0.03;
-                let yaw = -t.z.atan2(t.x) + (h01(hash_u32(h ^ 4)) - 0.5) * 0.05;
-                let pitch = (h01(hash_u32(h ^ 5)) - 0.5) * 0.03;
-                let rot =
-                    Quat::from_rotation_y(yaw) * Quat::from_rotation_z(roll) * Quat::from_rotation_x(pitch);
-                // An occasional brick juts out of one face; the rest sit a few millimetres in or out.
-                let r = h01(hash_u32(h ^ 6));
-                let side = if h01(hash_u32(h ^ 7)) < 0.5 { -1.0 } else { 1.0 };
-                let jut =
-                    if r < 0.25 { side * (0.01 + 0.022 * h01(hash_u32(h ^ 8))) } else { (r - 0.6) * 0.014 };
-                let half = Vec3::new(
-                    0.5 * chord.length().max(0.5 * (ub - ua)) + 0.5 * OVERLAP
-                        - 0.5 * GAP * h01(hash_u32(h ^ 9)),
-                    0.5 * (top - bottom) - 0.5 * GAP,
-                    0.5 * thick * (0.93 + 0.07 * h01(hash_u32(h ^ 10))),
-                )
-                .max(Vec3::splat(0.02));
-                let center = Vec3::new(p.x, 0.5 * (top + bottom), p.z) + nrm * jut;
-                // Mortar: reaches well past the brick into its neighbours (sideways and down; up only where a
-                // course sits on top), hidden behind their faces, so small turns and tilts never open a slit; it
-                // never juts with the brick. Sideways it reaches only towards a neighbour; at an open end it stays
-                // inside the brick's rounded edge (a square mortar corner would poke through the bevel). End bricks
-                // of a course reach up and down only to the middle of the joint (the toothed end is open there).
-                // Merlons have none: they rest on the top course.
-                let (at_a, at_b) = (ua <= a + 1e-4, ub >= b - 1e-4);
-                let end = (at_a && open_a) || (at_b && open_b);
-                let reach = 0.5 * GAP + if end { 0.004 } else { 0.02 };
-                let joint = 0.5 * (ub - ua) - half.x + 0.02;
-                let inside = -0.04;
-                let left = if crown || (at_a && open_a) { inside } else { joint };
-                let right = if crown || (at_b && open_b) { inside } else { joint };
-                let up = if crown || k + 1 == top_course { -0.02 } else { reach };
-                let down = if k == 0 { 0.0 } else { reach };
-                let mortar = (
-                    Vec3::new(0.5 * (right - left), 0.5 * (up - down), -jut),
-                    // Behind the thinnest, most set-back brick face (depth ×0.93, up to 3.2 cm recess, 5 mm skew).
-                    Vec3::new(
-                        half.x + 0.5 * (left + right),
-                        half.y + 0.5 * (up + down),
-                        0.5 * thick * 0.93 - 0.037 - MORTAR_INSET,
-                    ),
-                );
-                let mortar = if crown || arch.is_some() { (Vec3::ZERO, Vec3::ZERO) } else { mortar };
-                let open = [crown || (at_a && open_a), crown || (at_b && open_b)];
-                out.push(Brick {
-                    key: (k as u32, i),
-                    center,
-                    half,
-                    rot,
-                    shear,
-                    color: brick_color(h),
-                    ground: lowest,
-                    seed: h,
-                    // The top course is half covered by the merlons; the crown is open.
-                    seam_top: if crown {
-                        0.0
-                    } else if k + 1 == top_course {
-                        0.25
+                    // Over an arch: a brick wholly inside the ring or the opening is left out; one reaching into it has its
+                    // underside follow the ring's outer curve.
+                    let mut arch = None;
+                    if !crown {
+                        let um = 0.5 * (ua + ub);
+                        let mut skip = false;
+                        for o in openings {
+                            let Some((spring, top)) = o.arch else { continue };
+                            if ys[k] < spring - 0.02 {
+                                continue;
+                            }
+                            let (rx, ry) = (o.hw + RING, top + RING - spring);
+                            let out = |u: f32| {
+                                let d = (u - o.c) / rx;
+                                if d.abs() < 1.0 {
+                                    spring + ry * (1.0 - d * d).sqrt()
+                                } else {
+                                    f32::NEG_INFINITY
+                                }
+                            };
+                            if ub < o.c - rx || ua > o.c + rx {
+                                continue;
+                            }
+                            if [ua, um, ub].iter().all(|&u| y1(u) <= out(u) + 0.04) {
+                                skip = true;
+                                break;
+                            }
+                            if [ua, um, ub].iter().any(|&u| y0(u) < out(u)) {
+                                arch = Some([o.c - um, rx, spring, top + RING, 0.5 * (y0(um) + y1(um))]);
+                            }
+                        }
+                        if skip {
+                            continue;
+                        }
+                    }
+                    let (sa, sb) = (ua - run.u0, ub - run.u0);
+                    let sm = 0.5 * (sa + sb);
+                    // Each brick is straight: centre half way along the curve, axis along the chord between its ends.
+                    let (p, t_mid) = run.frame(sm);
+                    let (pa, _) = run.frame(sa);
+                    let (pb, _) = run.frame(sb);
+                    let chord = Vec3::new(pb.x - pa.x, 0.0, pb.z - pa.z);
+                    let t = chord.normalize_or(Vec3::new(t_mid.x, 0.0, t_mid.z).normalize_or(Vec3::X));
+                    let nrm = Vec3::new(-t.z, 0.0, t.x);
+                    let um = 0.5 * (ua + ub);
+                    let base = run.profile.base(sm);
+                    let lowest = run.profile.lowest(sa, sb);
+                    let bottom = if k == 0 { lowest - BURY } else { base + y0(um) };
+                    let top = base + y1(um);
+                    if top - bottom < 0.05 {
+                        continue;
+                    }
+                    // Bend with the seams and the ground across the brick (sheared, not turned).
+                    let slope = |f: &dyn Fn(f32) -> f32| (f(ub) - f(ua)) / (ub - ua);
+                    let ground_slope = (run.profile.base(sb) - run.profile.base(sa)) / (sb - sa).max(1e-3);
+                    let shear = [
+                        if k == 0 { 0.0 } else { (slope(y0) + ground_slope).clamp(-1.5, 1.5) },
+                        (slope(y1) + ground_slope).clamp(-1.5, 1.5),
+                    ];
+                    let roll = (h01(hash_u32(h ^ 3)) - 0.5) * 0.03;
+                    let yaw = -t.z.atan2(t.x) + (h01(hash_u32(h ^ 4)) - 0.5) * 0.05;
+                    let pitch = (h01(hash_u32(h ^ 5)) - 0.5) * 0.03;
+                    let rot = Quat::from_rotation_y(yaw)
+                        * Quat::from_rotation_z(roll)
+                        * Quat::from_rotation_x(pitch);
+                    // An occasional brick juts out of one face; the rest sit a few millimetres in or out.
+                    let r = h01(hash_u32(h ^ 6));
+                    // Outer layers jut outwards only; inner layers of a thick wall stay put.
+                    let side = match (nl, l) {
+                        (1, _) => {
+                            if h01(hash_u32(h ^ 7)) < 0.5 {
+                                -1.0
+                            } else {
+                                1.0
+                            }
+                        }
+                        (_, 0) => -1.0,
+                        (n, l) if l == n - 1 => 1.0,
+                        _ => 0.0,
+                    };
+                    let jut = if r < 0.25 {
+                        side * (0.01 + 0.022 * h01(hash_u32(h ^ 8)))
                     } else {
-                        0.6
-                    },
-                    mortar,
-                    open,
-                    arch,
-                    taper: 1.0,
-                });
+                        (r - 0.6) * 0.014 * side.abs().max(f32::from(u8::from(nl == 1)))
+                    };
+                    let half = Vec3::new(
+                        0.5 * chord.length().max(0.5 * (ub - ua)) + 0.5 * OVERLAP
+                            - 0.5 * GAP * h01(hash_u32(h ^ 9)),
+                        0.5 * (top - bottom) - 0.5 * GAP,
+                        if nl == 1 {
+                            0.5 * thick * (0.93 + 0.07 * h01(hash_u32(h ^ 10)))
+                        } else {
+                            0.5 * depth * (0.95 + 0.05 * h01(hash_u32(h ^ 10))) - 0.5 * GAP
+                        },
+                    )
+                    .max(Vec3::splat(0.02));
+                    let center = Vec3::new(p.x, 0.5 * (top + bottom), p.z) + nrm * (off + jut);
+                    // Mortar: reaches well past the brick into its neighbours (sideways and down; up only where a
+                    // course sits on top), hidden behind their faces, so small turns and tilts never open a slit; it
+                    // never juts with the brick. Sideways it reaches only towards a neighbour; at an open end it stays
+                    // inside the brick's rounded edge (a square mortar corner would poke through the bevel). End bricks
+                    // of a course reach up and down only to the middle of the joint (the toothed end is open there).
+                    // Merlons have none: they rest on the top course.
+                    let (at_a, at_b) = (ua <= a + 1e-4, ub >= b - 1e-4);
+                    let end = (at_a && open_a) || (at_b && open_b);
+                    let reach = 0.5 * GAP + if end { 0.004 } else { 0.02 };
+                    let joint = 0.5 * (ub - ua) - half.x + 0.02;
+                    let inside = -0.04;
+                    let left = if crown || (at_a && open_a) { inside } else { joint };
+                    let right = if crown || (at_b && open_b) { inside } else { joint };
+                    let up = if crown || k + 1 == top_course { -0.02 } else { reach };
+                    let down = if k == 0 { 0.0 } else { reach };
+                    let mortar = (
+                        // Centred on the wall, whatever layer carries it.
+                        Vec3::new(0.5 * (right - left), 0.5 * (up - down), -(off + jut)),
+                        // Behind the thinnest, most set-back brick face (depth ×0.93, up to 3.2 cm recess, 5 mm skew).
+                        Vec3::new(
+                            half.x + 0.5 * (left + right),
+                            half.y + 0.5 * (up + down),
+                            0.5 * thick * 0.93 - 0.037 - MORTAR_INSET,
+                        ),
+                    );
+                    // One full-depth mortar box per course span (carried by the first layer).
+                    let mortar =
+                        if crown || arch.is_some() || l > 0 { (Vec3::ZERO, Vec3::ZERO) } else { mortar };
+                    let open = [crown || (at_a && open_a), crown || (at_b && open_b)];
+                    out.push(Brick {
+                        key: (k as u32, i * 4 + l as i32),
+                        center,
+                        half,
+                        rot,
+                        shear,
+                        color: brick_color(h),
+                        ground: lowest,
+                        seed: h,
+                        // The top course is half covered by the merlons; the crown is open.
+                        seam_top: if crown {
+                            0.0
+                        } else if k + 1 == top_course {
+                            0.25
+                        } else {
+                            0.6
+                        },
+                        mortar,
+                        open,
+                        arch,
+                        taper: 1.0,
+                    });
+                }
             }
         }
     };
@@ -559,6 +594,14 @@ fn lay_run(
     let y0 = |u: f32| ys[courses] + wave(courses, u) - GAP;
     let y1 = |u: f32| ys[courses] + wave(courses, u) + crown_h;
     lay(courses, &y0, &y1, true);
+}
+
+/// Deepest single block across a wall (m): thicker walls are laid in several layers (wythes).
+const MAX_BLOCK_DEPTH: f32 = 0.5;
+
+/// Number of block layers across a wall of thickness `thick`.
+fn layers(thick: f32) -> usize {
+    ((thick / MAX_BLOCK_DEPTH).ceil() as usize).clamp(1, 4)
 }
 
 /// Width of the ring of wedge stones over an arch (m).
@@ -650,32 +693,39 @@ fn arch_stones(out: &mut Vec<Brick>, wall: &WallIntent, run: &Run, o: &Opening, 
         let base = run.profile.base(c_local + mid.x);
         let (pw, tw) = run.frame(c_local + mid.x);
         let t = Vec3::new(tw.x, 0.0, tw.z).normalize_or(Vec3::X);
-        let center = Vec3::new(pw.x, base + mid.y, pw.z);
+        let nrm = Vec3::new(-t.z, 0.0, t.x);
+        let centre = Vec3::new(pw.x, base + mid.y, pw.z);
         let angle = radial.y.atan2(radial.x) - std::f32::consts::FRAC_PI_2;
         let rot = Quat::from_rotation_y(-t.z.atan2(t.x)) * Quat::from_rotation_z(angle);
         let key_stone = i == n / 2;
-        let half = Vec3::new(
-            0.5 * len_out + 0.5 * OVERLAP - 0.5 * GAP,
-            0.5 * RING * if key_stone { 1.15 } else { 1.0 } - 0.5 * GAP,
-            0.5 * thick * 0.97,
-        );
-        let c = brick_color(h);
-        out.push(Brick {
-            key: (course, i as i32),
-            center,
-            half,
-            rot,
-            shear: [0.0, 0.0],
-            color: c.map(|v| (v * 1.04).min(1.0)),
-            ground: base,
-            seed: h,
-            seam_top: 0.3,
-            mortar: (Vec3::ZERO, Vec3::ZERO),
-            open: [false, false],
-            arch: None,
-            // At least visibly wedge-shaped, even on wide arches (the extra narrowing is a thin inner joint).
-            taper: ((len_in - GAP) / (len_out - GAP).max(1e-3)).clamp(0.3, 0.82),
-        });
+        let nl = layers(thick);
+        let depth = thick / nl as f32;
+        for l in 0..nl {
+            let off = -0.5 * thick + (l as f32 + 0.5) * depth;
+            let half = Vec3::new(
+                0.5 * len_out + 0.5 * OVERLAP - 0.5 * GAP,
+                0.5 * RING * if key_stone { 1.15 } else { 1.0 } - 0.5 * GAP,
+                if nl == 1 { 0.5 * thick * 0.97 } else { 0.5 * depth - 0.5 * GAP },
+            );
+            let h = if l == 0 { h } else { hash_u32(h ^ l as u32) };
+            let c = brick_color(h);
+            out.push(Brick {
+                key: (course, i as i32 * 4 + l as i32),
+                center: centre + nrm * off,
+                half,
+                rot,
+                shear: [0.0, 0.0],
+                color: c.map(|v| (v * 1.04).min(1.0)),
+                ground: base,
+                seed: h,
+                seam_top: 0.3,
+                mortar: (Vec3::ZERO, Vec3::ZERO),
+                open: [false, false],
+                arch: None,
+                // At least visibly wedge-shaped, even on wide arches (the extra narrowing is a thin inner joint).
+                taper: ((len_in - GAP) / (len_out - GAP).max(1e-3)).clamp(0.3, 0.82),
+            });
+        }
     }
 }
 
@@ -1152,6 +1202,37 @@ mod tests {
         assert!(b.iter().all(|br| (br.center.x - 6.0).abs() > hw - 0.3), "gap through every course");
         // No path: no opening, same bricks as without the raster.
         assert_eq!(wall_bricks_on(&w, &g, &|_, _| 0.0).unwrap(), wall_bricks(&w, &g).unwrap());
+    }
+
+    #[test]
+    fn thick_walls_are_laid_in_layers_with_staggered_joints() {
+        let g = |_: f32, _: f32| 0.0;
+        let mut w = straight(8.0);
+        w.thickness = 1.0;
+        let b = wall_bricks(&w, &g).unwrap();
+        let crown = b.iter().map(|b| b.key.0).max().unwrap();
+        // Every body block is at most half a metre deep, and both faces are covered.
+        assert!(b.iter().all(|b| b.half.z * 2.0 <= MAX_BLOCK_DEPTH + 1e-3));
+        let course = |k: u32, side: f32| {
+            let mut v: Vec<f32> = b
+                .iter()
+                .filter(|b| b.key.0 == k && b.center.z * side > 0.0)
+                .map(|b| b.center.x - b.half.x)
+                .collect();
+            v.sort_by(f32::total_cmp);
+            v
+        };
+        let (front, back) = (course(2, -1.0), course(2, 1.0));
+        assert!(front.len() > 10 && back.len() > 10);
+        // Joints of the two layers do not line up.
+        let shared = front.iter().filter(|x| back.iter().any(|y| (*x - y).abs() < 0.03)).count();
+        assert!(shared < front.len() / 3, "{shared} of {} joints aligned", front.len());
+        // Merlons stay aligned across the depth.
+        assert_eq!(course(crown, -1.0).len(), course(crown, 1.0).len());
+        let mut keys: Vec<_> = b.iter().map(|b| b.key).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(keys.len(), b.len());
     }
 
     #[test]

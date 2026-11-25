@@ -145,3 +145,7 @@ over a path and a slope, and a straight 1 m wall); bookmarks `g7_wall`, `g7_wall
   point; dragging along it sets the thickness 0.25-1.2 m (both faces move: twice the drag), live and animated, one
   undo step, grass re-derived for the new footprint. "New wall thickness" in the panel for drawn walls.
   docs/shots/g7/iter13_thick_wall.png (0.9 m wall); verified both arrows in the editor window.
+- Thick walls in layers (user): a wall is laid in ⌈thickness / 0.5 m⌉ layers (wythes, max 4); each layer has its own
+  joint lattice so joints do not line up through the wall; the crown shares one lattice (merlons aligned, each a
+  pair/trio of blocks across the depth); outer layers jut outwards only, inner layers not at all; one full-depth
+  mortar box per span; arch rings layered too. docs/shots/g7/iter14_thick_wall.png, iter14_thick_end.png (0.9 m).
