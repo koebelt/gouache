@@ -14,7 +14,7 @@
 //!
 //! Deterministic: hashes of (seed, course, index) only, no RNG state, no HashMap.
 
-use glam::{Quat, Vec3};
+use glam::{Quat, Vec2, Vec3};
 use gouache_math::CatmullRom;
 use gouache_math::mesh::{MeshData, Vertex, unorm8};
 use gouache_math::rng::hash_u32;
@@ -70,6 +70,10 @@ pub struct Brick {
     pub seam_top: f32,
     /// Whether the brick's end along -x / +x is open (wall end, merlon flank) rather than against a neighbour.
     pub open: [bool; 2],
+    /// Arch clip in the brick's frame (a brick over an arch has its underside follow the arch ring): [opening
+    /// centre x, ring outer half-width, spring height, ring outer crown height, brick mid height], heights above the
+    /// course base.
+    pub arch: Option<[f32; 5]>,
     /// Mortar box behind the brick, in the brick's frame (centre offset, half extents): it fills the joints to the
     /// neighbours and sits `MORTAR_INSET` back from the wall faces.
     pub mortar: (Vec3, Vec3),
@@ -287,6 +291,17 @@ impl Run {
 /// alternate courses one run passes through the corner (its end stone shows on both faces) and the other butts
 /// against it.
 pub fn wall_bricks(wall: &WallIntent, ground: &dyn Fn(f32, f32) -> f32) -> Option<Vec<Brick>> {
+    wall_bricks_on(wall, ground, &|_, _| 0.0)
+}
+
+/// [`wall_bricks`] with the path raster `path(x, z)` (0..1): where a path crosses the wall it opens — an arch
+/// (straight jambs, a round head, a ring of wedge stones, the courses above following the ring) when the wall is
+/// tall enough, a plain gap otherwise (clean room BUILDING_SYSTEM §7-9: the path raster is sampled along walls).
+pub fn wall_bricks_on(
+    wall: &WallIntent,
+    ground: &dyn Fn(f32, f32) -> f32,
+    path: &dyn Fn(f32, f32) -> f32,
+) -> Option<Vec<Brick>> {
     if wall.path.len() < 2 {
         return None;
     }
@@ -312,7 +327,11 @@ pub fn wall_bricks(wall: &WallIntent, ground: &dyn Fn(f32, f32) -> f32) -> Optio
         let run = Run { curve, len, profile, u0 };
         let start = if r == 0 { RunEnd::Free } else { RunEnd::Corner(r) };
         let end = if r == last { RunEnd::Free } else { RunEnd::Corner(r + 1) };
-        lay_run(&mut bricks, wall, &run, (start, end), &ys, thick);
+        let openings = find_openings(&run, path, height);
+        lay_run(&mut bricks, wall, &run, (start, end), &ys, thick, &openings);
+        for (j, o) in openings.iter().enumerate() {
+            arch_stones(&mut bricks, wall, &run, o, thick, 900 + (r as u32) * 16 + j as u32);
+        }
     }
     Some(bricks)
 }
@@ -325,6 +344,7 @@ fn lay_run(
     (start, end): (RunEnd, RunEnd),
     ys: &[f32],
     thick: f32,
+    openings: &[Opening],
 ) {
     let seed = wall.seed;
     let courses = ys.len() - 1;
@@ -355,103 +375,163 @@ fn lay_run(
         (a, oa, b, ob)
     };
     let mut lay = |k: usize, y0: &dyn Fn(f32) -> f32, y1: &dyn Fn(f32) -> f32, crown: bool| {
-        let (a, open_a, b, open_b) = ends(k);
-        if b - a < 0.05 {
-            return;
+        let (a0, oa0, b0, ob0) = ends(k);
+        // Openings cut the course into segments: gaps through every course, arches below their springs. The cut
+        // faces are open (the jambs).
+        let mut segs = vec![(a0, oa0, b0, ob0)];
+        for o in openings {
+            let cut = match o.arch {
+                None => true,
+                Some((spring, _)) => !crown && ys[k] < spring - 0.02,
+            };
+            if !cut {
+                continue;
+            }
+            let (h0, h1) = (o.c - o.hw, o.c + o.hw);
+            segs = segs
+                .into_iter()
+                .flat_map(|(a, oa, b, ob)| {
+                    if h1 <= a || h0 >= b {
+                        vec![(a, oa, b, ob)]
+                    } else {
+                        vec![(a, oa, h0, true), (h1, true, b, ob)]
+                    }
+                })
+                .collect();
         }
         // No slivers: a brick is never much narrower than it is tall (clean room BRICK_SHAPE §4).
         let min_len = if crown { 0.6 * BRICK_L } else { 0.62 * BRICK_L };
-        for (i, ua, ub) in course_spans(seed, k as u32, a, b, min_len) {
-            let h = hk(seed, k as u32, i, 0xb1c);
-            // Crenellations: merlons one or two bricks wide with one-brick gaps, the pattern shifting.
-            if crown && (!merlon(seed, i) || ub - ua < min_len) {
+        for (a, open_a, b, open_b) in segs {
+            if b - a < 0.05 {
                 continue;
             }
-            let (sa, sb) = (ua - run.u0, ub - run.u0);
-            let sm = 0.5 * (sa + sb);
-            // Each brick is straight: centre half way along the curve, axis along the chord between its ends.
-            let (p, t_mid) = run.frame(sm);
-            let (pa, _) = run.frame(sa);
-            let (pb, _) = run.frame(sb);
-            let chord = Vec3::new(pb.x - pa.x, 0.0, pb.z - pa.z);
-            let t = chord.normalize_or(Vec3::new(t_mid.x, 0.0, t_mid.z).normalize_or(Vec3::X));
-            let nrm = Vec3::new(-t.z, 0.0, t.x);
-            let um = 0.5 * (ua + ub);
-            let base = run.profile.base(sm);
-            let lowest = run.profile.lowest(sa, sb);
-            let bottom = if k == 0 { lowest - BURY } else { base + y0(um) };
-            let top = base + y1(um);
-            if top - bottom < 0.05 {
-                continue;
+            for (i, ua, ub) in course_spans(seed, k as u32, a, b, min_len) {
+                let h = hk(seed, k as u32, i, 0xb1c);
+                // Crenellations: merlons one or two bricks wide with one-brick gaps, the pattern shifting.
+                if crown && (!merlon(seed, i) || ub - ua < min_len) {
+                    continue;
+                }
+                // Over an arch: a brick wholly inside the ring or the opening is left out; one reaching into it has its
+                // underside follow the ring's outer curve.
+                let mut arch = None;
+                if !crown {
+                    let um = 0.5 * (ua + ub);
+                    let mut skip = false;
+                    for o in openings {
+                        let Some((spring, top)) = o.arch else { continue };
+                        if ys[k] < spring - 0.02 {
+                            continue;
+                        }
+                        let (rx, ry) = (o.hw + RING, top + RING - spring);
+                        let out = |u: f32| {
+                            let d = (u - o.c) / rx;
+                            if d.abs() < 1.0 { spring + ry * (1.0 - d * d).sqrt() } else { f32::NEG_INFINITY }
+                        };
+                        if ub < o.c - rx || ua > o.c + rx {
+                            continue;
+                        }
+                        if [ua, um, ub].iter().all(|&u| y1(u) <= out(u) + 0.04) {
+                            skip = true;
+                            break;
+                        }
+                        if [ua, um, ub].iter().any(|&u| y0(u) < out(u)) {
+                            arch = Some([o.c - um, rx, spring, top + RING, 0.5 * (y0(um) + y1(um))]);
+                        }
+                    }
+                    if skip {
+                        continue;
+                    }
+                }
+                let (sa, sb) = (ua - run.u0, ub - run.u0);
+                let sm = 0.5 * (sa + sb);
+                // Each brick is straight: centre half way along the curve, axis along the chord between its ends.
+                let (p, t_mid) = run.frame(sm);
+                let (pa, _) = run.frame(sa);
+                let (pb, _) = run.frame(sb);
+                let chord = Vec3::new(pb.x - pa.x, 0.0, pb.z - pa.z);
+                let t = chord.normalize_or(Vec3::new(t_mid.x, 0.0, t_mid.z).normalize_or(Vec3::X));
+                let nrm = Vec3::new(-t.z, 0.0, t.x);
+                let um = 0.5 * (ua + ub);
+                let base = run.profile.base(sm);
+                let lowest = run.profile.lowest(sa, sb);
+                let bottom = if k == 0 { lowest - BURY } else { base + y0(um) };
+                let top = base + y1(um);
+                if top - bottom < 0.05 {
+                    continue;
+                }
+                // Bend with the seams and the ground across the brick (sheared, not turned).
+                let slope = |f: &dyn Fn(f32) -> f32| (f(ub) - f(ua)) / (ub - ua);
+                let ground_slope = (run.profile.base(sb) - run.profile.base(sa)) / (sb - sa).max(1e-3);
+                let shear = [
+                    if k == 0 { 0.0 } else { (slope(y0) + ground_slope).clamp(-1.5, 1.5) },
+                    (slope(y1) + ground_slope).clamp(-1.5, 1.5),
+                ];
+                let roll = (h01(hash_u32(h ^ 3)) - 0.5) * 0.03;
+                let yaw = -t.z.atan2(t.x) + (h01(hash_u32(h ^ 4)) - 0.5) * 0.05;
+                let pitch = (h01(hash_u32(h ^ 5)) - 0.5) * 0.03;
+                let rot =
+                    Quat::from_rotation_y(yaw) * Quat::from_rotation_z(roll) * Quat::from_rotation_x(pitch);
+                // An occasional brick juts out of one face; the rest sit a few millimetres in or out.
+                let r = h01(hash_u32(h ^ 6));
+                let side = if h01(hash_u32(h ^ 7)) < 0.5 { -1.0 } else { 1.0 };
+                let jut =
+                    if r < 0.25 { side * (0.01 + 0.022 * h01(hash_u32(h ^ 8))) } else { (r - 0.6) * 0.014 };
+                let half = Vec3::new(
+                    0.5 * chord.length().max(0.5 * (ub - ua)) + 0.5 * OVERLAP
+                        - 0.5 * GAP * h01(hash_u32(h ^ 9)),
+                    0.5 * (top - bottom) - 0.5 * GAP,
+                    0.5 * thick * (0.93 + 0.07 * h01(hash_u32(h ^ 10))),
+                )
+                .max(Vec3::splat(0.02));
+                let center = Vec3::new(p.x, 0.5 * (top + bottom), p.z) + nrm * jut;
+                // Mortar: reaches well past the brick into its neighbours (sideways and down; up only where a
+                // course sits on top), hidden behind their faces, so small turns and tilts never open a slit; it
+                // never juts with the brick. Sideways it reaches only towards a neighbour; at an open end it stays
+                // inside the brick's rounded edge (a square mortar corner would poke through the bevel). End bricks
+                // of a course reach up and down only to the middle of the joint (the toothed end is open there).
+                // Merlons have none: they rest on the top course.
+                let (at_a, at_b) = (ua <= a + 1e-4, ub >= b - 1e-4);
+                let end = (at_a && open_a) || (at_b && open_b);
+                let reach = 0.5 * GAP + if end { 0.004 } else { 0.02 };
+                let joint = 0.5 * (ub - ua) - half.x + 0.02;
+                let inside = -0.04;
+                let left = if crown || (at_a && open_a) { inside } else { joint };
+                let right = if crown || (at_b && open_b) { inside } else { joint };
+                let up = if crown || k + 1 == top_course { -0.02 } else { reach };
+                let down = if k == 0 { 0.0 } else { reach };
+                let mortar = (
+                    Vec3::new(0.5 * (right - left), 0.5 * (up - down), -jut),
+                    // Behind the thinnest, most set-back brick face (depth ×0.93, up to 3.2 cm recess, 5 mm skew).
+                    Vec3::new(
+                        half.x + 0.5 * (left + right),
+                        half.y + 0.5 * (up + down),
+                        0.5 * thick * 0.93 - 0.037 - MORTAR_INSET,
+                    ),
+                );
+                let mortar = if crown || arch.is_some() { (Vec3::ZERO, Vec3::ZERO) } else { mortar };
+                let open = [crown || (at_a && open_a), crown || (at_b && open_b)];
+                out.push(Brick {
+                    key: (k as u32, i),
+                    center,
+                    half,
+                    rot,
+                    shear,
+                    color: brick_color(h),
+                    ground: lowest,
+                    seed: h,
+                    // The top course is half covered by the merlons; the crown is open.
+                    seam_top: if crown {
+                        0.0
+                    } else if k + 1 == top_course {
+                        0.25
+                    } else {
+                        0.6
+                    },
+                    mortar,
+                    open,
+                    arch,
+                });
             }
-            // Bend with the seams and the ground across the brick (sheared, not turned).
-            let slope = |f: &dyn Fn(f32) -> f32| (f(ub) - f(ua)) / (ub - ua);
-            let ground_slope = (run.profile.base(sb) - run.profile.base(sa)) / (sb - sa).max(1e-3);
-            let shear = [
-                if k == 0 { 0.0 } else { (slope(y0) + ground_slope).clamp(-1.5, 1.5) },
-                (slope(y1) + ground_slope).clamp(-1.5, 1.5),
-            ];
-            let roll = (h01(hash_u32(h ^ 3)) - 0.5) * 0.03;
-            let yaw = -t.z.atan2(t.x) + (h01(hash_u32(h ^ 4)) - 0.5) * 0.05;
-            let pitch = (h01(hash_u32(h ^ 5)) - 0.5) * 0.03;
-            let rot = Quat::from_rotation_y(yaw) * Quat::from_rotation_z(roll) * Quat::from_rotation_x(pitch);
-            // An occasional brick juts out of one face; the rest sit a few millimetres in or out.
-            let r = h01(hash_u32(h ^ 6));
-            let side = if h01(hash_u32(h ^ 7)) < 0.5 { -1.0 } else { 1.0 };
-            let jut = if r < 0.25 { side * (0.01 + 0.022 * h01(hash_u32(h ^ 8))) } else { (r - 0.6) * 0.014 };
-            let half = Vec3::new(
-                0.5 * chord.length().max(0.5 * (ub - ua)) + 0.5 * OVERLAP - 0.5 * GAP * h01(hash_u32(h ^ 9)),
-                0.5 * (top - bottom) - 0.5 * GAP,
-                0.5 * thick * (0.93 + 0.07 * h01(hash_u32(h ^ 10))),
-            )
-            .max(Vec3::splat(0.02));
-            let center = Vec3::new(p.x, 0.5 * (top + bottom), p.z) + nrm * jut;
-            // Mortar: reaches well past the brick into its neighbours (sideways and down; up only where a
-            // course sits on top), hidden behind their faces, so small turns and tilts never open a slit; it
-            // never juts with the brick. Sideways it reaches only towards a neighbour; at an open end it stays
-            // inside the brick's rounded edge (a square mortar corner would poke through the bevel). End bricks
-            // of a course reach up and down only to the middle of the joint (the toothed end is open there).
-            // Merlons have none: they rest on the top course.
-            let (at_a, at_b) = (ua <= a + 1e-4, ub >= b - 1e-4);
-            let end = (at_a && open_a) || (at_b && open_b);
-            let reach = 0.5 * GAP + if end { 0.004 } else { 0.02 };
-            let joint = 0.5 * (ub - ua) - half.x + 0.02;
-            let inside = -0.04;
-            let left = if crown || (at_a && open_a) { inside } else { joint };
-            let right = if crown || (at_b && open_b) { inside } else { joint };
-            let up = if crown || k + 1 == top_course { -0.02 } else { reach };
-            let down = if k == 0 { 0.0 } else { reach };
-            let mortar = (
-                Vec3::new(0.5 * (right - left), 0.5 * (up - down), -jut),
-                // Behind the thinnest, most set-back brick face (depth ×0.93, up to 3.2 cm recess, 5 mm skew).
-                Vec3::new(
-                    half.x + 0.5 * (left + right),
-                    half.y + 0.5 * (up + down),
-                    0.5 * thick * 0.93 - 0.037 - MORTAR_INSET,
-                ),
-            );
-            let mortar = if crown { (Vec3::ZERO, Vec3::ZERO) } else { mortar };
-            let open = [crown || (at_a && open_a), crown || (at_b && open_b)];
-            out.push(Brick {
-                key: (k as u32, i),
-                center,
-                half,
-                rot,
-                shear,
-                color: brick_color(h),
-                ground: lowest,
-                seed: h,
-                // The top course is half covered by the merlons; the crown is open.
-                seam_top: if crown {
-                    0.0
-                } else if k + 1 == top_course {
-                    0.25
-                } else {
-                    0.6
-                },
-                mortar,
-                open,
-            });
         }
     };
     // The seam wave fades out towards corners, so both runs' courses meet level there.
@@ -459,7 +539,9 @@ fn lay_run(
         let f = |d: f32| (d / 0.9).clamp(0.0, 1.0);
         let a = if matches!(start, RunEnd::Corner(_)) { f(u - u_a) } else { 1.0 };
         let b = if matches!(end, RunEnd::Corner(_)) { f(u_b - u) } else { 1.0 };
-        a.min(b)
+        // ... and around openings, so the arch sits in level courses.
+        let o = openings.iter().map(|o| f((u - o.c).abs() - o.hw - RING - 0.3)).fold(1.0f32, f32::min);
+        a.min(b).min(o)
     };
     let wave = |k: usize, u: f32| seam_wave(seed, k, u) * fade(u);
     for k in 0..courses {
@@ -473,6 +555,120 @@ fn lay_run(
     let y0 = |u: f32| ys[courses] + wave(courses, u) - GAP;
     let y1 = |u: f32| ys[courses] + wave(courses, u) + crown_h;
     lay(courses, &y0, &y1, true);
+}
+
+/// Width of the ring of wedge stones over an arch (m).
+const RING: f32 = 0.22;
+
+/// An opening where a path crosses a run: centre (absolute u), half-width, and for an arch its spring and crown
+/// heights above the course base (`None`: a plain gap through every course).
+#[derive(Clone, Copy, Debug)]
+struct Opening {
+    c: f32,
+    hw: f32,
+    arch: Option<(f32, f32)>,
+}
+
+/// Where the path raster crosses a run (sampled every 10 cm at the wall's centre line, > 0.5 = path), the
+/// openings: each a little wider than the path (half-width 0.45-1.6 m), an arch in walls of 1.1 m or more (crown
+/// 0.3 m under the wall top, round head of about the half-width), a gap in lower walls. Openings too close to a run
+/// end are skipped.
+fn find_openings(run: &Run, path: &dyn Fn(f32, f32) -> f32, height: f32) -> Vec<Opening> {
+    let step = 0.1;
+    let n = (run.len / step) as usize;
+    let mut spans: Vec<(f32, f32)> = Vec::new();
+    let mut cur: Option<f32> = None;
+    for i in 0..=n {
+        let s = i as f32 * step;
+        let (p, _) = run.frame(s);
+        let on = path(p.x, p.z) > 0.5;
+        match (on, cur) {
+            (true, None) => cur = Some(s),
+            (false, Some(s0)) => {
+                spans.push((s0, s));
+                cur = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(s0) = cur {
+        spans.push((s0, run.len));
+    }
+    let mut merged: Vec<(f32, f32)> = Vec::new();
+    for sp in spans {
+        match merged.last_mut() {
+            Some(last) if sp.0 - last.1 < 0.3 => last.1 = sp.1,
+            _ => merged.push(sp),
+        }
+    }
+    merged
+        .into_iter()
+        .filter_map(|(s0, s1)| {
+            let hw = (0.5 * (s1 - s0) + 0.15).clamp(0.45, 1.6);
+            let c = 0.5 * (s0 + s1);
+            if c - hw - RING < 0.4 || c + hw + RING > run.len - 0.4 {
+                return None;
+            }
+            let arch = (height >= 1.1).then(|| {
+                let top = (height - 0.3).min(2.0 * hw + 1.2);
+                let spring = (top - 0.95 * hw).max(0.35 * top);
+                (spring, top)
+            });
+            Some(Opening { c: run.u0 + c, hw, arch })
+        })
+        .collect()
+}
+
+/// The ring of wedge stones over an arch opening: an odd number of stones (a keystone at the crown) along the
+/// half-ellipse between the inner curve (the opening) and the outer one, each turned to the ring's radius.
+fn arch_stones(out: &mut Vec<Brick>, wall: &WallIntent, run: &Run, o: &Opening, thick: f32, course: u32) {
+    let Some((spring, top)) = o.arch else { return };
+    let (a, b) = (o.hw, top - spring);
+    let pt = |th: f32, grow: f32| Vec2::new((a + grow) * th.cos(), spring + (b + grow) * th.sin());
+    let mid_len = std::f32::consts::PI * 0.5 * (a + b + RING);
+    let mut n = ((mid_len / 0.2).round() as usize).max(5);
+    if n.is_multiple_of(2) {
+        n += 1;
+    }
+    let c_local = o.c - run.u0;
+    for i in 0..n {
+        let (th0, th1) =
+            (std::f32::consts::PI * i as f32 / n as f32, std::f32::consts::PI * (i + 1) as f32 / n as f32);
+        let thm = 0.5 * (th0 + th1);
+        let (pin, pout) = (pt(thm, 0.0), pt(thm, RING));
+        let mid = 0.5 * (pin + pout);
+        let radial = (pout - pin).normalize_or(Vec2::Y);
+        let len = pt(th0, 0.5 * RING).distance(pt(th1, 0.5 * RING));
+        let h = hk(wall.seed, course, i as i32, 0xa7c);
+        // On the wall's own curve at this stone, turned to the wall there (curved walls keep the ring in the wall).
+        let base = run.profile.base(c_local + mid.x);
+        let (pw, tw) = run.frame(c_local + mid.x);
+        let t = Vec3::new(tw.x, 0.0, tw.z).normalize_or(Vec3::X);
+        let center = Vec3::new(pw.x, base + mid.y, pw.z);
+        let angle = radial.y.atan2(radial.x) - std::f32::consts::FRAC_PI_2;
+        let rot = Quat::from_rotation_y(-t.z.atan2(t.x)) * Quat::from_rotation_z(angle);
+        let key_stone = i == n / 2;
+        let half = Vec3::new(
+            0.5 * len + 0.5 * OVERLAP - 0.5 * GAP,
+            0.5 * RING * if key_stone { 1.15 } else { 1.0 } - 0.5 * GAP,
+            0.5 * thick * 0.97,
+        );
+        let c = brick_color(h);
+        out.push(Brick {
+            key: (course, i as i32),
+            center,
+            half,
+            rot,
+            shear: [0.0, 0.0],
+            color: c.map(|v| (v * 1.04).min(1.0)),
+            ground: base,
+            seed: h,
+            seam_top: 0.3,
+            mortar: (Vec3::ZERO, Vec3::ZERO),
+            open: [false, false],
+            arch: None,
+        });
+    }
 }
 
 /// A brick's colour: terracotta varied in value and warmth; a few pale, sandy bricks.
@@ -719,6 +915,14 @@ pub fn brick_mesh(b: &Brick, grow: f32, out: &mut MeshData) {
         let mut l = shape.skew(Vec3::from(p));
         let fy = (l.y / half.y * 0.5 + 0.5).clamp(0.0, 1.0);
         l.y += (b.shear[0] + (b.shear[1] - b.shear[0]) * fy) * l.x;
+        // Over an arch: the underside follows the ring's outer curve.
+        if let Some([cx, rx, spring, crown, mid]) = b.arch {
+            let d = (l.x - cx) / rx;
+            if d.abs() < 1.0 {
+                let floor = spring + (crown - spring) * (1.0 - d * d).sqrt() - mid;
+                l.y = l.y.max(floor);
+            }
+        }
         l
     };
     for (tri, dir, bevel) in shape.triangles() {
@@ -832,11 +1036,17 @@ pub fn wall_mesh(wall: &WallIntent, ground: &dyn Fn(f32, f32) -> f32) -> MeshDat
     m
 }
 
-/// Walls of a scene in one mesh.
-pub fn walls_mesh(walls: &[WallIntent], ground: &dyn Fn(f32, f32) -> f32) -> MeshData {
+/// Walls of a scene in one mesh, opening where the path raster `path(x, z)` crosses them.
+pub fn walls_mesh(
+    walls: &[WallIntent],
+    ground: &dyn Fn(f32, f32) -> f32,
+    path: &dyn Fn(f32, f32) -> f32,
+) -> MeshData {
     let mut m = MeshData::default();
     for w in walls {
-        m.append(&wall_mesh(w, ground));
+        for b in wall_bricks_on(w, ground, path).unwrap_or_default() {
+            brick_mesh(&b, 1.0, &mut m);
+        }
     }
     m
 }
@@ -898,6 +1108,40 @@ mod tests {
             b.len(),
             t.elapsed().as_secs_f64() * 50.0
         );
+    }
+
+    #[test]
+    fn a_path_across_a_wall_opens_an_arch_or_a_gap() {
+        let g = |_: f32, _: f32| 0.0;
+        let path = |x: f32, _: f32| if (x - 6.0).abs() < 0.8 { 1.0 } else { 0.0 };
+        let mut w = straight(12.0);
+        w.height = 1.6;
+        let b = wall_bricks_on(&w, &g, &path).unwrap();
+        let ring: Vec<_> = b.iter().filter(|b| b.key.0 >= 900).collect();
+        assert!(
+            ring.len() >= 5 && ring.len() % 2 == 1,
+            "a ring of wedge stones with a keystone: {}",
+            ring.len()
+        );
+        // The opening is clear: no wall brick's centre inside it below the ring, and jambs stand on both sides.
+        let hw = 0.95;
+        for br in b.iter().filter(|b| b.key.0 < 900) {
+            let inside = (br.center.x - 6.0).abs() < hw - 0.05 && br.center.y < 0.6;
+            assert!(!inside, "brick in the opening at {:?}", br.center);
+        }
+        let low = |left: bool| {
+            b.iter()
+                .any(|br| br.key.0 == 1 && if left { br.center.x < 6.0 - hw } else { br.center.x > 6.0 + hw })
+        };
+        assert!(low(true) && low(false));
+        // A low wall gets a plain gap through every course.
+        let mut low_wall = straight(12.0);
+        low_wall.height = 0.8;
+        let b = wall_bricks_on(&low_wall, &g, &path).unwrap();
+        assert!(b.iter().all(|br| br.key.0 < 900));
+        assert!(b.iter().all(|br| (br.center.x - 6.0).abs() > hw - 0.3), "gap through every course");
+        // No path: no opening, same bricks as without the raster.
+        assert_eq!(wall_bricks_on(&w, &g, &|_, _| 0.0).unwrap(), wall_bricks(&w, &g).unwrap());
     }
 
     #[test]

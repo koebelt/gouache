@@ -1,6 +1,6 @@
 # Progress
 
-_Last updated: 2026-11-25 (G7 done, tag `g7`: walls, corners, height handle; ADR-097 am. 1-8). Next: G8._ Resume: read this, then DECISIONS.md and LOOKDEV.md.
+_Last updated: 2026-11-25 (G7: + path tool, arches where paths cross walls, panel height edit; ADR-097 am. 9). Next: G8._ Resume: read this, then DECISIONS.md and LOOKDEV.md.
 
 ## Current phase: PHASE 1A — G2 terrain & brushes (G1 approved and tagged `g1`, 2026-11-17)
 
@@ -105,8 +105,8 @@ _Last updated: 2026-11-25 (G7 done, tag `g7`: walls, corners, height handle; ADR
    (`gouache_buildings::brick_wall`: jittered courses, seam wave, running bond, toothed ends, crenellated crown,
    sheared to the ground), wall tool key K (draw, continue from an end, Shift-erase, animated spring-in/shrink,
    undo/redo), grass clears under walls, walls in shadows and GI. Critic 2.5/5 (before the block rework). Since: mortar, hand-cut chamfered blocks per clean room
-   BRICK_SHAPE.md (user approved the look), no light leaking into joints, interlocking corners, height handle, trees/rocks keep clear (am. 1-8). **G7
-   done (tag g7).** Next: G8 buildings (closed loops → rooms/towers, openings, roofs, …; arches where paths cross).
+   BRICK_SHAPE.md (user approved the look), no light leaking into joints, interlocking corners, height handle, trees/rocks keep clear (am. 1-8), path tool + arches where paths cross + panel
+   height edit (am. 9). **G7 done (tag g7, moved to include am. 9).** Next: G8 buildings (closed loops → rooms/towers, openings, roofs, …; arches where paths cross).
    Later perf: instanced shared brick mesh + far-LOD SDF march (clean room BRICK_SHAPE §7).
 1. G2 done (tag g2; docs/LOOKDEV_G2.md "G2 pass"): 87 s scripted sculpt, landforms read, SSGI contour lines fixed
    (G1 shifts ΔE 1.4: wrong bounce removed), critic 3/2.5/1/3. Carried to G3: grass palette vs the noon reference,

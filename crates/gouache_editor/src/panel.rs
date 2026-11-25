@@ -212,7 +212,7 @@ fn world_ui(ui: &mut egui::Ui, stats: &Stats, new_name: &mut String, actions: &m
 }
 
 fn brush_ui(ui: &mut egui::Ui, s: &mut Sculptor, stats: &Stats, actions: &mut Vec<Action>) {
-    ui.label("Brush (keys 1-9, 0, G, B, P, K)");
+    ui.label("Brush (keys 1-9, 0, G, B, P, K, H)");
     for tool in Tool::ALL.iter() {
         let selected = s.tool == *tool;
         if ui.selectable_label(selected, format!("{}  {}", tool.key(), tool.label())).clicked() {
@@ -244,8 +244,29 @@ fn brush_ui(ui: &mut egui::Ui, s: &mut Sculptor, stats: &Stats, actions: &mut Ve
             }
         });
     }
+    if s.tool == Tool::Path {
+        ui.add(egui::Slider::new(&mut s.path_width, 0.8..=4.0).text("Path width").suffix(" m"));
+    }
     if s.tool == Tool::Wall {
-        ui.add(egui::Slider::new(&mut s.wall_height, 0.6..=4.0).text("Wall height").suffix(" m"));
+        // The wall last pressed on: its height, live (one undo step per slider drag).
+        if let Some((i, mut h)) = s.wall_selected() {
+            ui.horizontal(|ui| {
+                let r =
+                    ui.add(egui::Slider::new(&mut h, 0.5..=6.0).text("Selected wall height").suffix(" m"));
+                if r.changed() {
+                    s.wall_height_edit(i, h);
+                }
+                if r.drag_stopped() || (r.changed() && !r.dragged()) {
+                    s.wall_height_commit();
+                }
+            });
+            if ui.button("Deselect wall").clicked() {
+                s.wall_deselect();
+            }
+        } else {
+            ui.small("Press on a wall to select it and edit its height (or drag up/down on it).");
+        }
+        ui.add(egui::Slider::new(&mut s.wall_height, 0.6..=4.0).text("New wall height").suffix(" m"));
         ui.small("Radius sets the eraser (Shift-drag).");
     }
     if s.tool == Tool::Plants {

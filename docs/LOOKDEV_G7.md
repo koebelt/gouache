@@ -106,3 +106,17 @@ over a path and a slope, and a straight 1 m wall); bookmarks `g7_wall`, `g7_wall
   (iter08 "the looks is great"), and follow clean room BRICK_SHAPE §2 (flat-shaded facets) — kept, per the user.
   Open, compatible with that: stronger per-block hue/value variation + mottling; shallower, lighter joints;
   crown seated flush and less oversized; course heights more even. For the user to decide.
+
+## Stage 4 (2026-11-25, user: height editing and path intersections missing; path tool missing)
+- Path tool (key H): drag lays a packed-dirt strip of the panel's width (0.8-4 m, firm edge); Shift-drag takes it
+  up. It paints the dirt layer, so everything that reads paths (grass, rocks, walls) follows.
+- Arches where a path crosses a wall (clean room BUILDING_SYSTEM §7-9: the path raster is sampled along walls;
+  holes reserved before bricks): every 10 cm along each run, dirt > 0.5 marks the path; each crossing opens a hole
+  a little wider than the path (half-width 0.45-1.6 m). Walls ≥ 1.1 m get an arch — straight jambs (courses
+  below the spring cut, open faces), a round head (half-ellipse, crown 0.3 m under the wall top), a ring of an odd
+  number of wedge stones turned to the radius on the wall's own curve; bricks over the ring have their undersides
+  follow its outer curve, bricks wholly inside are left out; the seam wave fades around the arch. Lower walls get a
+  plain gap. Openings appear (animated) when a path stroke ends. docs/shots/g7/iter11_g7_wall.png,
+  iter11_g7_wall_close.png (a 3.5 m arch in the curved wall over the dirt path).
+- Height: pressing on a wall selects it; the panel's "Selected wall height" slider edits it live (one undo step
+  per drag); press-and-drag on the wall still works; "New wall height" is for walls to be drawn.

@@ -50,6 +50,8 @@ pub enum Tool {
     Plants,
     /// Draw brick walls; continue one from its end; Shift-drag erases (key K; G7, ADR-097).
     Wall,
+    /// Draw a packed-dirt path of a set width; Shift-drag removes it; walls open an arch where it crosses (key H).
+    Path,
 }
 
 /// Rock tool mode (ADR-089).
@@ -151,7 +153,7 @@ fn spacing_factor(s: Species) -> f32 {
 
 impl Tool {
     /// All tools in panel/key order.
-    pub const ALL: [Tool; 14] = [
+    pub const ALL: [Tool; 15] = [
         Tool::Raise,
         Tool::Lower,
         Tool::Smooth,
@@ -166,6 +168,7 @@ impl Tool {
         Tool::Rock,
         Tool::Plants,
         Tool::Wall,
+        Tool::Path,
     ];
 
     /// Default strength per dab and flat-core hardness.
@@ -179,6 +182,7 @@ impl Tool {
             Tool::Ramp => (0.6, 0.5),
             Tool::Water => (1.0, 0.3),
             Tool::Paint | Tool::Grass | Tool::Plants => (0.25, 0.4),
+            Tool::Path => (0.6, 0.7),
             Tool::Tree | Tool::Rock | Tool::Wall => (1.0, 0.0),
         }
     }
@@ -200,6 +204,7 @@ impl Tool {
             Tool::Rock => "B",
             Tool::Plants => "P",
             Tool::Wall => "K",
+            Tool::Path => "H",
         }
     }
 
@@ -228,6 +233,7 @@ impl Tool {
             Tool::Rock => "Rock",
             Tool::Plants => "Plants",
             Tool::Wall => "Wall",
+            Tool::Path => "Path",
         }
     }
 
@@ -255,6 +261,10 @@ impl Tool {
             Tool::Rock => {
                 "Click to place a rock. Edit: click a rock, drag inside its ring to move it, drag the ring to \
                  resize it; turn and reshape it in the panel."
+            }
+            Tool::Path => {
+                "Drag to lay a packed-dirt path; Shift-drag takes it up. Where a path crosses a wall, the wall opens \
+                 an arch (a gap in low walls)."
             }
             Tool::Wall => {
                 "Drag to build a brick wall; start at a wall's end to continue it, press on a wall and drag up or \
@@ -345,6 +355,8 @@ pub struct Sculptor {
     pub grass_density: f32,
     /// Plants tool: which plants it brushes (ADR-096).
     pub plant_kind: PlantKind,
+    /// Path tool: width of the path (m).
+    pub path_width: f32,
     active: Option<Active>,
     redo: Vec<Redo>,
     /// Undo history (strokes and tree placements, newest last).
@@ -417,6 +429,9 @@ pub struct Sculptor {
     wall_draw: Option<walls::WallDraw>,
     wall_erase: Option<walls::WallErase>,
     wall_lift: Option<walls::WallLift>,
+    /// The wall last pressed on (the panel edits its height) and the walls before a running panel edit.
+    wall_selected: Option<usize>,
+    wall_panel_before: Option<Vec<WallIntent>>,
 }
 
 impl Sculptor {
@@ -449,6 +464,7 @@ impl Sculptor {
             grass_height: 1.0,
             grass_density: 1.0,
             plant_kind: PlantKind::Flowers,
+            path_width: 1.6,
             active: None,
             redo: Vec::new(),
             history,
@@ -494,8 +510,10 @@ impl Sculptor {
             wall_draw: None,
             wall_erase: None,
             wall_lift: None,
+            wall_selected: None,
+            wall_panel_before: None,
         };
-        s.walls_follow_terrain();
+        s.walls_follow_terrain(false);
         s
     }
 
@@ -577,6 +595,9 @@ impl Sculptor {
             }
             Tool::Paint => BrushKind::Paint { material: self.paint_material },
             Tool::Grass => BrushKind::Grass { height: self.grass_height, density: self.grass_density },
+            Tool::Path => {
+                BrushKind::Paint { material: if invert { PaintMaterial::Grass } else { PaintMaterial::Dirt } }
+            }
             Tool::Plants => {
                 BrushKind::Plants { plant: self.plant_kind, amount: if invert { -1.0 } else { 1.0 } }
             }
@@ -584,7 +605,9 @@ impl Sculptor {
             Tool::Tree | Tool::Rock | Tool::Wall => BrushKind::Grass { height: 1.0, density: 1.0 },
             Tool::Water => BrushKind::Water { depth: self.water_depth.max(0.2) },
         };
-        let stroke = BrushStroke { brush, radius: self.radius, strength, dabs: Vec::new(), hardness };
+        // The path tool lays a strip of its own width (the radius slider stays the terrain brushes').
+        let radius = if tool == Tool::Path { 0.5 * self.path_width } else { self.radius };
+        let stroke = BrushStroke { brush, radius, strength, dabs: Vec::new(), hardness };
         let state = self.hf.begin_stroke();
         self.active = Some(Active { stroke, state, last: p, carry: 0.0, dwell: 0.0, touched: None });
         self.redo.clear();
@@ -1652,8 +1675,8 @@ impl Sculptor {
     }
 
     fn request_rebuild(&mut self) {
-        // Walls re-lay on the edited ground (no animation: same bricks, new heights).
-        self.walls_follow_terrain();
+        // Walls re-lay on the edited ground (same bricks, new heights) and open where a path now crosses them.
+        self.walls_follow_terrain(true);
         if self.worker.is_some() {
             self.rebuild_pending = true;
             return;
@@ -1820,6 +1843,43 @@ mod tests {
         s.rock_place(Vec2::new(1.0, 0.05));
         assert_eq!(s.doc.rocks.len(), n, "no rock inside a wall");
         assert!(!s.tree_site_ok(1.0, 0.3, Species::Oak, 1.0, Some(0.1)));
+    }
+
+    #[test]
+    fn a_path_drawn_across_a_wall_opens_it_and_the_panel_edits_heights() {
+        let mut s = sculptor();
+        s.set_tool(Tool::Wall);
+        draw_wall(&mut s, Vec2::new(-6.0, 0.0), Vec2::new(6.0, 0.0), false);
+        let ring = |s: &Sculptor| {
+            let hf = &s.hf;
+            let b = gouache_buildings::brick_wall::wall_bricks_on(
+                &s.doc.walls[0],
+                &|x, z| hf.sample(x, z),
+                &|x, z| hf.path_at(x, z),
+            )
+            .unwrap();
+            b.iter().filter(|b| b.key.0 >= 900).count()
+        };
+        assert_eq!(ring(&s), 0);
+        s.set_tool(Tool::Path);
+        s.begin(Vec2::new(0.0, -4.0), false);
+        for i in 1..=30 {
+            s.drag(Vec2::new(0.0, -4.0 + 8.0 * i as f32 / 30.0), 1.0 / 60.0);
+        }
+        s.end();
+        assert!(s.hf.path_at(0.0, 0.0) > 0.5, "the path is painted");
+        assert!(ring(&s) >= 5, "the wall opens an arch");
+        // Panel: the selected wall's height, one undo step per slider drag.
+        s.set_tool(Tool::Wall);
+        s.wall_lift_begin(0);
+        s.wall_end();
+        assert_eq!(s.wall_selected().map(|w| w.0), Some(0));
+        s.wall_height_edit(0, 2.0);
+        s.wall_height_edit(0, 2.4);
+        s.wall_height_commit();
+        assert!((s.doc.walls[0].height - 2.4).abs() < 1e-3);
+        s.undo();
+        assert!((s.doc.walls[0].height - 1.4).abs() < 1e-3);
     }
 
     #[test]

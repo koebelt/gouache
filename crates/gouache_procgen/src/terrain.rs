@@ -167,6 +167,22 @@ impl Heightfield {
         std::array::from_fn(|k| lerp(lerp(a[k], b[k], tx), lerp(c[k], d[k], tx), tz))
     }
 
+    /// How much (x, z) is a path, 0..1: painted dirt (the path brush) or a path intent's strip. Walls open an arch
+    /// where a path crosses them (G7).
+    pub fn path_at(&self, wx: f32, wz: f32) -> f32 {
+        let dirt = if self.paint.len() == self.h.len() {
+            let gx = ((wx - self.origin[0]) / self.cell).clamp(0.0, (self.n - 1) as f32);
+            let gz = ((wz - self.origin[1]) / self.cell).clamp(0.0, (self.n - 1) as f32);
+            let (ix, iz) = ((gx as usize).min(self.n - 2), (gz as usize).min(self.n - 2));
+            let (tx, tz) = (gx - ix as f32, gz - iz as f32);
+            let d = |x: usize, z: usize| self.paint[z * self.n + x][0];
+            lerp(lerp(d(ix, iz), d(ix + 1, iz), tx), lerp(d(ix, iz + 1), d(ix + 1, iz + 1), tx), tz)
+        } else {
+            0.0
+        };
+        dirt.max(self.features.path_near(wx, wz, 0.0))
+    }
+
     /// Flowers brush layer for an inclusive grid rectangle, row-major, packed for upload (R8: 128 + 127 × layer, so
     /// untouched ground is exactly 0 to the shader).
     pub fn flower_rect(&self, [x0, z0, x1, z1]: [usize; 4]) -> Vec<u8> {

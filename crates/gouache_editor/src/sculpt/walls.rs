@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use glam::Vec2;
-use gouache_buildings::brick_wall::{Brick, brick_mesh, wall_bricks};
+use gouache_buildings::brick_wall::{Brick, brick_mesh, wall_bricks_on};
 use gouache_math::mesh::MeshData;
 use gouache_world::WallIntent;
 
@@ -30,6 +30,9 @@ const SPRING_RATE: f32 = 3.6;
 const STATIC_BATCH: usize = 96;
 /// Shrink-out time of a removed brick (s).
 const SHRINK_S: f32 = 0.22;
+
+/// A scalar field over the ground plane (height, path raster).
+type Field<'a> = &'a dyn Fn(f32, f32) -> f32;
 
 /// Key of a brick across re-lays: (wall seed, course, lattice index). Pieces cut from a wall share its seed but not
 /// its lattice positions, so keys stay unique.
@@ -72,10 +75,16 @@ impl WallView {
     }
 
     /// Re-lay from `walls`: new keys spring in from `now` (`animate`), missing keys shrink away.
-    fn sync(&mut self, walls: &[WallIntent], ground: &dyn Fn(f32, f32) -> f32, now: f32, animate: bool) {
+    fn sync(
+        &mut self,
+        walls: &[WallIntent],
+        (ground, path): (Field<'_>, Field<'_>),
+        now: f32,
+        animate: bool,
+    ) {
         let mut next = BTreeMap::new();
         for w in walls {
-            for b in wall_bricks(w, ground).unwrap_or_default() {
+            for b in wall_bricks_on(w, ground, path).unwrap_or_default() {
                 let key = (w.seed, b.key.0, b.key.1);
                 let born = match self.alive.get(&key) {
                     Some(old) => old.born,
@@ -418,12 +427,48 @@ impl Sculptor {
         })
     }
 
+    /// The selected wall (pressed on with the wall tool) and its height, if it still exists.
+    pub fn wall_selected(&self) -> Option<(usize, f32)> {
+        self.wall_selected.and_then(|i| self.doc.walls.get(i).map(|w| (i, w.height)))
+    }
+
+    /// Forget the selected wall (and commit a running panel edit).
+    pub fn wall_deselect(&mut self) {
+        self.wall_height_commit();
+        self.wall_selected = None;
+    }
+
+    /// Panel: set wall `idx`'s height live (one history entry per slider drag, see `wall_height_commit`).
+    pub fn wall_height_edit(&mut self, idx: usize, h: f32) {
+        if idx >= self.doc.walls.len() {
+            return;
+        }
+        if self.wall_panel_before.is_none() {
+            self.anim_step(f32::INFINITY);
+            self.wall_panel_before = Some(self.doc.walls.clone());
+            self.redo.clear();
+        }
+        self.doc.walls[idx].height = h.clamp(WALL_HEIGHT[0], WALL_HEIGHT[1]);
+        self.walls_sync(true);
+    }
+
+    /// Panel: the height slider was released.
+    pub fn wall_height_commit(&mut self) {
+        if let Some(before) = self.wall_panel_before.take()
+            && before != self.doc.walls
+        {
+            self.wall_commit(before);
+        }
+    }
+
     /// Start dragging the height of wall `idx`.
     pub fn wall_lift_begin(&mut self, idx: usize) {
         self.anim_step(f32::INFINITY);
         let Some(w) = self.doc.walls.get(idx) else { return };
+        let h0 = w.height;
         self.redo.clear();
-        self.wall_lift = Some(WallLift { idx, h0: w.height, before: self.doc.walls.clone() });
+        self.wall_selected = Some(idx);
+        self.wall_lift = Some(WallLift { idx, h0, before: self.doc.walls.clone() });
     }
 
     /// Height the running drag started from.
@@ -445,13 +490,20 @@ impl Sculptor {
 
     fn walls_sync(&mut self, animate: bool) {
         let hf = &self.hf;
-        self.wall_view.sync(&self.doc.walls, &|x, z| hf.sample(x, z), self.clock, animate);
+        self.wall_view.sync(
+            &self.doc.walls,
+            (&|x, z| hf.sample(x, z), &|x, z| hf.path_at(x, z)),
+            self.clock,
+            animate,
+        );
     }
 
     /// Re-lay the walls on the current terrain (after sculpting under them); no animation.
-    pub(super) fn walls_follow_terrain(&mut self) {
+    /// Re-lay the walls after the ground or the paths changed: bricks follow the ground; arches open where a path
+    /// now crosses (springing in when `animate`).
+    pub(super) fn walls_follow_terrain(&mut self, animate: bool) {
         if !self.doc.walls.is_empty() {
-            self.walls_sync(false);
+            self.walls_sync(animate);
         }
     }
 

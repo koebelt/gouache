@@ -1304,6 +1304,7 @@ impl ApplicationHandler for EditorApp {
                     KeyCode::KeyB => r.sculptor.set_tool(Tool::Rock),
                     KeyCode::KeyP => r.sculptor.set_tool(Tool::Plants),
                     KeyCode::KeyK => r.sculptor.set_tool(Tool::Wall),
+                    KeyCode::KeyH => r.sculptor.set_tool(Tool::Path),
                     KeyCode::Delete | KeyCode::Backspace if r.sculptor.tool == Tool::Rock => {
                         r.sculptor.rock_delete_selected();
                     }

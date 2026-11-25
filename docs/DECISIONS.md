@@ -1878,3 +1878,11 @@ stay: the user decides). G7 complete per MASTER_SPEC §G7 (curve → bevelled ir
 recess, courses along the curve, baked darkening, conforming to terrain, grass cleared, corners/ends/height,
 regeneration well under a frame with spring-in, animated eraser and undo/redo; worker thread not needed at these
 costs, see docs/BENCH.md "G7 walls").
+**Amendment 9 (2026-11-25, user: height editing, path intersections, path tool):** Path tool (key H): dirt paint of
+a set width (0.8-4 m), Shift removes. Walls read the path raster (`Heightfield::path_at`: dirt paint or path
+intents) along each run and open where it exceeds 0.5: arches in walls ≥ 1.1 m (jambs, half-elliptic head, ring of
+wedge stones on the wall curve, courses above clipped to the ring's outer curve via `Brick::arch`), plain gaps in
+lower walls (`brick_wall::wall_bricks_on`, `walls_mesh` takes the raster). Walls re-lay (animated) after every
+stroke. Pressing on a wall selects it; the panel edits the selected wall's height live with one undo step.
+Tests: `a_path_across_a_wall_opens_an_arch_or_a_gap`,
+`a_path_drawn_across_a_wall_opens_it_and_the_panel_edits_heights`.

@@ -140,7 +140,7 @@ pub fn build_with(doc: &SceneDoc, hf: Heightfield) -> BuiltScene {
     let look = boulder_look(doc);
     let rocks = gouache_procgen::boulder::placed_rocks_mesh(&doc.rocks, &|x, z| hf.sample(x, z), &look);
     let cliff = cliff_boulders(doc, &hf);
-    let walls = crate::brick_wall::walls_mesh(&doc.walls, &|x, z| hf.sample(x, z));
+    let walls = crate::brick_wall::walls_mesh(&doc.walls, &|x, z| hf.sample(x, z), &|x, z| hf.path_at(x, z));
     BuiltScene { heightfield: hf, meshes, trees, rocks, cliff, walls }
 }
 
