@@ -247,7 +247,7 @@ fn world_ui(ui: &mut egui::Ui, stats: &Stats, new_name: &mut String, actions: &m
 }
 
 fn brush_ui(ui: &mut egui::Ui, s: &mut Sculptor, stats: &Stats, actions: &mut Vec<Action>) {
-    ui.label("Brush (keys 1-9, 0, G, B, P, K, H)");
+    ui.label("Brush (keys 1-9, 0, G, B, P, K, H, V)");
     for tool in Tool::ALL.iter() {
         let selected = s.tool == *tool;
         if ui.selectable_label(selected, format!("{}  {}", tool.key(), tool.label())).clicked() {
@@ -278,6 +278,17 @@ fn brush_ui(ui: &mut egui::Ui, s: &mut Sculptor, stats: &Stats, actions: &mut Ve
                 ui.radio_value(&mut s.paint_material, m, name);
             }
         });
+    }
+    if s.tool == Tool::Select {
+        if s.selected.is_some() {
+            tree_edit_ui(ui, s);
+        } else if s.rock_selected.is_some() {
+            rock_edit_ui(ui, s);
+        } else if s.wall_selected().is_some() {
+            ui.small("Wall selected: drag its arrow up or down for the height; Delete removes it.");
+        } else {
+            ui.small("Nothing selected.");
+        }
     }
     if s.tool == Tool::Path {
         ui.add(egui::Slider::new(&mut s.path_width, 0.8..=4.0).text("Path width").suffix(" m"));

@@ -1891,3 +1891,6 @@ an in-world gizmo (double-headed arrow on the hovered wall's top, egui foregroun
 the drag no longer needs the cursor over the ground (that was the bug); the panel slider for the selected wall is
 removed. Paint/path dabs that touch a wall re-lay walls live (arches open during the stroke). Arch stones are wedges
 (`Brick::taper` = inner/outer length, ≤ 0.82).
+**Amendment 11 (2026-11-25, user: arch stones late; a select tool):** spring-in delay capped at 12 course steps (arch
+stone keys start at 900). Select tool (key V): click selects a wall (ray), rock or tree; their gizmos edit them (tree
+and rock rings, wall height arrow); Delete removes; the per-tool edit modes stay.

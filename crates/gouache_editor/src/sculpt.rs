@@ -52,6 +52,8 @@ pub enum Tool {
     Wall,
     /// Draw a packed-dirt path of a set width; Shift-drag removes it; walls open an arch where it crosses (key H).
     Path,
+    /// Select a tree, rock or wall by clicking it and edit it with its gizmo; Delete removes it (key V).
+    Select,
 }
 
 /// Rock tool mode (ADR-089).
@@ -153,7 +155,7 @@ fn spacing_factor(s: Species) -> f32 {
 
 impl Tool {
     /// All tools in panel/key order.
-    pub const ALL: [Tool; 15] = [
+    pub const ALL: [Tool; 16] = [
         Tool::Raise,
         Tool::Lower,
         Tool::Smooth,
@@ -169,6 +171,7 @@ impl Tool {
         Tool::Plants,
         Tool::Wall,
         Tool::Path,
+        Tool::Select,
     ];
 
     /// Default strength per dab and flat-core hardness.
@@ -183,7 +186,7 @@ impl Tool {
             Tool::Water => (1.0, 0.3),
             Tool::Paint | Tool::Grass | Tool::Plants => (0.25, 0.4),
             Tool::Path => (0.6, 0.7),
-            Tool::Tree | Tool::Rock | Tool::Wall => (1.0, 0.0),
+            Tool::Tree | Tool::Rock | Tool::Wall | Tool::Select => (1.0, 0.0),
         }
     }
 
@@ -205,6 +208,7 @@ impl Tool {
             Tool::Plants => "P",
             Tool::Wall => "K",
             Tool::Path => "H",
+            Tool::Select => "V",
         }
     }
 
@@ -234,6 +238,7 @@ impl Tool {
             Tool::Plants => "Plants",
             Tool::Wall => "Wall",
             Tool::Path => "Path",
+            Tool::Select => "Select",
         }
     }
 
@@ -261,6 +266,10 @@ impl Tool {
             Tool::Rock => {
                 "Click to place a rock. Edit: click a rock, drag inside its ring to move it, drag the ring to \
                  resize it; turn and reshape it in the panel."
+            }
+            Tool::Select => {
+                "Click a tree, rock or wall to select it. Trees and rocks: drag inside the ring to move, drag the ring \
+                 to resize. Walls: drag the arrow up or down for the height. Delete removes the selection."
             }
             Tool::Path => {
                 "Drag to lay a packed-dirt path; Shift-drag takes it up. Where a path crosses a wall, the wall opens \
@@ -429,6 +438,8 @@ pub struct Sculptor {
     wall_draw: Option<walls::WallDraw>,
     wall_erase: Option<walls::WallErase>,
     wall_lift: Option<walls::WallLift>,
+    /// The wall selected with the select tool (its height gizmo shows).
+    wall_selected: Option<usize>,
 }
 
 impl Sculptor {
@@ -507,6 +518,7 @@ impl Sculptor {
             wall_draw: None,
             wall_erase: None,
             wall_lift: None,
+            wall_selected: None,
         };
         s.walls_follow_terrain(false);
         s
@@ -597,7 +609,9 @@ impl Sculptor {
                 BrushKind::Plants { plant: self.plant_kind, amount: if invert { -1.0 } else { 1.0 } }
             }
             // Routed to `tree_begin` / the rock tool by the editor; a neutral grass stroke if called anyway.
-            Tool::Tree | Tool::Rock | Tool::Wall => BrushKind::Grass { height: 1.0, density: 1.0 },
+            Tool::Tree | Tool::Rock | Tool::Wall | Tool::Select => {
+                BrushKind::Grass { height: 1.0, density: 1.0 }
+            }
             Tool::Water => BrushKind::Water { depth: self.water_depth.max(0.2) },
         };
         // The path tool lays a strip of its own width (the radius slider stays the terrain brushes').
@@ -1537,6 +1551,25 @@ impl Sculptor {
         }
     }
 
+    /// The rock under ground point `p`, if any.
+    pub fn rock_at(&self, p: Vec2) -> Option<usize> {
+        self.doc
+            .rocks
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                (i, Vec2::from(r.at).distance(p) / gouache_procgen::boulder::rock_radius(r).max(0.5))
+            })
+            .filter(|(_, d)| *d < 1.0)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i)
+    }
+
+    /// The tree under ground point `p`, if any.
+    pub fn tree_at(&self, p: Vec2) -> Option<usize> {
+        self.pick_tree(p)
+    }
+
     /// Continue a rock gizmo drag to `p` (applied live).
     pub fn rock_drag_to(&mut self, p: Vec2) {
         let Some(g) = self.rock_drag else { return };
@@ -1869,6 +1902,16 @@ mod tests {
         s.end();
         assert!(s.hf.path_at(0.0, 0.0) > 0.5, "the path is painted");
         assert!(ring(&s) >= 5, "the wall opens an arch");
+        // Everything, arch stones included, has sprung in within two seconds.
+        s.tick(2.0);
+        s.take_walls();
+        assert!(s.take_walls().is_none(), "nothing still moving after 2 s");
+        // Select the wall and delete it; undo brings it back.
+        s.select_wall(Some(0));
+        s.delete_selected_wall();
+        assert!(s.doc.walls.is_empty());
+        s.undo();
+        assert_eq!(s.doc.walls.len(), 1);
         // The path painted during the stroke already opened the wall (before the stroke ended): checked above via
         // the raster; the live re-lay is covered by `walls_touch`.
         assert!(s.walls_touch(DirtyRect { x0: 0, z0: 0, x1: s.hf.n - 1, z1: s.hf.n - 1 }));

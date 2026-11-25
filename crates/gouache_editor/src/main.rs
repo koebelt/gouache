@@ -488,12 +488,17 @@ impl Running {
         cursor: Option<Vec2>,
         hit: Option<Vec3>,
     ) -> Option<([f32; 2], [f32; 2])> {
-        if self.sculptor.tool != Tool::Wall {
-            self.wall_gizmo_at = None;
-            return None;
+        match self.sculptor.tool {
+            // Select tool: the gizmo stands where the selected wall was clicked.
+            Tool::Select if self.sculptor.wall_selected().is_none() => self.wall_gizmo_at = None,
+            Tool::Select | Tool::Wall => {}
+            _ => {
+                self.wall_gizmo_at = None;
+                return None;
+            }
         }
-        // While lifting, the gizmo stays where the drag started; otherwise it follows the hovered wall.
-        if self.sculptor.wall_lifting().is_none() {
+        // Wall tool: while lifting, the gizmo stays where the drag started; otherwise it follows the hovered wall.
+        if self.sculptor.tool == Tool::Wall && self.sculptor.wall_lifting().is_none() {
             self.wall_gizmo_at = cursor.and_then(|c| {
                 let (o, d) = self.cursor_ray(cam, c);
                 let t = hit.map_or(400.0, |p| (p - o).length());
@@ -529,7 +534,10 @@ impl Running {
         let edit_mode = self.sculptor.tool == Tool::Tree && self.sculptor.tree_mode == TreeMode::Edit;
         let rock_tool = self.sculptor.tool == Tool::Rock;
         let rock_edit = rock_tool && self.sculptor.rock_mode == RockMode::Edit;
-        if edit_mode {
+        if self.sculptor.tool == Tool::Select {
+            // The selected tree's or rock's ring (walls show their arrow instead).
+            self.renderer.set_brush(self.sculptor.selected_ring().or(self.sculptor.rock_ring()));
+        } else if edit_mode {
             self.renderer.set_brush(self.sculptor.selected_ring());
         } else if rock_edit {
             self.renderer.set_brush(self.sculptor.rock_ring());
@@ -538,6 +546,8 @@ impl Running {
         } else {
             let ring = if self.sculptor.tool == Tool::Tree && self.sculptor.tree_mode == TreeMode::Place {
                 2.5 * self.sculptor.tree_size
+            } else if self.sculptor.tool == Tool::Path {
+                0.5 * self.sculptor.path_width
             } else if self.sculptor.tool == Tool::Wall {
                 // Drawing: a wall's width; Shift: the eraser.
                 if invert { self.sculptor.radius.min(4.0) * 0.5 } else { 0.3 }
@@ -554,6 +564,7 @@ impl Running {
         let mut changed = false;
         let tree_tool = self.sculptor.tool == Tool::Tree;
         let wall_tool = self.sculptor.tool == Tool::Wall;
+        let select_tool = self.sculptor.tool == Tool::Select;
         match (dragging, hit) {
             // Wall height drag (G7): follows the cursor's vertical motion wherever it points (even at the sky).
             (true, _) if self.wall_lift_y.is_some() => {
@@ -565,7 +576,8 @@ impl Running {
             }
             // Pressing the gizmo arrow starts a height drag even where the ray misses the wall.
             (true, _)
-                if wall_tool
+                if (wall_tool || select_tool)
+                    && !self.edit_pressed
                     && !self.sculptor.wall_active()
                     && cursor.zip(gizmo).is_some_and(|(c, (a, b))| near_segment(c, a, b, 26.0)) =>
             {
@@ -574,6 +586,42 @@ impl Running {
                     let dist = (Vec3::from(cam.eye) - Vec3::new(q.x, self.sculptor.hf.sample(q.x, q.y), q.y))
                         .length();
                     self.wall_lift_y = Some((c.y, 0.0011 * dist.max(2.0)));
+                }
+            }
+            // Select tool: a press grabs the current selection's ring (trees, rocks), else picks what is under the
+            // cursor — a wall (the ray meets it first), a rock, a tree — or clears the selection.
+            (true, Some(p)) if select_tool => {
+                let q = Vec2::new(p.x, p.z);
+                if !self.edit_pressed {
+                    self.edit_pressed = true;
+                    let in_ring = |r: Option<[f32; 3]>| {
+                        r.is_some_and(|[x, z, r]| Vec2::new(x, z).distance(q) < r * 1.25)
+                    };
+                    if in_ring(self.sculptor.selected_ring()) {
+                        self.sculptor.edit_press(q);
+                    } else if in_ring(self.sculptor.rock_ring()) {
+                        self.sculptor.rock_press(q);
+                    } else {
+                        let wall = cursor.and_then(|c| {
+                            let (o, d) = self.cursor_ray(cam, c);
+                            self.sculptor.wall_pick(o, d, (p - o).length())
+                        });
+                        self.sculptor.select(None);
+                        self.sculptor.rock_select(None);
+                        self.sculptor.select_wall(wall.map(|w| w.0));
+                        self.wall_gizmo_at = wall;
+                        if wall.is_none() {
+                            if self.sculptor.rock_at(q).is_some() {
+                                self.sculptor.rock_press(q);
+                            } else if self.sculptor.tree_at(q).is_some() {
+                                self.sculptor.edit_press(q);
+                            }
+                        }
+                    }
+                } else if self.sculptor.edit_active() {
+                    self.sculptor.edit_drag(q);
+                } else if self.sculptor.rock_drag_active() {
+                    self.sculptor.rock_drag_to(q);
                 }
             }
             // Tree edit (ADR-041): select / move / resize with the gizmo.
@@ -602,10 +650,12 @@ impl Running {
                 }
                 self.edit_pressed = true;
             }
-            (false, _) if self.edit_pressed => {
+            (false, _) if self.edit_pressed || self.wall_lift_y.is_some() => {
                 self.edit_pressed = false;
                 self.sculptor.edit_release();
                 self.sculptor.rock_release();
+                self.sculptor.wall_end();
+                self.wall_lift_y = None;
             }
             // Tree tool (ADR-033): plant or scatter; trees grow in with a spring.
             (true, Some(p)) if tree_tool => {
@@ -1382,6 +1432,12 @@ impl ApplicationHandler for EditorApp {
                     KeyCode::KeyP => r.sculptor.set_tool(Tool::Plants),
                     KeyCode::KeyK => r.sculptor.set_tool(Tool::Wall),
                     KeyCode::KeyH => r.sculptor.set_tool(Tool::Path),
+                    KeyCode::KeyV => r.sculptor.set_tool(Tool::Select),
+                    KeyCode::Delete | KeyCode::Backspace if r.sculptor.tool == Tool::Select => {
+                        r.sculptor.delete_selected_wall();
+                        r.sculptor.rock_delete_selected();
+                        r.sculptor.delete_selected();
+                    }
                     KeyCode::Delete | KeyCode::Backspace if r.sculptor.tool == Tool::Rock => {
                         r.sculptor.rock_delete_selected();
                     }

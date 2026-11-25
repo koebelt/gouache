@@ -26,6 +26,8 @@ const MIN_WALL: f32 = 0.5;
 /// Spring-in: seconds per course of delay (bottom courses rise first) and time scale of the spring.
 const COURSE_DELAY: f32 = 0.035;
 const SPRING_RATE: f32 = 3.6;
+/// Course delay cap (arch stones carry course keys from 900 and must not wait for them).
+const MAX_DELAY_COURSES: u32 = 12;
 /// Settled bricks gathered in the live mesh before the static mesh is rebuilt.
 const STATIC_BATCH: usize = 96;
 /// Shrink-out time of a removed brick (s).
@@ -88,7 +90,8 @@ impl WallView {
                 let key = (w.seed, b.key.0, b.key.1);
                 let born = match self.alive.get(&key) {
                     Some(old) => old.born,
-                    None if animate => now + COURSE_DELAY * b.key.0 as f32,
+                    // Bottom courses first; arch stones (course keys 900+) right after the wall's courses.
+                    None if animate => now + COURSE_DELAY * (b.key.0.min(MAX_DELAY_COURSES)) as f32,
                     None => f32::NEG_INFINITY,
                 };
                 next.insert(key, Laid { brick: b, born });
@@ -130,11 +133,11 @@ impl WallView {
 
     /// The meshes to draw now (static, live), or `None` when nothing changed since the last call.
     fn take(&mut self, now: f32) -> Option<(Option<MeshData>, MeshData)> {
+        self.dying.retain(|(_, d)| now - d < SHRINK_S);
         let anim = self.animating(now);
         if !self.dirty && !anim {
             return None;
         }
-        self.dying.retain(|(_, d)| now - d < SHRINK_S);
         // Bricks in motion are meshed at their growth every frame; settled bricks not yet in the static mesh ride in
         // the live mesh from the cache until enough have gathered (or everything is still), then the static mesh is
         // rebuilt once from the cache.
@@ -425,6 +428,29 @@ impl Sculptor {
         self.doc.walls.get(idx).is_some_and(|w| {
             [w.path.first(), w.path.last()].into_iter().flatten().any(|e| Vec2::from(*e).distance(q) < SNAP)
         })
+    }
+
+    /// The wall selected with the select tool.
+    pub fn wall_selected(&self) -> Option<usize> {
+        self.wall_selected.filter(|&i| i < self.doc.walls.len())
+    }
+
+    /// Select a wall (or none).
+    pub fn select_wall(&mut self, i: Option<usize>) {
+        self.wall_selected = i.filter(|&i| i < self.doc.walls.len());
+    }
+
+    /// Delete the selected wall (animated, undoable).
+    pub fn delete_selected_wall(&mut self) {
+        let Some(i) = self.wall_selected() else { return };
+        self.anim_step(f32::INFINITY);
+        let before = self.doc.walls.clone();
+        let mut walls = before.clone();
+        walls.remove(i);
+        self.set_walls(walls, true);
+        self.wall_selected = None;
+        self.redo.clear();
+        self.wall_commit(before);
     }
 
     /// Whether any wall (with its reach) overlaps grid rectangle `d`.

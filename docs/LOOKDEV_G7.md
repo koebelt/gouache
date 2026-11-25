@@ -132,3 +132,12 @@ over a path and a slope, and a straight 1 m wall); bookmarks `g7_wall`, `g7_wall
 - Arches open while the path is dragged: every paint/path dab touching a wall's reach re-lays the walls (animated).
 - Arch stones are wedges: the inside of the ring shorter than the outside (`Brick::taper`, at least 18 %), joints
   along the radius. docs/shots/g7/iter12_g7_wall_close.png.
+- Fix (user: arch stones appear only after ~20 s): new bricks spring in one course after another with a 35 ms
+  delay per course key; arch stones carry course keys from 900 → they waited ~31 s. The delay is capped at 12
+  courses, so the ring springs in right after the jambs. Also: shrunk-away bricks are dropped before the "still
+  animating?" check (one spare re-mesh frame after erasing). Test asserts nothing moves 2 s after a path opens an arch.
+- Select tool (key V, user): click picks what is under the cursor — a wall (ray against the walls), else a rock,
+  else a tree — or clears the selection. Trees and rocks get their move/resize ring (drag inside to move, the ring to
+  resize; the panel shows their settings), walls get the height arrow where they were clicked. Delete removes the
+  selection (walls animated and undoable). Verified in the editor window (smoke capture: the clicked wall selected,
+  its arrow shown).
