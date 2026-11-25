@@ -188,13 +188,45 @@ fn poly_len(p: &[Vec2]) -> f32 {
     p.windows(2).map(|w| w[0].distance(w[1])).sum()
 }
 
-/// Smooth and resample the cursor trail into a wall path: a moving average (ends fixed), then points every
-/// half metre. Depends only on nearby points, so the start of a wall does not shift while its end is drawn.
-pub fn wall_path(raw: &[Vec2]) -> Vec<[f32; 2]> {
-    if raw.len() < 2 {
-        return raw.iter().map(|p| [p.x, p.y]).collect();
+/// Turning angle (degrees) of the simplified cursor trail above which the drawn wall gets a corner.
+const DRAW_CORNER_DEG: f32 = 40.0;
+
+/// Ramer-Douglas-Peucker: indices of the trail points kept at tolerance `eps` (m).
+fn simplify(p: &[Vec2], eps: f32) -> Vec<usize> {
+    let mut keep = vec![false; p.len()];
+    keep[0] = true;
+    keep[p.len() - 1] = true;
+    let mut stack = vec![(0usize, p.len() - 1)];
+    while let Some((a, b)) = stack.pop() {
+        if b <= a + 1 {
+            continue;
+        }
+        let (pa, pb) = (p[a], p[b]);
+        let ab = pb - pa;
+        let len = ab.length().max(1e-6);
+        let (mut far, mut fi) = (0.0, a);
+        for (k, &q) in p.iter().enumerate().take(b).skip(a + 1) {
+            let d = (ab.perp_dot(q - pa) / len).abs();
+            if d > far {
+                far = d;
+                fi = k;
+            }
+        }
+        if far > eps {
+            keep[fi] = true;
+            stack.push((a, fi));
+            stack.push((fi, b));
+        }
     }
+    (0..p.len()).filter(|&k| keep[k]).collect()
+}
+
+/// Smooth one stretch of trail between corners (moving average, ends fixed) and resample it every half metre.
+fn smooth_resample(raw: &[Vec2]) -> Vec<Vec2> {
     let n = raw.len();
+    if n < 2 {
+        return raw.to_vec();
+    }
     let smooth: Vec<Vec2> = (0..n)
         .map(|i| {
             if i == 0 || i == n - 1 {
@@ -208,7 +240,7 @@ pub fn wall_path(raw: &[Vec2]) -> Vec<[f32; 2]> {
     let len = poly_len(&smooth);
     let k = ((len / 0.5).round() as usize).max(1);
     let step = len / k as f32;
-    let mut out = vec![[smooth[0].x, smooth[0].y]];
+    let mut out = vec![smooth[0]];
     let (mut seg, mut acc) = (0usize, 0.0f32);
     for j in 1..k {
         let target = j as f32 * step;
@@ -220,59 +252,97 @@ pub fn wall_path(raw: &[Vec2]) -> Vec<[f32; 2]> {
             break;
         }
         let d = smooth[seg].distance(smooth[seg + 1]).max(1e-6);
-        let p = smooth[seg].lerp(smooth[seg + 1], (target - acc) / d);
-        out.push([p.x, p.y]);
+        out.push(smooth[seg].lerp(smooth[seg + 1], (target - acc) / d));
     }
-    out.push([smooth[n - 1].x, smooth[n - 1].y]);
+    out.push(smooth[n - 1]);
+    out
+}
+
+/// The cursor trail as a wall path: sharp turns (on the trail simplified to 15 cm) stay corners; the stretches
+/// between them are smoothed by a moving average and resampled every half metre. Depends only on nearby points, so
+/// the start of a wall does not shift while its end is drawn.
+pub fn wall_path(raw: &[Vec2]) -> Vec<[f32; 2]> {
+    if raw.len() < 2 {
+        return raw.iter().map(|p| [p.x, p.y]).collect();
+    }
+    let keep = simplify(raw, 0.15);
+    let mut breaks = vec![0];
+    for w in keep.windows(3) {
+        let (d0, d1) = (raw[w[1]] - raw[w[0]], raw[w[2]] - raw[w[1]]);
+        if d0.length() > 1e-4 && d1.length() > 1e-4 && d0.angle_to(d1).abs().to_degrees() > DRAW_CORNER_DEG {
+            breaks.push(w[1]);
+        }
+    }
+    breaks.push(raw.len() - 1);
+    let mut out: Vec<[f32; 2]> = Vec::new();
+    for w in breaks.windows(2) {
+        let part = smooth_resample(&raw[w[0]..=w[1]]);
+        let skip = usize::from(!out.is_empty());
+        out.extend(part.iter().skip(skip).map(|p| [p.x, p.y]));
+    }
     out
 }
 
 /// Cut the parts of `w` within `r` of `c` away. Returns the remaining pieces (bricks keep their places: each
-/// piece's `s0` is where it started along the original wall).
+/// piece's `s0` is where it started along the original wall, counting the run gaps at corners; corners are kept).
 pub fn erase_wall(w: &WallIntent, c: Vec2, r: f32) -> Option<Vec<WallIntent>> {
     let pts: Vec<Vec2> = w.path.iter().map(|p| Vec2::new(p[0], p[1])).collect();
-    // Dense polyline with arc lengths.
-    let mut dense: Vec<(Vec2, f32)> = Vec::new();
+    let corners = gouache_buildings::brick_wall::corner_indices(&w.path);
+    // Dense polyline with absolute u (runs separated by the corner gap), corner points flagged.
+    let mut dense: Vec<(Vec2, f32, bool)> = Vec::new();
     let mut s = w.s0;
-    for seg in pts.windows(2) {
+    for (k, seg) in pts.windows(2).enumerate() {
+        let corner = corners.contains(&k);
+        if corner {
+            s += gouache_buildings::brick_wall::RUN_GAP_U;
+        }
         let d = seg[0].distance(seg[1]);
-        let k = (d / 0.1).ceil().max(1.0) as usize;
-        for i in 0..k {
-            dense.push((seg[0].lerp(seg[1], i as f32 / k as f32), s + d * i as f32 / k as f32));
+        let n = (d / 0.1).ceil().max(1.0) as usize;
+        for i in 0..n {
+            dense.push((
+                seg[0].lerp(seg[1], i as f32 / n as f32),
+                s + d * i as f32 / n as f32,
+                i == 0 && corner,
+            ));
         }
         s += d;
     }
     if let Some(&last) = pts.last() {
-        dense.push((last, s));
+        dense.push((last, s, false));
     }
     let reach = r + w.thickness * 0.5;
-    if !dense.iter().any(|(p, _)| p.distance(c) < reach) {
+    if !dense.iter().any(|(p, _, _)| p.distance(c) < reach) {
         return None;
     }
     let mut pieces = Vec::new();
-    let mut run: Vec<(Vec2, f32)> = Vec::new();
-    let mut flush = |run: &mut Vec<(Vec2, f32)>| {
-        if run.len() >= 2 && run[run.len() - 1].1 - run[0].1 >= MIN_WALL {
-            // Back to half-metre control points.
+    let mut run: Vec<(Vec2, f32, bool)> = Vec::new();
+    let mut flush = |run: &mut Vec<(Vec2, f32, bool)>| {
+        let length: f32 = run.windows(2).map(|q| q[0].0.distance(q[1].0)).sum();
+        if run.len() >= 2 && length >= MIN_WALL {
+            // Back to half-metre control points, corners kept. A piece starting just after a corner starts its own u.
             let mut path = vec![[run[0].0.x, run[0].0.y]];
-            let mut last = run[0].1;
-            for &(p, s) in &run[1..run.len() - 1] {
-                if s - last >= 0.5 {
+            let mut since = 0.0;
+            for q in run[1..run.len() - 1].windows(2) {
+                since += q[0].0.distance(q[1].0);
+                let (p, _, corner) = q[1];
+                if corner || since >= 0.5 {
                     path.push([p.x, p.y]);
-                    last = s;
+                    since = 0.0;
                 }
             }
-            let (pe, _) = run[run.len() - 1];
+            let (pe, _, _) = run[run.len() - 1];
             path.push([pe.x, pe.y]);
-            pieces.push(WallIntent { path, s0: run[0].1, ..w.clone() });
+            // u of the first point as the piece's own run layout will count it (its corners add the gap again).
+            let s0 = run[0].1;
+            pieces.push(WallIntent { path, s0, ..w.clone() });
         }
         run.clear();
     };
-    for &(p, s) in &dense {
-        if p.distance(c) < reach {
+    for &q in &dense {
+        if q.0.distance(c) < reach {
             flush(&mut run);
         } else {
-            run.push((p, s));
+            run.push(q);
         }
     }
     flush(&mut run);
@@ -376,7 +446,10 @@ impl Sculptor {
             // Extending the start: the path runs backwards; flip it and move s0 back by what was added, so the
             // bricks already laid keep their lattice places.
             path.reverse();
-            s0 -= poly_len(&path) - poly_len(&d.kept);
+            let pts = |p: &[Vec2]| p.iter().map(|q| [q.x, q.y]).collect::<Vec<_>>();
+            let corners = |p: &[Vec2]| gouache_buildings::brick_wall::corner_indices(&pts(p)).len() as f32;
+            s0 -= poly_len(&path) - poly_len(&d.kept)
+                + gouache_buildings::brick_wall::RUN_GAP_U * (corners(&path) - corners(&d.kept));
         }
         let w = &mut self.doc.walls[d.idx];
         w.path = path.iter().map(|q| [q.x, q.y]).collect();

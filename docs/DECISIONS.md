@@ -1865,3 +1865,8 @@ ms/frame (terrain brush 14 ms); 10 m wall meshes in 4.2 ms uncached.
 under a covering course) lean their shading normals towards the open wall face (along-wall ×0.2, covered-up ×0.2);
 `Brick::open` marks open ends (wall ends, merlons), which keep true normals. Fixes direct sun leaking into joints
 when the sun grazes along a wall (occluders thinner than the shadow map resolves).
+**Amendment 7 (2026-11-25): corners.** Path vertices turning > 35° split a wall into runs laid separately; at each
+corner alternate courses pass through (open, half a thickness past the corner) or butt (closed), parity by course
+and corner index; seam wave faded within 0.9 m of corners; runs 3 m apart in absolute u (`RUN_GAP_U`; the eraser
+and start-extension count it). The wall tool keeps sharp turns (RDP 15 cm, > 40°) as corners. Tests:
+`corners_interlock_course_by_course`, `a_sharp_turn_drawn_stays_a_corner_and_cut_pieces_keep_their_bricks`.

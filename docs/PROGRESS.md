@@ -1,6 +1,6 @@
 # Progress
 
-_Last updated: 2026-11-24 (G7 stage 1: brick walls + wall tool, ADR-097)._ Resume: read this, then DECISIONS.md and LOOKDEV.md.
+_Last updated: 2026-11-25 (G7 stage 2: hand-cut blocks, corners; ADR-097 am. 1-7)._ Resume: read this, then DECISIONS.md and LOOKDEV.md.
 
 ## Current phase: PHASE 1A — G2 terrain & brushes (G1 approved and tagged `g1`, 2026-11-17)
 
@@ -104,8 +104,9 @@ _Last updated: 2026-11-24 (G7 stage 1: brick walls + wall tool, ADR-097)._ Resum
    **G7 in progress (docs/LOOKDEV_G7.md).** Stage 1 (ADR-097): `SceneDoc.walls`, bricks laid in wall space
    (`gouache_buildings::brick_wall`: jittered courses, seam wave, running bond, toothed ends, crenellated crown,
    sheared to the ground), wall tool key K (draw, continue from an end, Shift-erase, animated spring-in/shrink,
-   undo/redo), grass clears under walls, walls in shadows and GI. Critic 2.5/5. Next: palette + brick variety/wear +
-   crown/base grounding (critic top 3), then corners, height handle, arches where paths cross, closed loops.
+   undo/redo), grass clears under walls, walls in shadows and GI. Critic 2.5/5 (before the block rework). Since: mortar, hand-cut chamfered blocks per clean room
+   BRICK_SHAPE.md (user approved the look), no light leaking into joints, interlocking corners (am. 1-7). Next:
+   height handle on existing walls, trees/rocks keep clear of walls, closed loops, arches where paths cross.
 1. G2 done (tag g2; docs/LOOKDEV_G2.md "G2 pass"): 87 s scripted sculpt, landforms read, SSGI contour lines fixed
    (G1 shifts ΔE 1.4: wrong bounce removed), critic 3/2.5/1/3. Carried to G3: grass palette vs the noon reference,
    fine ground detail, grass over rock feet; open nits: dotted seam at a wall foot, ramp end lip, cliff banding.

@@ -1747,6 +1747,34 @@ mod tests {
     }
 
     #[test]
+    fn a_sharp_turn_drawn_stays_a_corner_and_cut_pieces_keep_their_bricks() {
+        let mut s = sculptor();
+        s.set_tool(Tool::Wall);
+        let (a, c, e) = (Vec2::new(-6.0, -2.0), Vec2::new(0.0, -2.0), Vec2::new(0.0, 5.0));
+        s.wall_begin(a, false);
+        for i in 1..=60 {
+            let t = i as f32 / 60.0;
+            let p = if t < 0.5 { a.lerp(c, t * 2.0) } else { c.lerp(e, t * 2.0 - 1.0) };
+            s.wall_drag(p);
+        }
+        s.wall_end();
+        let w = s.doc.walls[0].clone();
+        assert_eq!(gouache_buildings::brick_wall::corner_indices(&w.path).len(), 1, "{:?}", w.path);
+        // Cut the first leg near its start: the piece with the corner keeps every brick away from the cut.
+        let ground = |x: f32, z: f32| s.hf.sample(x, z);
+        let before = gouache_buildings::brick_wall::wall_bricks(&w, &ground).unwrap();
+        let pieces = super::walls::erase_wall(&w, Vec2::new(-4.5, -2.0), 0.5).expect("cut");
+        let piece = pieces.iter().max_by(|p, q| p.path.len().cmp(&q.path.len())).unwrap();
+        let after = gouache_buildings::brick_wall::wall_bricks(piece, &ground).unwrap();
+        let far: Vec<_> = after.iter().filter(|b| b.center.x > -2.5).collect();
+        assert!(far.len() > 50);
+        for b in far {
+            let same = before.iter().find(|o| o.key == b.key).expect("same brick");
+            assert!((same.center - b.center).length() < 0.02, "{:?} vs {:?}", same.center, b.center);
+        }
+    }
+
+    #[test]
     fn walls_draw_continue_erase_and_undo() {
         let mut s = sculptor();
         s.set_tool(Tool::Wall);

@@ -80,3 +80,13 @@ over a path and a slope, and a straight 1 m wall); bookmarks `g7_wall`, `g7_wall
   the course above) get their shading normal leaned towards the open wall face (along-wall component ×0.2, covered
   up component ×0.2); open ends, merlons and the top course keep true normals. Shaded faces at 08:48 now have no lit
   joints.
+
+## Stage 2 (2026-11-25): corners
+- iter10 (docs/shots/g7/iter10_g7_corner.png L-shape, iter10_g7_corner_u.png U-shape): a path vertex turning by
+  more than 35° is a corner; the wall is laid as runs between corners, each run straight brick by brick along its
+  chords. At a corner the courses interlock like quoins: on alternate courses one run passes half a thickness past
+  the corner (its end block shows on both faces, open end) and the other butts against it (closed end, mortar
+  reaches into the neighbour). The seam wave fades out over 0.9 m towards corners so both runs' courses meet level.
+  Runs sit 3 m apart in absolute u so lattice keys never collide; the eraser and start-extension count that gap,
+  so pieces keep their bricks across corners. Drawing: the cursor trail is simplified to 15 cm; vertices turning
+  > 40° become corners, the stretches between them are smoothed and resampled separately.
