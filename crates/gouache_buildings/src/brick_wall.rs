@@ -105,6 +105,14 @@ fn merlon(seed: u32, i: i32) -> bool {
     PATTERN[(i.rem_euclid(5) + turn).rem_euclid(5) as usize]
 }
 
+/// Whether the crown is a merlon at absolute u: the merlon pattern of the first layer's crown lattice, sampled at
+/// u (other layers cut their own blocks over the same stretches).
+fn merlon_at(seed: u32, k: u32, u: f32) -> bool {
+    let lat = lattice(seed, k, u - BRICK_L, u + BRICK_L);
+    let i = lat.iter().rev().find(|&&(_, x)| x <= u).map_or(lat[0].0, |&(i, _)| i);
+    merlon(seed, i)
+}
+
 /// Course boundaries (heights above the ground, m): 0, jittered interior seams, `height`.
 fn course_heights(height: f32, seed: u32) -> Vec<f32> {
     let n = ((height / COURSE_H).round() as usize).max(2);
@@ -409,16 +417,28 @@ fn lay_run(
                 continue;
             }
             // Thick walls: several layers across the depth, each with its own joint lattice (joints do not line up
-            // through the wall); the crown keeps one lattice so merlons stay aligned across the depth.
+            // through the wall). Merlons and free ends do not match layer to layer either: each layer cuts its own
+            // merlon blocks over the shared merlon stretches, and stops at its own point at a toothed end.
             let nl = layers(thick);
             let depth = thick / nl as f32;
             for l in 0..nl {
-                let sl = if l == 0 || crown { seed } else { hash_u32(seed ^ 0x1a7e_0000 ^ l as u32) };
+                let sl = if l == 0 { seed } else { hash_u32(seed ^ 0x1a7e_0000 ^ l as u32) };
                 let off = -0.5 * thick + (l as f32 + 0.5) * depth;
+                // Each layer's own stopping point at a free (toothed) end: up to a third of a block either way.
+                let shift = |e: u32| {
+                    if l == 0 { 0.0 } else { (h01(hk(sl, k as u32, e as i32, 0x70e)) - 0.5) * 0.66 * BRICK_L }
+                };
+                let free_a = open_a && matches!(start, RunEnd::Free) && a < u_a + 0.6 * BRICK_L;
+                let free_b = open_b && matches!(end, RunEnd::Free) && b > u_b - 0.6 * BRICK_L;
+                let a = if free_a { (a + shift(0)).max(u_a) } else { a };
+                let b = if free_b { (b + shift(1)).min(u_b) } else { b };
+                if b - a < 0.05 {
+                    continue;
+                }
                 for (i, ua, ub) in course_spans(sl, k as u32, a, b, min_len) {
                     let h = hk(sl, k as u32, i, 0xb1c ^ l as u32);
                     // Crenellations: merlons one or two bricks wide with one-brick gaps, the pattern shifting.
-                    if crown && (!merlon(seed, i) || ub - ua < min_len) {
+                    if crown && (!merlon_at(seed, k as u32, 0.5 * (ua + ub)) || ub - ua < min_len) {
                         continue;
                     }
                     // Over an arch: a brick wholly inside the ring or the opening is left out; one reaching into it has its
@@ -1227,8 +1247,13 @@ mod tests {
         // Joints of the two layers do not line up.
         let shared = front.iter().filter(|x| back.iter().any(|y| (*x - y).abs() < 0.03)).count();
         assert!(shared < front.len() / 3, "{shared} of {} joints aligned", front.len());
-        // Merlons stay aligned across the depth.
-        assert_eq!(course(crown, -1.0).len(), course(crown, 1.0).len());
+        // Both layers carry merlons, cut independently (their block edges do not all match).
+        let (cf, cb) = (course(crown, -1.0), course(crown, 1.0));
+        assert!(cf.len() >= 4 && cb.len() >= 4);
+        assert!(cf.iter().filter(|x| cb.iter().any(|y| (*x - y).abs() < 0.03)).count() < cf.len());
+        // Free ends: the layers stop at different points on some courses.
+        let start = |k: u32, side: f32| course(k, side)[0];
+        assert!((0..crown).any(|k| (start(k, -1.0) - start(k, 1.0)).abs() > 0.03));
         let mut keys: Vec<_> = b.iter().map(|b| b.key).collect();
         keys.sort_unstable();
         keys.dedup();

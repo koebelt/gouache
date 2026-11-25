@@ -1900,3 +1900,5 @@ is generalised to (start, screen direction, metres per pixel). Panel: "New wall 
 **Amendment 13 (2026-11-25, user: thick walls of several blocks across):** walls thicker than 0.5 m are laid in
 layers (⌈t/0.5⌉, ≤ 4) with per-layer lattices (crown shared), brick keys `i*4 + layer`; arch rings layered. Test
 `thick_walls_are_laid_in_layers_with_staggered_joints`.
+**Amendment 14 (2026-11-25, user: top and end blocks of thick walls should not match their neighbours):** crown uses
+per-layer lattices with the merlon pattern sampled by position (`merlon_at`); free ends shift per layer (±⅓ block).

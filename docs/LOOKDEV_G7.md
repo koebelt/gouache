@@ -149,3 +149,6 @@ over a path and a slope, and a straight 1 m wall); bookmarks `g7_wall`, `g7_wall
   joint lattice so joints do not line up through the wall; the crown shares one lattice (merlons aligned, each a
   pair/trio of blocks across the depth); outer layers jut outwards only, inner layers not at all; one full-depth
   mortar box per span; arch rings layered too. docs/shots/g7/iter14_thick_wall.png, iter14_thick_end.png (0.9 m).
+- Layers independent at the top and ends (user): each layer cuts its own merlon blocks over the shared merlon
+  stretches (pattern sampled from layer 0's crown lattice at each block's centre), and at a free toothed end each
+  extra layer stops up to a third of a block earlier or later. docs/shots/g7/iter15_thick_end.png.
