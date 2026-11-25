@@ -257,8 +257,8 @@ impl Tool {
                  resize it; turn and reshape it in the panel."
             }
             Tool::Wall => {
-                "Drag to build a brick wall; start at a wall's end to continue it. Shift-drag erases (the ring). \
-                 Walls sit on the ground and follow it."
+                "Drag to build a brick wall; start at a wall's end to continue it, press on a wall and drag up or \
+                 down to change its height. Shift-drag erases (the ring). Walls sit on the ground and follow it."
             }
             Tool::Plants => {
                 "Brush flowers, cattails or lily pads in; Shift brushes them out. They still only grow where they \
@@ -416,6 +416,7 @@ pub struct Sculptor {
     wall_view: walls::WallView,
     wall_draw: Option<walls::WallDraw>,
     wall_erase: Option<walls::WallErase>,
+    wall_lift: Option<walls::WallLift>,
 }
 
 impl Sculptor {
@@ -492,6 +493,7 @@ impl Sculptor {
             wall_view: walls::WallView::default(),
             wall_draw: None,
             wall_erase: None,
+            wall_lift: None,
         };
         s.walls_follow_terrain();
         s
@@ -1036,6 +1038,10 @@ impl Sculptor {
         if (x - c[0]).abs() > half - 2.0 || (z - c[1]).abs() > half - 2.0 {
             return false;
         }
+        // Trunks keep clear of walls (G7).
+        if self.wall_clearance(Vec2::new(x, z)) < 0.45 * size.max(0.6) {
+            return false;
+        }
         self.doc.trees.iter().all(|t| {
             let d = ((t.at[0] - x).powi(2) + (t.at[1] - z).powi(2)).sqrt();
             let need = min_gap.unwrap_or(
@@ -1441,6 +1447,10 @@ impl Sculptor {
 
     /// Place a rock at `p` (rock tool, place mode): random shape and turn, the tool's size ± 15 %.
     pub fn rock_place(&mut self, p: Vec2) {
+        // Not inside a wall (G7).
+        if self.wall_clearance(p) < 0.05 {
+            return;
+        }
         let h = gouache_math::hash_u32(
             p.x.to_bits() ^ p.y.to_bits().rotate_left(16) ^ self.doc.rocks.len() as u32,
         );
@@ -1772,6 +1782,44 @@ mod tests {
             let same = before.iter().find(|o| o.key == b.key).expect("same brick");
             assert!((same.center - b.center).length() < 0.02, "{:?} vs {:?}", same.center, b.center);
         }
+    }
+
+    #[test]
+    fn pressing_on_a_wall_drags_its_height_with_undo() {
+        let mut s = sculptor();
+        s.set_tool(Tool::Wall);
+        draw_wall(&mut s, Vec2::new(-5.0, 0.0), Vec2::new(5.0, 0.0), false);
+        let g = s.hf.sample(0.0, 0.0);
+        let o = glam::Vec3::new(0.0, g + 0.8, 8.0);
+        let d = (glam::Vec3::new(0.0, g + 0.6, 0.0) - o).normalize();
+        let (i, q) = s.wall_pick(o, d, 20.0).expect("the ray meets the wall");
+        assert_eq!(i, 0);
+        assert!(q.y.abs() < 0.4 && !s.near_wall_end(i, q));
+        // A ray over the wall misses it.
+        let up = (glam::Vec3::new(0.0, g + 4.0, 0.0) - o).normalize();
+        assert!(s.wall_pick(o, up, 20.0).is_none());
+        let courses = |s: &Sculptor| {
+            let hf = &s.hf;
+            let b =
+                gouache_buildings::brick_wall::wall_bricks(&s.doc.walls[0], &|x, z| hf.sample(x, z)).unwrap();
+            b.iter().map(|b| b.key.0).max().unwrap()
+        };
+        let before = courses(&s);
+        s.wall_lift_begin(i);
+        s.wall_lift_to(2.6);
+        assert!(s.wall_active());
+        s.wall_end();
+        assert!((s.doc.walls[0].height - 2.6).abs() < 1e-3);
+        assert!(courses(&s) > before + 3, "more courses");
+        s.undo();
+        assert!((s.doc.walls[0].height - 1.4).abs() < 1e-3);
+        assert_eq!(courses(&s), before);
+        // Trees and rocks keep clear of the wall.
+        assert!(s.wall_clearance(Vec2::new(0.0, 0.0)) < 0.0 && s.wall_clearance(Vec2::new(0.0, 3.0)) > 2.0);
+        let n = s.doc.rocks.len();
+        s.rock_place(Vec2::new(1.0, 0.05));
+        assert_eq!(s.doc.rocks.len(), n, "no rock inside a wall");
+        assert!(!s.tree_site_ok(1.0, 0.3, Species::Oak, 1.0, Some(0.1)));
     }
 
     #[test]

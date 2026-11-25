@@ -233,3 +233,13 @@ spread thin: ripples 0.24, flecks 0.37, still-water extras 0.28, floor variation
 0.02, foam block 0.27. Tried without gain: sharing lattice products in `vnoise3` (bit-identical, 0 ms: the compiler
 already does it; a dynamically indexed array version was 2 ms slower), cone-stepped / 48-step SDF march (0 ms),
 tetrahedral SDF normal and sky ambient for SDF hits (0 ms). Stability (§12) unchanged on g5_pond / pond_low / wide.
+
+## G7 walls (ADR-097, 2026-11-25), 1080p, M5 Pro
+| | value |
+|---|---|
+| g7_wall (4 walls, ~900 blocks) G-buffer pass | 1.29 ms (1.24 without walls) |
+| g7_wall wall p50 | 12.92 ms (13.04 without walls: within noise) |
+| 10 m wall lay-out (CPU) | 0.14 ms |
+| 10 m wall meshing, uncached (CPU) | 4.2 ms (~150 triangles / block + mortar) |
+| drawing a 30 m wall in 2 s (CPU per frame, test) | drag 0.2 ms + wall meshes 5.5 ms |
+| editor smoke, wall tool (2560×1440 window, 40 % render) | 16.9 ms/frame (terrain brush 14 ms) |

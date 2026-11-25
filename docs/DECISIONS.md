@@ -1870,3 +1870,11 @@ corner alternate courses pass through (open, half a thickness past the corner) o
 and corner index; seam wave faded within 0.9 m of corners; runs 3 m apart in absolute u (`RUN_GAP_U`; the eraser
 and start-extension count it). The wall tool keeps sharp turns (RDP 15 cm, > 40°) as corners. Tests:
 `corners_interlock_course_by_course`, `a_sharp_turn_drawn_stays_a_corner_and_cut_pieces_keep_their_bricks`.
+**Amendment 8 (2026-11-25): height handle, clearance.** With the wall tool, pressing on a wall's body (ray marched
+against the walls' plans and heights; not within reach of an end, which continues the wall) and dragging up/down
+sets its height (0.5-6 m, metres per pixel ∝ distance); courses spring in or shrink away; one history entry. Tree
+sites keep trunks ≥ 0.45 m × size from wall faces; rocks are not placed inside walls (trees and rocks already there
+stay: the user decides). G7 complete per MASTER_SPEC §G7 (curve → bevelled irregular stones with jitter and mortar
+recess, courses along the curve, baked darkening, conforming to terrain, grass cleared, corners/ends/height,
+regeneration well under a frame with spring-in, animated eraser and undo/redo; worker thread not needed at these
+costs, see docs/BENCH.md "G7 walls").

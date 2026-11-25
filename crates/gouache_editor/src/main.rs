@@ -162,6 +162,8 @@ struct Running {
     schedule: Schedule,
     /// The pointer went down in tree edit mode (a press selects once; the drag follows).
     edit_pressed: bool,
+    /// Wall height drag (G7): cursor y when it started and metres per pixel.
+    wall_lift_y: Option<(f32, f32)>,
     /// A tree growth animation is running (ADR-033).
     trees_growing: bool,
     look: Look,
@@ -418,6 +420,7 @@ impl EditorApp {
             dt: 0.0,
             trees_growing: false,
             edit_pressed: false,
+            wall_lift_y: None,
             sculpt_ms: 0.0,
             modifiers: Modifiers::default(),
             panel,
@@ -544,17 +547,35 @@ impl Running {
             (false, _) if self.sculptor.tree_active() => {
                 self.sculptor.tree_end();
             }
-            // Wall tool (G7, ADR-097): draw / continue a wall, Shift erases.
+            // Wall tool (G7, ADR-097): draw / continue a wall, press on a wall and drag up/down for its height,
+            // Shift erases.
             (true, Some(p)) if wall_tool => {
-                let p = Vec2::new(p.x, p.z);
-                if self.sculptor.wall_active() {
-                    self.sculptor.wall_drag(p);
+                let p2 = Vec2::new(p.x, p.z);
+                if let (Some((y0, k)), Some(c), Some(h0)) =
+                    (self.wall_lift_y, cursor, self.sculptor.wall_lift_start())
+                {
+                    self.sculptor.wall_lift_to(h0 + (y0 - c.y) * k);
+                } else if self.sculptor.wall_active() {
+                    self.sculptor.wall_drag(p2);
                 } else {
-                    self.sculptor.wall_begin(p, invert);
+                    let pick = cursor.filter(|_| !invert).and_then(|c| {
+                        let (o, d) = self.cursor_ray(cam, c);
+                        self.sculptor.wall_pick(o, d, (p - o).length())
+                    });
+                    match (pick, cursor) {
+                        (Some((i, q)), Some(c)) if !self.sculptor.near_wall_end(i, q) => {
+                            self.sculptor.wall_lift_begin(i);
+                            // Height per pixel scales with the distance to the wall.
+                            let dist = (Vec3::from(cam.eye) - Vec3::new(q.x, p.y, q.y)).length();
+                            self.wall_lift_y = Some((c.y, 0.0011 * dist.max(2.0)));
+                        }
+                        _ => self.sculptor.wall_begin(p2, invert),
+                    }
                 }
             }
             (false, _) if self.sculptor.wall_active() => {
                 self.sculptor.wall_end();
+                self.wall_lift_y = None;
             }
             (true, Some(p)) => {
                 let p = Vec2::new(p.x, p.z);

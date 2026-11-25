@@ -183,6 +183,16 @@ pub struct WallErase {
     before: Vec<WallIntent>,
 }
 
+/// A running height drag on one wall: its index, its height when the drag started, and the walls before it.
+pub struct WallLift {
+    idx: usize,
+    h0: f32,
+    before: Vec<WallIntent>,
+}
+
+/// Height range of a wall body (m).
+pub const WALL_HEIGHT: [f32; 2] = [0.5, 6.0];
+
 /// Arc length of a polyline.
 fn poly_len(p: &[Vec2]) -> f32 {
     p.windows(2).map(|w| w[0].distance(w[1])).sum()
@@ -352,7 +362,85 @@ pub fn erase_wall(w: &WallIntent, c: Vec2, r: f32) -> Option<Vec<WallIntent>> {
 impl Sculptor {
     /// Whether a wall stroke (draw or erase) is running.
     pub fn wall_active(&self) -> bool {
-        self.wall_draw.is_some() || self.wall_erase.is_some()
+        self.wall_draw.is_some() || self.wall_erase.is_some() || self.wall_lift.is_some()
+    }
+
+    /// The wall the ray from `o` along unit `d` meets first (before `max_t`, e.g. where it meets the ground), if
+    /// any: marched in 5 cm steps against each wall's plan (within half its thickness of the path) and height.
+    pub fn wall_pick(&self, o: glam::Vec3, d: glam::Vec3, max_t: f32) -> Option<(usize, Vec2)> {
+        if self.doc.walls.is_empty() {
+            return None;
+        }
+        let near_path = |w: &WallIntent, q: Vec2| {
+            w.path.windows(2).any(|s| {
+                let (a, b) = (Vec2::from(s[0]), Vec2::from(s[1]));
+                let ab = b - a;
+                let t = ((q - a).dot(ab) / ab.length_squared().max(1e-8)).clamp(0.0, 1.0);
+                q.distance(a + ab * t) < 0.5 * w.thickness + 0.08
+            })
+        };
+        let mut t = 0.0;
+        while t < max_t.min(400.0) {
+            let p = o + d * t;
+            let q = Vec2::new(p.x, p.z);
+            let g = self.hf.sample(p.x, p.z);
+            for (i, w) in self.doc.walls.iter().enumerate() {
+                // Body plus the crown.
+                if p.y > g - 0.2 && p.y < g + w.height + 0.35 && near_path(w, q) {
+                    return Some((i, q));
+                }
+            }
+            t += 0.05;
+        }
+        None
+    }
+
+    /// Distance (m) from `q` to the nearest wall face in plan (negative inside a wall; infinite without walls).
+    pub fn wall_clearance(&self, q: Vec2) -> f32 {
+        self.doc
+            .walls
+            .iter()
+            .flat_map(|w| {
+                w.path.windows(2).map(move |s| {
+                    let (a, b) = (Vec2::from(s[0]), Vec2::from(s[1]));
+                    let ab = b - a;
+                    let t = ((q - a).dot(ab) / ab.length_squared().max(1e-8)).clamp(0.0, 1.0);
+                    q.distance(a + ab * t) - 0.5 * w.thickness
+                })
+            })
+            .fold(f32::INFINITY, f32::min)
+    }
+
+    /// Whether `q` is within reach of one of wall `idx`'s ends (a stroke there continues the wall).
+    pub fn near_wall_end(&self, idx: usize, q: Vec2) -> bool {
+        self.doc.walls.get(idx).is_some_and(|w| {
+            [w.path.first(), w.path.last()].into_iter().flatten().any(|e| Vec2::from(*e).distance(q) < SNAP)
+        })
+    }
+
+    /// Start dragging the height of wall `idx`.
+    pub fn wall_lift_begin(&mut self, idx: usize) {
+        self.anim_step(f32::INFINITY);
+        let Some(w) = self.doc.walls.get(idx) else { return };
+        self.redo.clear();
+        self.wall_lift = Some(WallLift { idx, h0: w.height, before: self.doc.walls.clone() });
+    }
+
+    /// Height the running drag started from.
+    pub fn wall_lift_start(&self) -> Option<f32> {
+        self.wall_lift.as_ref().map(|l| l.h0)
+    }
+
+    /// Set the height of the wall being dragged (clamped; courses spring in or shrink away).
+    pub fn wall_lift_to(&mut self, h: f32) {
+        let Some(l) = &self.wall_lift else { return };
+        let h = h.clamp(WALL_HEIGHT[0], WALL_HEIGHT[1]);
+        let w = &mut self.doc.walls[l.idx];
+        if (w.height - h).abs() > 1e-3 {
+            w.height = h;
+            self.wall_height = h;
+            self.walls_sync(true);
+        }
     }
 
     fn walls_sync(&mut self, animate: bool) {
@@ -499,6 +587,11 @@ impl Sculptor {
 
     /// End the wall stroke: a short wall is dropped; the edit joins the history.
     pub fn wall_end(&mut self) {
+        if let Some(l) = self.wall_lift.take()
+            && l.before != self.doc.walls
+        {
+            self.wall_commit(l.before);
+        }
         if let Some(d) = self.wall_draw.take() {
             let too_short = self.doc.walls.get(d.idx).is_none_or(|w| {
                 poly_len(&w.path.iter().map(|q| Vec2::new(q[0], q[1])).collect::<Vec<_>>()) < MIN_WALL

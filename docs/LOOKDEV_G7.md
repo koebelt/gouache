@@ -90,3 +90,9 @@ over a path and a slope, and a straight 1 m wall); bookmarks `g7_wall`, `g7_wall
   Runs sit 3 m apart in absolute u so lattice keys never collide; the eraser and start-extension count that gap,
   so pieces keep their bricks across corners. Drawing: the cursor trail is simplified to 15 cm; vertices turning
   > 40° become corners, the stretches between them are smoothed and resampled separately.
+
+## Stage 3 (2026-11-25): height handle, clearance; G7 wrap
+- Press on a wall and drag up/down: height 0.5-6 m, courses spring in / shrink. Trees and rocks keep clear.
+- Look status: user approved the block look at iter08 ("the looks is great"); joint light leak fixed (iter09);
+  corners iter10. Remaining look items: block size variety (some longer/taller stones), slight face bulge, mottling
+  strength at mid range; far LOD for long walls.
