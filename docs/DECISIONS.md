@@ -1886,3 +1886,8 @@ lower walls (`brick_wall::wall_bricks_on`, `walls_mesh` takes the raster). Walls
 stroke. Pressing on a wall selects it; the panel edits the selected wall's height live with one undo step.
 Tests: `a_path_across_a_wall_opens_an_arch_or_a_gap`,
 `a_path_drawn_across_a_wall_opens_it_and_the_panel_edits_heights`.
+**Amendment 10 (2026-11-25, user: height tool not working / gizmo, arches live, trapezoid stones):** wall height via
+an in-world gizmo (double-headed arrow on the hovered wall's top, egui foreground painter) or by dragging the wall;
+the drag no longer needs the cursor over the ground (that was the bug); the panel slider for the selected wall is
+removed. Paint/path dabs that touch a wall re-lay walls live (arches open during the stroke). Arch stones are wedges
+(`Brick::taper` = inner/outer length, ≤ 0.82).

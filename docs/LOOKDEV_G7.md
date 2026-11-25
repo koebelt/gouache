@@ -120,3 +120,15 @@ over a path and a slope, and a straight 1 m wall); bookmarks `g7_wall`, `g7_wall
   iter11_g7_wall_close.png (a 3.5 m arch in the curved wall over the dirt path).
 - Height: pressing on a wall selects it; the panel's "Selected wall height" slider edits it live (one undo step
   per drag); press-and-drag on the wall still works; "New wall height" is for walls to be drawn.
+
+## Stage 5 (2026-11-25, user: height tool not working, should be a gizmo; arches live while dragging; trapezoid
+## arch stones)
+- Height did not work: dragging up quickly points the cursor at the sky, and the editor ignored drag input with no
+  ground under the cursor. The lift now follows the cursor's vertical motion wherever it points.
+- Gizmo instead of the panel slider: hovering a wall with the wall tool shows a white double-headed arrow standing
+  on the wall top (constant screen size, warmer while hovered/dragged; drawn on the egui foreground layer from a
+  projected world segment). Pressing the arrow (or the wall itself) and dragging up/down sets the height; the
+  "Selected wall height" slider is gone. Verified in the editor window (smoke capture).
+- Arches open while the path is dragged: every paint/path dab touching a wall's reach re-lays the walls (animated).
+- Arch stones are wedges: the inside of the ring shorter than the outside (`Brick::taper`, at least 18 %), joints
+  along the radius. docs/shots/g7/iter12_g7_wall_close.png.

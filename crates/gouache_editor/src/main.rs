@@ -164,6 +164,10 @@ struct Running {
     edit_pressed: bool,
     /// Wall height drag (G7): cursor y when it started and metres per pixel.
     wall_lift_y: Option<(f32, f32)>,
+    /// Where the height gizmo stands (plan position on the wall) while hovering or lifting, and its arrow in window
+    /// pixels this frame (base, tip).
+    wall_gizmo_at: Option<(usize, Vec2)>,
+    wall_gizmo_px: Option<([f32; 2], [f32; 2])>,
     /// A tree growth animation is running (ADR-033).
     trees_growing: bool,
     look: Look,
@@ -421,6 +425,8 @@ impl EditorApp {
             trees_growing: false,
             edit_pressed: false,
             wall_lift_y: None,
+            wall_gizmo_at: None,
+            wall_gizmo_px: None,
             sculpt_ms: 0.0,
             modifiers: Modifiers::default(),
             panel,
@@ -462,6 +468,48 @@ impl Running {
         (near, (far - near).normalize_or_zero())
     }
 
+    /// Window pixel of a world point (None behind the camera).
+    fn project(&self, cam: &CameraSpec, p: Vec3) -> Option<Vec2> {
+        let (w, h) = (self.config.width as f32, self.config.height as f32);
+        let vp = gouache_render::frame::camera_view_proj(cam, w / h, 0.05);
+        let c = vp * p.extend(1.0);
+        if c.w <= 1e-4 {
+            return None;
+        }
+        let ndc = c.truncate() / c.w;
+        Some(Vec2::new((ndc.x + 1.0) * 0.5 * w, (1.0 - ndc.y) * 0.5 * h))
+    }
+
+    /// The wall height gizmo (G7): a vertical arrow standing on the wall top over the hovered point (or the wall
+    /// being lifted), sized to a constant length on screen. Returns its base and tip in window pixels.
+    fn wall_gizmo(
+        &mut self,
+        cam: &CameraSpec,
+        cursor: Option<Vec2>,
+        hit: Option<Vec3>,
+    ) -> Option<([f32; 2], [f32; 2])> {
+        if self.sculptor.tool != Tool::Wall {
+            self.wall_gizmo_at = None;
+            return None;
+        }
+        // While lifting, the gizmo stays where the drag started; otherwise it follows the hovered wall.
+        if self.sculptor.wall_lifting().is_none() {
+            self.wall_gizmo_at = cursor.and_then(|c| {
+                let (o, d) = self.cursor_ray(cam, c);
+                let t = hit.map_or(400.0, |p| (p - o).length());
+                self.sculptor.wall_pick(o, d, t)
+            });
+        }
+        let (i, q) = self.wall_gizmo_at?;
+        let w = self.sculptor.doc.walls.get(i)?;
+        let top = self.sculptor.hf.sample(q.x, q.y) + w.height + 0.3;
+        let base = Vec3::new(q.x, top, q.y);
+        let dist = (Vec3::from(cam.eye) - base).length();
+        let tip = base + Vec3::Y * (0.09 * dist).clamp(0.4, 6.0);
+        let (a, b) = (self.project(cam, base)?, self.project(cam, tip)?);
+        Some((a.to_array(), b.to_array()))
+    }
+
     /// Picking, brush ring, stroke dabs and vertex uploads. Returns whether terrain changed this frame.
     fn sculpt(&mut self, cam: &CameraSpec) -> bool {
         let t0 = Instant::now();
@@ -473,6 +521,9 @@ impl Running {
             let (o, d) = self.cursor_ray(cam, c);
             self.sculptor.hf.raycast(o, d, 600.0)
         });
+        // Wall height gizmo (G7).
+        let gizmo = self.wall_gizmo(cam, cursor, hit);
+        self.wall_gizmo_px = gizmo;
         // The ring shows the brush, or (placing single trees) roughly the crown a tree will have.
         // Edit mode: the ring is the selected tree's gizmo (drag inside to move, drag the ring to resize).
         let edit_mode = self.sculptor.tool == Tool::Tree && self.sculptor.tree_mode == TreeMode::Edit;
@@ -504,6 +555,27 @@ impl Running {
         let tree_tool = self.sculptor.tool == Tool::Tree;
         let wall_tool = self.sculptor.tool == Tool::Wall;
         match (dragging, hit) {
+            // Wall height drag (G7): follows the cursor's vertical motion wherever it points (even at the sky).
+            (true, _) if self.wall_lift_y.is_some() => {
+                if let (Some((y0, k)), Some(c), Some(h0)) =
+                    (self.wall_lift_y, cursor, self.sculptor.wall_lift_start())
+                {
+                    self.sculptor.wall_lift_to(h0 + (y0 - c.y) * k);
+                }
+            }
+            // Pressing the gizmo arrow starts a height drag even where the ray misses the wall.
+            (true, _)
+                if wall_tool
+                    && !self.sculptor.wall_active()
+                    && cursor.zip(gizmo).is_some_and(|(c, (a, b))| near_segment(c, a, b, 26.0)) =>
+            {
+                if let (Some((i, q)), Some(c)) = (self.wall_gizmo_at, cursor) {
+                    self.sculptor.wall_lift_begin(i);
+                    let dist = (Vec3::from(cam.eye) - Vec3::new(q.x, self.sculptor.hf.sample(q.x, q.y), q.y))
+                        .length();
+                    self.wall_lift_y = Some((c.y, 0.0011 * dist.max(2.0)));
+                }
+            }
             // Tree edit (ADR-041): select / move / resize with the gizmo.
             (true, Some(p)) if edit_mode => {
                 let p = Vec2::new(p.x, p.z);
@@ -551,11 +623,7 @@ impl Running {
             // Shift erases.
             (true, Some(p)) if wall_tool => {
                 let p2 = Vec2::new(p.x, p.z);
-                if let (Some((y0, k)), Some(c), Some(h0)) =
-                    (self.wall_lift_y, cursor, self.sculptor.wall_lift_start())
-                {
-                    self.sculptor.wall_lift_to(h0 + (y0 - c.y) * k);
-                } else if self.sculptor.wall_active() {
+                if self.sculptor.wall_active() {
                     self.sculptor.wall_drag(p2);
                 } else {
                     let pick = cursor.filter(|_| !invert).and_then(|c| {
@@ -795,6 +863,15 @@ impl Running {
             sculpt_ms: self.sculpt_ms,
             state: self.state_label,
             scene: self.scene_path.display().to_string(),
+            gizmo: self.wall_gizmo_px.map(|(a, b)| {
+                let hot = self.wall_lift_y.is_some()
+                    || self
+                        .world
+                        .resource::<InputState>()
+                        .cursor
+                        .is_some_and(|c| near_segment(c, a, b, 26.0));
+                (a, b, hot)
+            }),
         };
         let wind_before = self.look.wind;
         let time_before = self.look.time.clone();
@@ -1332,6 +1409,14 @@ impl ApplicationHandler for EditorApp {
             _ => {}
         }
     }
+}
+
+/// Whether window point `c` is within `r` pixels of the segment a-b.
+fn near_segment(c: Vec2, a: [f32; 2], b: [f32; 2], r: f32) -> bool {
+    let (a, b) = (Vec2::from(a), Vec2::from(b));
+    let ab = b - a;
+    let t = ((c - a).dot(ab) / ab.length_squared().max(1e-6)).clamp(0.0, 1.0);
+    c.distance(a + ab * t) < r
 }
 
 fn main() -> Result<()> {

@@ -427,38 +427,19 @@ impl Sculptor {
         })
     }
 
-    /// The selected wall (pressed on with the wall tool) and its height, if it still exists.
-    pub fn wall_selected(&self) -> Option<(usize, f32)> {
-        self.wall_selected.and_then(|i| self.doc.walls.get(i).map(|w| (i, w.height)))
+    /// Whether any wall (with its reach) overlaps grid rectangle `d`.
+    pub(super) fn walls_touch(&self, d: DirtyRect) -> bool {
+        let (o, c) = (self.hf.origin, self.hf.cell);
+        let r =
+            [o[0] + d.x0 as f32 * c, o[1] + d.z0 as f32 * c, o[0] + d.x1 as f32 * c, o[1] + d.z1 as f32 * c];
+        walls_rect(&self.doc.walls)
+            .iter()
+            .any(|w| w[0] <= r[2] && w[2] >= r[0] && w[1] <= r[3] && w[3] >= r[1])
     }
 
-    /// Forget the selected wall (and commit a running panel edit).
-    pub fn wall_deselect(&mut self) {
-        self.wall_height_commit();
-        self.wall_selected = None;
-    }
-
-    /// Panel: set wall `idx`'s height live (one history entry per slider drag, see `wall_height_commit`).
-    pub fn wall_height_edit(&mut self, idx: usize, h: f32) {
-        if idx >= self.doc.walls.len() {
-            return;
-        }
-        if self.wall_panel_before.is_none() {
-            self.anim_step(f32::INFINITY);
-            self.wall_panel_before = Some(self.doc.walls.clone());
-            self.redo.clear();
-        }
-        self.doc.walls[idx].height = h.clamp(WALL_HEIGHT[0], WALL_HEIGHT[1]);
-        self.walls_sync(true);
-    }
-
-    /// Panel: the height slider was released.
-    pub fn wall_height_commit(&mut self) {
-        if let Some(before) = self.wall_panel_before.take()
-            && before != self.doc.walls
-        {
-            self.wall_commit(before);
-        }
+    /// The wall whose height is being dragged.
+    pub fn wall_lifting(&self) -> Option<usize> {
+        self.wall_lift.as_ref().map(|l| l.idx)
     }
 
     /// Start dragging the height of wall `idx`.
@@ -467,7 +448,6 @@ impl Sculptor {
         let Some(w) = self.doc.walls.get(idx) else { return };
         let h0 = w.height;
         self.redo.clear();
-        self.wall_selected = Some(idx);
         self.wall_lift = Some(WallLift { idx, h0, before: self.doc.walls.clone() });
     }
 

@@ -74,6 +74,9 @@ pub struct Brick {
     /// centre x, ring outer half-width, spring height, ring outer crown height, brick mid height], heights above the
     /// course base.
     pub arch: Option<[f32; 5]>,
+    /// Length of the brick's bottom face relative to its top (1 = a box; < 1 = a wedge, for arch stones whose
+    /// bottom is the inside of the ring).
+    pub taper: f32,
     /// Mortar box behind the brick, in the brick's frame (centre offset, half extents): it fills the joints to the
     /// neighbours and sits `MORTAR_INSET` back from the wall faces.
     pub mortar: (Vec3, Vec3),
@@ -530,6 +533,7 @@ fn lay_run(
                     mortar,
                     open,
                     arch,
+                    taper: 1.0,
                 });
             }
         }
@@ -638,7 +642,9 @@ fn arch_stones(out: &mut Vec<Brick>, wall: &WallIntent, run: &Run, o: &Opening, 
         let (pin, pout) = (pt(thm, 0.0), pt(thm, RING));
         let mid = 0.5 * (pin + pout);
         let radial = (pout - pin).normalize_or(Vec2::Y);
-        let len = pt(th0, 0.5 * RING).distance(pt(th1, 0.5 * RING));
+        // Wedge (voussoir): as long as the ring's outside, narrower on the inside, joints along the radius.
+        let len_out = pt(th0, RING).distance(pt(th1, RING));
+        let len_in = pt(th0, 0.0).distance(pt(th1, 0.0));
         let h = hk(wall.seed, course, i as i32, 0xa7c);
         // On the wall's own curve at this stone, turned to the wall there (curved walls keep the ring in the wall).
         let base = run.profile.base(c_local + mid.x);
@@ -649,7 +655,7 @@ fn arch_stones(out: &mut Vec<Brick>, wall: &WallIntent, run: &Run, o: &Opening, 
         let rot = Quat::from_rotation_y(-t.z.atan2(t.x)) * Quat::from_rotation_z(angle);
         let key_stone = i == n / 2;
         let half = Vec3::new(
-            0.5 * len + 0.5 * OVERLAP - 0.5 * GAP,
+            0.5 * len_out + 0.5 * OVERLAP - 0.5 * GAP,
             0.5 * RING * if key_stone { 1.15 } else { 1.0 } - 0.5 * GAP,
             0.5 * thick * 0.97,
         );
@@ -667,6 +673,8 @@ fn arch_stones(out: &mut Vec<Brick>, wall: &WallIntent, run: &Run, o: &Opening, 
             mortar: (Vec3::ZERO, Vec3::ZERO),
             open: [false, false],
             arch: None,
+            // At least visibly wedge-shaped, even on wide arches (the extra narrowing is a thin inner joint).
+            taper: ((len_in - GAP) / (len_out - GAP).max(1e-3)).clamp(0.3, 0.82),
         });
     }
 }
@@ -914,6 +922,8 @@ pub fn brick_mesh(b: &Brick, grow: f32, out: &mut MeshData) {
     let local = |p: [f32; 3]| {
         let mut l = shape.skew(Vec3::from(p));
         let fy = (l.y / half.y * 0.5 + 0.5).clamp(0.0, 1.0);
+        // Wedge: the bottom face shrinks along the brick by `taper`.
+        l.x *= b.taper + (1.0 - b.taper) * fy;
         l.y += (b.shear[0] + (b.shear[1] - b.shear[0]) * fy) * l.x;
         // Over an arch: the underside follows the ring's outer curve.
         if let Some([cx, rx, spring, crown, mid]) = b.arch {

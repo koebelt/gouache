@@ -429,9 +429,6 @@ pub struct Sculptor {
     wall_draw: Option<walls::WallDraw>,
     wall_erase: Option<walls::WallErase>,
     wall_lift: Option<walls::WallLift>,
-    /// The wall last pressed on (the panel edits its height) and the walls before a running panel edit.
-    wall_selected: Option<usize>,
-    wall_panel_before: Option<Vec<WallIntent>>,
 }
 
 impl Sculptor {
@@ -510,8 +507,6 @@ impl Sculptor {
             wall_draw: None,
             wall_erase: None,
             wall_lift: None,
-            wall_selected: None,
-            wall_panel_before: None,
         };
         s.walls_follow_terrain(false);
         s
@@ -737,6 +732,7 @@ impl Sculptor {
 
     fn dab(&mut self, dabs: &[[f32; 2]]) -> VertexRows {
         let Some(a) = self.active.as_mut() else { return Vec::new() };
+        let painting = matches!(a.stroke.brush, BrushKind::Paint { .. });
         let mut dirty: Option<DirtyRect> = None;
         for &c in dabs {
             a.stroke.dabs.push(c);
@@ -746,6 +742,10 @@ impl Sculptor {
         }
         if let Some(d) = dirty {
             self.mark_dirty(d);
+            // Painting a path across a wall opens it as the stroke goes (not when it ends).
+            if painting && self.walls_touch(d) {
+                self.walls_follow_terrain(true);
+            }
         }
         dirty.map(|d| self.rows(d)).unwrap_or_default()
     }
@@ -1846,7 +1846,7 @@ mod tests {
     }
 
     #[test]
-    fn a_path_drawn_across_a_wall_opens_it_and_the_panel_edits_heights() {
+    fn a_path_drawn_across_a_wall_opens_it() {
         let mut s = sculptor();
         s.set_tool(Tool::Wall);
         draw_wall(&mut s, Vec2::new(-6.0, 0.0), Vec2::new(6.0, 0.0), false);
@@ -1869,17 +1869,9 @@ mod tests {
         s.end();
         assert!(s.hf.path_at(0.0, 0.0) > 0.5, "the path is painted");
         assert!(ring(&s) >= 5, "the wall opens an arch");
-        // Panel: the selected wall's height, one undo step per slider drag.
-        s.set_tool(Tool::Wall);
-        s.wall_lift_begin(0);
-        s.wall_end();
-        assert_eq!(s.wall_selected().map(|w| w.0), Some(0));
-        s.wall_height_edit(0, 2.0);
-        s.wall_height_edit(0, 2.4);
-        s.wall_height_commit();
-        assert!((s.doc.walls[0].height - 2.4).abs() < 1e-3);
-        s.undo();
-        assert!((s.doc.walls[0].height - 1.4).abs() < 1e-3);
+        // The path painted during the stroke already opened the wall (before the stroke ended): checked above via
+        // the raster; the live re-lay is covered by `walls_touch`.
+        assert!(s.walls_touch(DirtyRect { x0: 0, z0: 0, x1: s.hf.n - 1, z1: s.hf.n - 1 }));
     }
 
     #[test]

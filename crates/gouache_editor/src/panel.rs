@@ -43,6 +43,8 @@ pub struct Stats {
     pub state: &'static str,
     /// Scene file being edited.
     pub scene: String,
+    /// Wall height gizmo (G7): arrow base and tip in window pixels, and whether it is hot (hovered or dragged).
+    pub gizmo: Option<([f32; 2], [f32; 2], bool)>,
 }
 
 /// egui context + winit input state + wgpu renderer.
@@ -116,6 +118,9 @@ impl Panel {
                     wind_ui(ui, wind);
                 });
             render_ui(ctx, &mut render, stats, &mut actions);
+            if let Some((a, b, hot)) = stats.gizmo {
+                draw_height_gizmo(ctx, a, b, hot);
+            }
         });
         self.state.handle_platform_output(window, out.platform_output);
         let prims = self.ctx.tessellate(out.shapes, out.pixels_per_point);
@@ -168,6 +173,36 @@ impl Panel {
         for id in &delta.free {
             self.renderer.free_texture(id);
         }
+    }
+}
+
+/// The wall height gizmo: a white double-headed arrow standing on the wall top (in-world gizmo, ref 02 UX),
+/// warmer while hovered or dragged.
+fn draw_height_gizmo(ctx: &egui::Context, a: [f32; 2], b: [f32; 2], hot: bool) {
+    let ppp = ctx.pixels_per_point();
+    let (a, b) = (egui::pos2(a[0] / ppp, a[1] / ppp), egui::pos2(b[0] / ppp, b[1] / ppp));
+    let painter =
+        ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("wall_gizmo")));
+    let col =
+        if hot { egui::Color32::from_rgb(255, 236, 180) } else { egui::Color32::from_rgb(250, 250, 245) };
+    let shadow = egui::Color32::from_black_alpha(70);
+    let dir = (b - a).normalized();
+    let side = egui::vec2(-dir.y, dir.x);
+    let head = 11.0;
+    let arrow = |p: egui::Pos2, d: egui::Vec2, c: egui::Color32, off: egui::Vec2| {
+        let tip = p + d * head + off;
+        let base = p + off;
+        painter.add(egui::Shape::convex_polygon(
+            vec![tip, base + side * head * 0.8, base - side * head * 0.8],
+            c,
+            egui::Stroke::NONE,
+        ));
+    };
+    for (c, off) in [(shadow, egui::vec2(1.5, 2.0)), (col, egui::Vec2::ZERO)] {
+        painter.line_segment([a + off, b + off], egui::Stroke::new(5.0, c));
+        arrow(b, dir, c, off);
+        arrow(a, -dir, c, off);
+        painter.circle_filled(a + (b - a) * 0.5 + off, 5.0, c);
     }
 }
 
@@ -248,24 +283,7 @@ fn brush_ui(ui: &mut egui::Ui, s: &mut Sculptor, stats: &Stats, actions: &mut Ve
         ui.add(egui::Slider::new(&mut s.path_width, 0.8..=4.0).text("Path width").suffix(" m"));
     }
     if s.tool == Tool::Wall {
-        // The wall last pressed on: its height, live (one undo step per slider drag).
-        if let Some((i, mut h)) = s.wall_selected() {
-            ui.horizontal(|ui| {
-                let r =
-                    ui.add(egui::Slider::new(&mut h, 0.5..=6.0).text("Selected wall height").suffix(" m"));
-                if r.changed() {
-                    s.wall_height_edit(i, h);
-                }
-                if r.drag_stopped() || (r.changed() && !r.dragged()) {
-                    s.wall_height_commit();
-                }
-            });
-            if ui.button("Deselect wall").clicked() {
-                s.wall_deselect();
-            }
-        } else {
-            ui.small("Press on a wall to select it and edit its height (or drag up/down on it).");
-        }
+        ui.small("Hover a wall: drag its arrow (or the wall itself) up or down to change its height.");
         ui.add(egui::Slider::new(&mut s.wall_height, 0.6..=4.0).text("New wall height").suffix(" m"));
         ui.small("Radius sets the eraser (Shift-drag).");
     }
