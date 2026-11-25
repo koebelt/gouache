@@ -96,3 +96,13 @@ over a path and a slope, and a straight 1 m wall); bookmarks `g7_wall`, `g7_wall
 - Look status: user approved the block look at iter08 ("the looks is great"); joint light leak fixed (iter09);
   corners iter10. Remaining look items: block size variety (some longer/taller stones), slight face bulge, mottling
   strength at mid range; far LOD for long walls.
+- Critic (blind, iter08 low view vs the user's close-up of the target wall): picked ours (90 %). Scores: block
+  shape/chamfers 2, joints 2.5, courses 2.5, colour/variation 1.5, overall 2. Gives ours away: faceted chamfer
+  planes (target: thin soft bevel lip with a fine rim light); lumpy faces; uniform colour (target: per-block hue
+  and value shifts, pink/cream blotches); joints dark and deep (target: shallow, lit, separated by the bevel
+  highlight); crown merlons perched/oversized; blocks deep and chunky. Checklist: edges partial pass, no two
+  identical pass, programmer art fail.
+  Conflict: the faceted chamfers are what the user asked for ("the chamfers are the way to go") and approved
+  (iter08 "the looks is great"), and follow clean room BRICK_SHAPE §2 (flat-shaded facets) — kept, per the user.
+  Open, compatible with that: stronger per-block hue/value variation + mottling; shallower, lighter joints;
+  crown seated flush and less oversized; course heights more even. For the user to decide.
