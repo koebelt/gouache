@@ -199,8 +199,13 @@ pub struct WallErase {
 pub struct WallLift {
     idx: usize,
     h0: f32,
+    /// Dragging the thickness rather than the height.
+    thick: bool,
     before: Vec<WallIntent>,
 }
+
+/// Thickness range of a wall (m).
+pub const WALL_THICKNESS: [f32; 2] = [0.25, 1.2];
 
 /// Height range of a wall body (m).
 pub const WALL_HEIGHT: [f32; 2] = [0.5, 6.0];
@@ -470,11 +475,35 @@ impl Sculptor {
 
     /// Start dragging the height of wall `idx`.
     pub fn wall_lift_begin(&mut self, idx: usize) {
+        self.wall_gizmo_begin(idx, false);
+    }
+
+    /// Start dragging the thickness of wall `idx`.
+    pub fn wall_thick_begin(&mut self, idx: usize) {
+        self.wall_gizmo_begin(idx, true);
+    }
+
+    fn wall_gizmo_begin(&mut self, idx: usize, thick: bool) {
         self.anim_step(f32::INFINITY);
         let Some(w) = self.doc.walls.get(idx) else { return };
-        let h0 = w.height;
+        let h0 = if thick { w.thickness } else { w.height };
         self.redo.clear();
-        self.wall_lift = Some(WallLift { idx, h0, before: self.doc.walls.clone() });
+        self.wall_lift = Some(WallLift { idx, h0, thick, before: self.doc.walls.clone() });
+    }
+
+    /// Unit normal (plan) of wall `idx` at the point of its path nearest to `q`.
+    pub fn wall_normal_at(&self, idx: usize, q: Vec2) -> Option<Vec2> {
+        let w = self.doc.walls.get(idx)?;
+        w.path
+            .windows(2)
+            .map(|s| {
+                let (a, b) = (Vec2::from(s[0]), Vec2::from(s[1]));
+                let ab = b - a;
+                let t = ((q - a).dot(ab) / ab.length_squared().max(1e-8)).clamp(0.0, 1.0);
+                (q.distance(a + ab * t), ab)
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, ab)| ab.perp().normalize_or(Vec2::Y))
     }
 
     /// Height the running drag started from.
@@ -482,15 +511,25 @@ impl Sculptor {
         self.wall_lift.as_ref().map(|l| l.h0)
     }
 
-    /// Set the height of the wall being dragged (clamped; courses spring in or shrink away).
-    pub fn wall_lift_to(&mut self, h: f32) {
+    /// Set the height (or, for a thickness drag, the thickness) of the wall being dragged (clamped; courses spring
+    /// in or shrink away).
+    pub fn wall_lift_to(&mut self, v: f32) {
         let Some(l) = &self.wall_lift else { return };
-        let h = h.clamp(WALL_HEIGHT[0], WALL_HEIGHT[1]);
         let w = &mut self.doc.walls[l.idx];
-        if (w.height - h).abs() > 1e-3 {
-            w.height = h;
-            self.wall_height = h;
-            self.walls_sync(true);
+        if l.thick {
+            let t = v.clamp(WALL_THICKNESS[0], WALL_THICKNESS[1]);
+            if (w.thickness - t).abs() > 1e-3 {
+                w.thickness = t;
+                self.wall_thickness = t;
+                self.walls_sync(true);
+            }
+        } else {
+            let h = v.clamp(WALL_HEIGHT[0], WALL_HEIGHT[1]);
+            if (w.height - h).abs() > 1e-3 {
+                w.height = h;
+                self.wall_height = h;
+                self.walls_sync(true);
+            }
         }
     }
 
@@ -552,7 +591,7 @@ impl Sculptor {
                 self.doc.walls.push(WallIntent {
                     path: vec![[p.x, p.y], [p.x, p.y]],
                     height: self.wall_height,
-                    thickness: gouache_buildings::brick_wall::THICKNESS,
+                    thickness: self.wall_thickness,
                     seed,
                     s0: 0.0,
                 });
@@ -648,6 +687,12 @@ impl Sculptor {
         if let Some(l) = self.wall_lift.take()
             && l.before != self.doc.walls
         {
+            if l.thick {
+                // The footprint changed: the grass around the wall re-derives.
+                for r in walls_rect(&self.doc.walls[l.idx..=l.idx]) {
+                    self.grass_world_dirty(r);
+                }
+            }
             self.wall_commit(l.before);
         }
         if let Some(d) = self.wall_draw.take() {

@@ -141,3 +141,7 @@ over a path and a slope, and a straight 1 m wall); bookmarks `g7_wall`, `g7_wall
   resize; the panel shows their settings), walls get the height arrow where they were clicked. Delete removes the
   selection (walls animated and undoable). Verified in the editor window (smoke capture: the clicked wall selected,
   its arrow shown).
+- Thickness (user): a second gizmo arrow lies across the wall top, perpendicular to the wall at the hovered/selected
+  point; dragging along it sets the thickness 0.25-1.2 m (both faces move: twice the drag), live and animated, one
+  undo step, grass re-derived for the new footprint. "New wall thickness" in the panel for drawn walls.
+  docs/shots/g7/iter13_thick_wall.png (0.9 m wall); verified both arrows in the editor window.

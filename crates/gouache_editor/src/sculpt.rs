@@ -434,6 +434,8 @@ pub struct Sculptor {
     anim: Option<UndoAnim>,
     /// Wall tool (G7, ADR-097): height of new walls, the bricks on screen, and a running draw or erase stroke.
     pub wall_height: f32,
+    /// Thickness of new walls (m).
+    pub wall_thickness: f32,
     wall_view: walls::WallView,
     wall_draw: Option<walls::WallDraw>,
     wall_erase: Option<walls::WallErase>,
@@ -514,6 +516,7 @@ impl Sculptor {
             rebuild_pending: false,
             anim: None,
             wall_height: 1.4,
+            wall_thickness: gouache_buildings::brick_wall::THICKNESS,
             wall_view: walls::WallView::default(),
             wall_draw: None,
             wall_erase: None,
@@ -1870,6 +1873,18 @@ mod tests {
         s.undo();
         assert!((s.doc.walls[0].height - 1.4).abs() < 1e-3);
         assert_eq!(courses(&s), before);
+        // Thickness: the arrow across the top (same drag mechanics), one undo step, grass re-derived.
+        s.take_grass_rect();
+        let n = s.wall_normal_at(0, Vec2::new(0.0, 0.0)).unwrap();
+        assert!(n.x.abs() < 1e-3 && (n.y.abs() - 1.0).abs() < 1e-3, "{n:?}");
+        s.wall_thick_begin(0);
+        s.wall_lift_to(0.9);
+        s.wall_end();
+        assert!((s.doc.walls[0].thickness - 0.9).abs() < 1e-3);
+        assert!((s.doc.walls[0].height - 1.4).abs() < 1e-3, "height untouched");
+        assert!(s.take_grass_rect().is_some(), "grass follows the wider footprint");
+        s.undo();
+        assert!((s.doc.walls[0].thickness - 0.42).abs() < 1e-3);
         // Trees and rocks keep clear of the wall.
         assert!(s.wall_clearance(Vec2::new(0.0, 0.0)) < 0.0 && s.wall_clearance(Vec2::new(0.0, 3.0)) > 2.0);
         let n = s.doc.rocks.len();

@@ -43,8 +43,9 @@ pub struct Stats {
     pub state: &'static str,
     /// Scene file being edited.
     pub scene: String,
-    /// Wall height gizmo (G7): arrow base and tip in window pixels, and whether it is hot (hovered or dragged).
-    pub gizmo: Option<([f32; 2], [f32; 2], bool)>,
+    /// Wall gizmos (G7: height, thickness): arrow ends in window pixels, and whether each is hot (hovered or
+    /// dragged).
+    pub gizmo: Vec<([f32; 2], [f32; 2], bool)>,
 }
 
 /// egui context + winit input state + wgpu renderer.
@@ -118,7 +119,7 @@ impl Panel {
                     wind_ui(ui, wind);
                 });
             render_ui(ctx, &mut render, stats, &mut actions);
-            if let Some((a, b, hot)) = stats.gizmo {
+            for &(a, b, hot) in &stats.gizmo {
                 draw_height_gizmo(ctx, a, b, hot);
             }
         });
@@ -285,7 +286,7 @@ fn brush_ui(ui: &mut egui::Ui, s: &mut Sculptor, stats: &Stats, actions: &mut Ve
         } else if s.rock_selected.is_some() {
             rock_edit_ui(ui, s);
         } else if s.wall_selected().is_some() {
-            ui.small("Wall selected: drag its arrow up or down for the height; Delete removes it.");
+            ui.small("Wall selected: drag the upright arrow for the height, the arrow across the top for the thickness; Delete removes it.");
         } else {
             ui.small("Nothing selected.");
         }
@@ -294,8 +295,9 @@ fn brush_ui(ui: &mut egui::Ui, s: &mut Sculptor, stats: &Stats, actions: &mut Ve
         ui.add(egui::Slider::new(&mut s.path_width, 0.8..=4.0).text("Path width").suffix(" m"));
     }
     if s.tool == Tool::Wall {
-        ui.small("Hover a wall: drag its arrow (or the wall itself) up or down to change its height.");
+        ui.small("Hover a wall: drag the upright arrow (or the wall itself) for its height, the arrow across its top for its thickness.");
         ui.add(egui::Slider::new(&mut s.wall_height, 0.6..=4.0).text("New wall height").suffix(" m"));
+        ui.add(egui::Slider::new(&mut s.wall_thickness, 0.25..=1.2).text("New wall thickness").suffix(" m"));
         ui.small("Radius sets the eraser (Shift-drag).");
     }
     if s.tool == Tool::Plants {

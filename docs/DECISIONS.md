@@ -1894,3 +1894,6 @@ removed. Paint/path dabs that touch a wall re-lay walls live (arches open during
 **Amendment 11 (2026-11-25, user: arch stones late; a select tool):** spring-in delay capped at 12 course steps (arch
 stone keys start at 900). Select tool (key V): click selects a wall (ray), rock or tree; their gizmos edit them (tree
 and rock rings, wall height arrow); Delete removes; the per-tool edit modes stay.
+**Amendment 12 (2026-11-25, user: change wall thickness):** a thickness gizmo (arrow across the wall top along the
+wall normal) next to the height arrow, with the Wall and Select tools; drag sets thickness 0.25-1.2 m; the gizmo drag
+is generalised to (start, screen direction, metres per pixel). Panel: "New wall thickness".
