@@ -68,6 +68,8 @@ pub struct Brick {
     pub seed: u32,
     /// How much the top face is covered by the course above (1 in the body, 0 for the crown).
     pub seam_top: f32,
+    /// Whether the brick's end along -x / +x is open (wall end, merlon flank) rather than against a neighbour.
+    pub open: [bool; 2],
     /// Mortar box behind the brick, in the brick's frame (centre offset, half extents): it fills the joints to the
     /// neighbours and sits `MORTAR_INSET` back from the wall faces.
     pub mortar: (Vec3, Vec3),
@@ -303,6 +305,7 @@ pub fn wall_bricks(wall: &WallIntent, ground: &dyn Fn(f32, f32) -> f32) -> Optio
                     ),
                 );
                 let mortar = if crown { (Vec3::ZERO, Vec3::ZERO) } else { mortar };
+                let open = [crown || ua <= a + 1e-4, crown || ub >= b - 1e-4];
                 bricks.push(Brick {
                     key: (k as u32, i),
                     center,
@@ -321,6 +324,7 @@ pub fn wall_bricks(wall: &WallIntent, ground: &dyn Fn(f32, f32) -> f32) -> Optio
                         0.6
                     },
                     mortar,
+                    open,
                 });
             }
         };
@@ -597,7 +601,18 @@ pub fn brick_mesh(b: &Brick, grow: f32, out: &mut MeshData) {
             nrm = -nrm;
         }
         let nrm = nrm.normalize();
-        let normal = (b.rot * nrm).to_array();
+        // Facets looking into a joint (towards a neighbour, or up under the course above) only ever see light
+        // from the open wall face: their shading normal leans towards it. Otherwise a low sun grazing along the
+        // wall lights them through the neighbour's corner, a few centimetres the shadow map cannot resolve.
+        let mut shade = nrm;
+        if (shade.x < 0.0 && !b.open[0]) || (shade.x > 0.0 && !b.open[1]) {
+            shade.x *= 0.2;
+        }
+        if shade.y > 0.0 {
+            shade.y *= 1.0 - 0.8 * (b.seam_top / 0.6).clamp(0.0, 1.0);
+        }
+        let shade = shade.normalize_or(nrm);
+        let normal = (b.rot * shade).to_array();
         // Baked darkening on faces that look into the joints (ends, bottoms; covered tops).
         let face_ao = 1.0 - 0.3 * dir.x.abs().max(-dir.y).max(dir.y * b.seam_top).clamp(0.0, 1.0);
         let lift = if bevel { 1.04 } else { 1.0 };

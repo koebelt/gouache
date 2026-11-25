@@ -72,3 +72,11 @@ over a path and a slope, and a straight 1 m wall); bookmarks `g7_wall`, `g7_wall
   widen to 2.5-4.5 cm there); ~150 triangles per block. A quarter of the blocks stand proud or sit back 1-3 cm;
   mortar darker (0.66, 0.52, 0.44) and set behind the deepest face (a block set back 3 cm had vanished behind the
   mortar: fixed; test `every_course_is_covered_without_holes`). Chamfer facets 4 % lighter only.
+- iter09 (user, editor screenshot at 08:48: "some bricks look lit through the wall"; docs/shots/g7/iter09_g7_inside.png,
+  iter09_g7_face.png, iter09_g7_face_back.png). Cause: with a low sun grazing along the wall from behind, the end
+  chamfers (and covered top chamfers) turn towards the sun; the only occluder is the neighbour block's corner a few
+  centimetres away, below what the shadow map resolves, and the normal-offset lookup slides into the joint → bright
+  slivers on the shaded face. Fix in the geometry: facets that look into a joint (towards a neighbour, or up under
+  the course above) get their shading normal leaned towards the open wall face (along-wall component ×0.2, covered
+  up component ×0.2); open ends, merlons and the top course keep true normals. Shaded faces at 08:48 now have no lit
+  joints.

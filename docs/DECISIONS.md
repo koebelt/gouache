@@ -1861,3 +1861,7 @@ two facets). A quarter of blocks jut or sit back 1-3 cm; mortar darker and behin
 live/static split per brick — moving bricks re-meshed each frame, settled bricks join the live mesh from the cache
 until 96 gather or all is still, then the static mesh is rebuilt once. Editor smoke with the wall tool 25 → 16.8
 ms/frame (terrain brush 14 ms); 10 m wall meshes in 4.2 ms uncached.
+**Amendment 6 (2026-11-25, user: bricks lit through the wall):** joint-facing facets (towards a neighbour block or
+under a covering course) lean their shading normals towards the open wall face (along-wall ×0.2, covered-up ×0.2);
+`Brick::open` marks open ends (wall ends, merlons), which keep true normals. Fixes direct sun leaking into joints
+when the sun grazes along a wall (occluders thinner than the shadow map resolves).
