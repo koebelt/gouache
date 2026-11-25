@@ -802,6 +802,7 @@ const CHAMFER_CTRL: usize = 4;
 /// by the chamfers, one chamfer strip per edge whose width wanders between `CHAMFER_CTRL` control widths along the
 /// edge (up to a third of the smaller half-size), a small facet at each corner; a chipped corner widens the three
 /// chamfers that meet there. Then skewed by per-corner nudges. Every facet is flat.
+#[derive(Clone)]
 struct BlockShape {
     half: [f32; 3],
     /// Chamfer widths per edge (edges indexed by `edge_index`) at its control points, from the negative end of the
@@ -811,7 +812,7 @@ struct BlockShape {
 }
 
 /// A block triangle: corners (local), outward direction of its part, chamfer/corner facet, part index.
-type BlockTri = ([[f32; 3]; 3], [f32; 3], bool, u8);
+type ShapeTri = ([[f32; 3]; 3], [f32; 3], bool, u8);
 
 /// Index of the edge between face (a, sa) and face (b, sb), a < b; it runs along the third axis.
 fn edge_index(a: usize, sa: f32, b: usize, sb: f32) -> usize {
@@ -825,8 +826,12 @@ fn edge_index(a: usize, sa: f32, b: usize, sb: f32) -> usize {
 
 impl BlockShape {
     fn new(b: &Brick) -> Self {
-        let r = |k: u32| h01(hash_u32(b.seed ^ k.wrapping_mul(0x2545_f491)));
-        let half = [b.half.x, b.half.y, b.half.z];
+        Self::from_seed(b.seed, [b.half.x, b.half.y, b.half.z])
+    }
+
+    /// The block cut for `seed` at half-size `half` (chamfers capped by the half-size).
+    fn from_seed(seed: u32, half: [f32; 3]) -> Self {
+        let r = |k: u32| h01(hash_u32(seed ^ k.wrapping_mul(0x2545_f491)));
         let mut width = [[0.0; CHAMFER_CTRL]; 12];
         for (pair, (a, bb)) in [(0usize, 1usize), (0, 2), (1, 2)].into_iter().enumerate() {
             let cap = 0.33 * half[a].min(half[bb]);
@@ -852,11 +857,16 @@ impl BlockShape {
                 width[e][end] = width[e][end].max(chip.min(cap));
             }
         }
-        let corner = std::array::from_fn(|c| {
+        Self { half, width, corner: Self::corner_nudges(seed) }
+    }
+
+    /// The nudges of the block's eight corners (corner c: x = bit 0, y = bit 1, z = bit 2).
+    fn corner_nudges(seed: u32) -> [Vec3; 8] {
+        let r = |k: u32| h01(hash_u32(seed ^ k.wrapping_mul(0x2545_f491)));
+        std::array::from_fn(|c| {
             let k = 0x300 + 3 * c as u32;
             Vec3::new((r(k) - 0.5) * 0.03, (r(k + 1) - 0.5) * 0.024, (r(k + 2) - 0.5) * 0.01)
-        });
-        Self { half, width, corner }
+        })
     }
 
     /// Chamfer width of an edge at parameter t (0..1 along its running axis).
@@ -903,7 +913,7 @@ impl BlockShape {
     /// The block's triangles (local, before skew), each with the outward direction of the part it belongs to,
     /// whether it is a chamfer/corner facet, and the part (one face, one chamfer quad, one corner facet; a part's
     /// triangles are consecutive and share one normal and their vertices).
-    fn triangles(&self) -> Vec<BlockTri> {
+    fn triangles(&self) -> Vec<ShapeTri> {
         let n = CHAMFER_CTRL;
         let ts: Vec<f32> = (0..n).map(|k| k as f32 / (n - 1) as f32).collect();
         let mut tris = Vec::with_capacity(160);
@@ -1056,27 +1066,151 @@ impl PointMemo {
     }
 }
 
-/// The point brick `b` grows from in [`brick_mesh`] (the middle of its bottom face, with the wall bulge), at full
-/// size: scaling a fully grown brick mesh about it matches meshing the brick at a smaller `grow` to within the
-/// bulge's change across the brick (well under a millimetre; the colours stay put).
-pub fn brick_pivot(b: &Brick) -> Vec3 {
-    let foot = Vec3::new(0.0, -b.half.y, 0.0);
-    let to_world = |l: Vec3| b.center + b.rot * l;
-    to_world(foot) + BulgeBox::new(b, &to_world).at(foot)
+// ---- Instanced bricks (clean room BRICK_SHAPE §2-5, ADR-097 am. 16) ----
+//
+// The renderer draws every brick from one shared library of hand-cut blocks: each library point is stored as
+// `k * half + d` (k in [-1, 1] per axis, d the chamfer inset in metres), so a block stretched to any brick keeps its
+// chamfers true to size. Per brick only a `BrickInstance` goes to the GPU; the vertex shader (`bricks.wgsl`) picks a
+// variant and a mirroring by the brick's seed and repeats `brick_mesh`'s steps: corner nudges, wedge, shear, arch
+// clip, a flat normal per facet with the lean into the joints, bulge, mottling and baked darkening.
+
+/// Block variants in the library (each mirrored on three axes in the shader: 256 shapes).
+pub const BLOCK_VARIANTS: u32 = 32;
+/// Triangles per variant: the block's 152 and the mortar box's 12.
+pub const BLOCK_TRIS: u32 = 164;
+/// Half-size the library blocks are cut for (a typical brick).
+const LIB_HALF: [f32; 3] = [0.165, 0.125, 0.21];
+/// Deepest cut in a block (a chipped corner): smaller bricks scale their cuts down to stay a block.
+const MAX_CUT: f32 = 0.045;
+
+/// One library triangle: per corner `k` (xyz) and `d` (xyz), and the outward direction of its part with flags in
+/// `dir[3]` (1 = chamfer/corner facet, 2 = mortar; a mortar corner is `offset + k * mortar half`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct BlockTri {
+    /// Per corner: the half-size factors (xyz; w unused).
+    pub k: [[f32; 4]; 3],
+    /// Per corner: the inset in metres (xyz; w unused).
+    pub d: [[f32; 4]; 3],
+    /// Outward direction of the part (xyz) and flags (w).
+    pub dir: [f32; 4],
 }
 
-/// Append `mesh` (a fully grown brick) scaled by `grow` about `pivot` ([`brick_pivot`]).
-pub fn append_grown(mesh: &MeshData, pivot: Vec3, grow: f32, out: &mut MeshData) {
-    if grow <= 0.0 {
-        return;
+/// The shared block library: `BLOCK_VARIANTS` × `BLOCK_TRIS` triangles (variant-major).
+pub fn block_library() -> Vec<BlockTri> {
+    let mut out = Vec::with_capacity((BLOCK_VARIANTS * BLOCK_TRIS) as usize);
+    for v in 0..BLOCK_VARIANTS {
+        let a = BlockShape::from_seed(hash_u32(v.wrapping_mul(0x9e37_79b9) ^ 0xb10c), LIB_HALF);
+        // Points are linear in the half-size at fixed chamfer widths: two sizes give k and d.
+        let mut b = a.clone();
+        b.half = LIB_HALF.map(|h| h * 2.0);
+        for (t1, t2) in a.triangles().iter().zip(&b.triangles()) {
+            let mut t = BlockTri::default();
+            for (j, (p1, p2)) in t1.0.iter().zip(&t2.0).enumerate() {
+                for (ax, h) in LIB_HALF.iter().enumerate() {
+                    let k = (p2[ax] - p1[ax]) / h;
+                    t.k[j][ax] = k;
+                    t.d[j][ax] = p1[ax] - k * h;
+                }
+            }
+            t.dir = [t1.1[0], t1.1[1], t1.1[2], if t1.2 { 1.0 } else { 0.0 }];
+            out.push(t);
+        }
+        for (n, u, w) in MORTAR_FACES {
+            let q = MORTAR_QUAD.map(|(su, sw)| (n + u * su + w * sw).extend(0.0).to_array());
+            for [i, j, k] in [[0, 1, 2], [0, 2, 3]] {
+                out.push(BlockTri { k: [q[i], q[j], q[k]], d: [[0.0; 4]; 3], dir: [n.x, n.y, n.z, 2.0] });
+            }
+        }
     }
-    let base = out.vertices.len() as u32;
-    out.vertices.extend(
-        mesh.vertices
-            .iter()
-            .map(|v| Vertex { pos: (pivot + (Vec3::from(v.pos) - pivot) * grow).to_array(), ..*v }),
-    );
-    out.indices.extend(mesh.indices.iter().map(|i| i + base));
+    out
+}
+
+/// One brick on the GPU (`INSTANCE_ROWS` × vec4, mirrored by `bricks.wgsl`):
+/// 0 centre, grow · 1 rotation (quaternion) · 2 half-size, taper · 3 shear (bottom, top), ground, seam_top ·
+/// 4 sRGB colour, seed (bits) · 5 arch [centre x, half-width, spring, crown] · 6 arch mid, flags (bits: 1 arch,
+/// 2 open −x, 4 open +x), mortar shade, cut scale · 7 mortar offset · 8 mortar half-size · 9-14 bulge at the eight
+/// box corners (xyz packed) · 15 pivot (the grown-from point) · 16-21 corner nudges of the block (xyz packed).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct BrickInstance {
+    /// The rows above.
+    pub v: [[f32; 4]; INSTANCE_ROWS],
+}
+
+/// vec4 rows per [`BrickInstance`].
+pub const INSTANCE_ROWS: usize = 22;
+
+impl Default for BrickInstance {
+    fn default() -> Self {
+        Self { v: [[0.0; 4]; INSTANCE_ROWS] }
+    }
+}
+
+impl BrickInstance {
+    /// This brick at growth `grow` (0..~1.1; spring-in about the middle of its bottom face).
+    pub fn grown(mut self, grow: f32) -> Self {
+        self.v[0][3] = grow;
+        self
+    }
+}
+
+/// The instance of brick `b`, fully grown.
+pub fn brick_instance(b: &Brick) -> BrickInstance {
+    let to_world = |l: Vec3| b.center + b.rot * l;
+    let bulge = BulgeBox::new(b, &to_world);
+    let foot = Vec3::new(0.0, -b.half.y, 0.0);
+    let pivot = to_world(foot) + bulge.at(foot);
+    let arch = b.arch.unwrap_or_default();
+    let flags = u32::from(b.arch.is_some()) | u32::from(b.open[0]) << 1 | u32::from(b.open[1]) << 2;
+    let mortar_shade = 0.94 + 0.1 * h01(hash_u32(b.seed ^ 0x3077));
+    let cut = (0.4 * b.half.min_element() / MAX_CUT).min(1.0);
+    let pack = |c: &[Vec3; 8]| -> Vec<f32> { c.iter().flat_map(|d| d.to_array()).collect() };
+    let mut v = [[0.0f32; 4]; INSTANCE_ROWS];
+    v[0] = b.center.extend(1.0).to_array();
+    v[1] = b.rot.to_array();
+    v[2] = b.half.extend(b.taper).to_array();
+    v[3] = [b.shear[0], b.shear[1], b.ground, b.seam_top];
+    v[4] = [b.color[0], b.color[1], b.color[2], f32::from_bits(b.seed)];
+    v[5] = [arch[0], arch[1], arch[2], arch[3]];
+    v[6] = [arch[4], f32::from_bits(flags), mortar_shade, cut];
+    v[7] = b.mortar.0.extend(0.0).to_array();
+    v[8] = b.mortar.1.extend(0.0).to_array();
+    for (i, c) in pack(&bulge.d).chunks(4).enumerate() {
+        v[9 + i].copy_from_slice(c);
+    }
+    v[15] = pivot.extend(0.0).to_array();
+    for (i, c) in pack(&BlockShape::corner_nudges(b.seed)).chunks(4).enumerate() {
+        v[16 + i].copy_from_slice(c);
+    }
+    BrickInstance { v }
+}
+
+/// A plain box per brick in its colour (the GI volume's stand-in for the instanced bricks).
+pub fn brick_proxy(b: &Brick, out: &mut MeshData) {
+    let col = b.color.map(unorm8);
+    for (n, u, w) in MORTAR_FACES {
+        let base = out.vertices.len() as u32;
+        for (su, sw) in MORTAR_QUAD {
+            let l = (n + u * su + w * sw) * b.half;
+            out.vertices.push(Vertex {
+                pos: (b.center + b.rot * l).to_array(),
+                normal: (b.rot * n).to_array(),
+                color: [col[0], col[1], col[2], 255],
+                params: [225, 0, 2, 0],
+            });
+        }
+        out.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+}
+
+/// Every brick of `walls` (opening where the path raster crosses them).
+pub fn walls_bricks(
+    walls: &[WallIntent],
+    ground: &dyn Fn(f32, f32) -> f32,
+    path: &dyn Fn(f32, f32) -> f32,
+) -> Vec<Brick> {
+    walls.iter().flat_map(|w| wall_bricks_on(w, ground, path).unwrap_or_default()).collect()
 }
 
 /// Append brick `b` to `out`, scaled by `grow` (0..~1.1) about the middle of its bottom face (spring-in).
@@ -1107,66 +1241,46 @@ pub fn brick_mesh(b: &Brick, grow: f32, out: &mut MeshData) {
         }
         l
     };
-    // A block has ~80 distinct corner points, each shared by about six triangles: warp each once (`PointMemo`).
-    // Then each part (a face fan, a chamfer quad, a corner facet) is shaded with one normal (its area-weighted
-    // triangle normals) and shares its vertices.
+    // A block has ~80 distinct corner points, each shared by about six triangles: warp each once (`PointMemo`),
+    // and find its world position and mottling once. Every facet keeps its own normal (flat-shaded: each facet
+    // catches the light on its own).
     let tris = shape.triangles();
     let mut memo = PointMemo::new();
     let mut warped: Vec<Vec3> = Vec::with_capacity(96);
     let ids: Vec<[u16; 3]> =
         tris.iter().map(|(tri, ..)| tri.map(|p| memo.id(p, &mut warped, &local))).collect();
-    let n_parts = tris.last().map_or(0, |t| t.3 as usize + 1);
-    let mut part_n = vec![Vec3::ZERO; n_parts];
-    // Per triangle: kept (not degenerate) and flipped to face its part's outward direction.
-    let mut keep = Vec::with_capacity(tris.len());
-    for ((_, dir, _, part), id) in tris.iter().zip(&ids) {
+    let mut point: Vec<Option<(Vec3, f32, f32)>> = vec![None; warped.len()];
+    out.vertices.reserve(tris.len() * 3);
+    out.indices.reserve(tris.len() * 3);
+    for ((_, dir, bevel, _), id) in tris.iter().zip(&ids) {
         let l = id.map(|i| warped[i as usize]);
-        let nrm = (l[1] - l[0]).cross(l[2] - l[0]);
+        let mut nrm = (l[1] - l[0]).cross(l[2] - l[0]);
         if nrm.length_squared() < 1e-14 {
-            keep.push(None);
             continue;
         }
-        let flip = nrm.dot(Vec3::from(*dir)) < 0.0;
-        part_n[*part as usize] += if flip { -nrm } else { nrm };
-        keep.push(Some(flip));
-    }
-    // World position, mottling and ground darkening of each point, on first use.
-    let mut point: Vec<Option<(Vec3, f32, f32)>> = vec![None; warped.len()];
-    let mut part_verts: Vec<(u16, u32)> = Vec::with_capacity(16);
-    let mut cur_part = u8::MAX;
-    let mut part_attr = ([0.0f32; 3], 0.0f32, 1.0f32);
-    out.vertices.reserve(n_parts * 6);
-    out.indices.reserve(tris.len() * 3);
-    for (((_, dir, bevel, part), id), flip) in tris.iter().zip(&ids).zip(&keep) {
-        let Some(flip) = *flip else { continue };
-        if *part != cur_part {
-            cur_part = *part;
-            part_verts.clear();
-            let nrm = part_n[*part as usize].normalize_or(Vec3::from(*dir));
-            // Facets looking into a joint (towards a neighbour, or up under the course above) only ever see light
-            // from the open wall face: their shading normal leans towards it. Otherwise a low sun grazing along the
-            // wall lights them through the neighbour's corner, a few centimetres the shadow map cannot resolve.
-            let mut shade = nrm;
-            if (shade.x < 0.0 && !b.open[0]) || (shade.x > 0.0 && !b.open[1]) {
-                shade.x *= 0.2;
-            }
-            if shade.y > 0.0 {
-                shade.y *= 1.0 - 0.8 * (b.seam_top / 0.6).clamp(0.0, 1.0);
-            }
-            let shade = shade.normalize_or(nrm);
-            let dir = Vec3::from(*dir);
-            // Baked darkening on faces that look into the joints (ends, bottoms; covered tops).
-            let face_ao = 1.0 - 0.3 * dir.x.abs().max(-dir.y).max(dir.y * b.seam_top).clamp(0.0, 1.0);
-            let lift = if *bevel { 1.04 } else { 1.0 };
-            part_attr = ((b.rot * shade).to_array(), face_ao, lift);
+        let dir = Vec3::from(*dir);
+        let flip = nrm.dot(dir) < 0.0;
+        if flip {
+            nrm = -nrm;
         }
-        let (normal, face_ao, lift) = part_attr;
-        let mut tri_v = [0u32; 3];
-        for (v, &i) in tri_v.iter_mut().zip(id) {
-            if let Some(&(_, vi)) = part_verts.iter().find(|(p, _)| *p == i) {
-                *v = vi;
-                continue;
-            }
+        let nrm = nrm.normalize();
+        // Facets looking into a joint (towards a neighbour, or up under the course above) only ever see light
+        // from the open wall face: their shading normal leans towards it. Otherwise a low sun grazing along the
+        // wall lights them through the neighbour's corner, a few centimetres the shadow map cannot resolve.
+        let mut shade = nrm;
+        if (shade.x < 0.0 && !b.open[0]) || (shade.x > 0.0 && !b.open[1]) {
+            shade.x *= 0.2;
+        }
+        if shade.y > 0.0 {
+            shade.y *= 1.0 - 0.8 * (b.seam_top / 0.6).clamp(0.0, 1.0);
+        }
+        let shade = shade.normalize_or(nrm);
+        let normal = (b.rot * shade).to_array();
+        // Baked darkening on faces that look into the joints (ends, bottoms; covered tops).
+        let face_ao = 1.0 - 0.3 * dir.x.abs().max(-dir.y).max(dir.y * b.seam_top).clamp(0.0, 1.0);
+        let lift = if *bevel { 1.04 } else { 1.0 };
+        let base = out.vertices.len() as u32;
+        for &i in id {
             let (w, m, ground_ao) = *point[i as usize].get_or_insert_with(|| {
                 let l = warped[i as usize];
                 let w = to_world(l) + bulge.at(l);
@@ -1181,7 +1295,6 @@ pub fn brick_mesh(b: &Brick, grow: f32, out: &mut MeshData) {
                 );
                 (w, m, 0.6 + 0.4 * ((w.y - b.ground) / 0.6).clamp(0.0, 1.0).sqrt())
             });
-            let vi = out.vertices.len() as u32;
             out.vertices.push(Vertex {
                 pos: w.to_array(),
                 normal,
@@ -1193,17 +1306,26 @@ pub fn brick_mesh(b: &Brick, grow: f32, out: &mut MeshData) {
                 ],
                 params: [225, 0, 2, 0],
             });
-            part_verts.push((i, vi));
-            *v = vi;
         }
         if flip {
-            out.indices.extend_from_slice(&[tri_v[0], tri_v[2], tri_v[1]]);
+            out.indices.extend_from_slice(&[base, base + 2, base + 1]);
         } else {
-            out.indices.extend_from_slice(&tri_v);
+            out.indices.extend_from_slice(&[base, base + 1, base + 2]);
         }
     }
     mortar_mesh(b, grow, &bulge, out);
 }
+
+/// Faces of the mortar box: (outward normal, u, w), each a quad (−u−w, +u−w, +u+w, −u+w) wound outward.
+const MORTAR_FACES: [(Vec3, Vec3, Vec3); 6] = [
+    (Vec3::X, Vec3::NEG_Z, Vec3::Y),
+    (Vec3::NEG_X, Vec3::Z, Vec3::Y),
+    (Vec3::Y, Vec3::X, Vec3::NEG_Z),
+    (Vec3::NEG_Y, Vec3::X, Vec3::Z),
+    (Vec3::Z, Vec3::X, Vec3::Y),
+    (Vec3::NEG_Z, Vec3::NEG_X, Vec3::Y),
+];
+const MORTAR_QUAD: [(f32, f32); 4] = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
 
 /// The mortar box behind a brick (flat faces: only its joint strips show), sheared and grown with the brick.
 /// `mb`: the brick's bulge (the mortar moves with it).
@@ -1215,17 +1337,9 @@ fn mortar_mesh(b: &Brick, grow: f32, mb: &BulgeBox, out: &mut MeshData) {
     let foot = Vec3::new(0.0, -b.half.y, 0.0);
     let v = 0.94 + 0.1 * h01(hash_u32(b.seed ^ 0x3077));
     let col = MORTAR_COLOR.map(|c| unorm8(c * v));
-    let faces: [(Vec3, Vec3, Vec3); 6] = [
-        (Vec3::X, Vec3::NEG_Z, Vec3::Y),
-        (Vec3::NEG_X, Vec3::Z, Vec3::Y),
-        (Vec3::Y, Vec3::X, Vec3::NEG_Z),
-        (Vec3::NEG_Y, Vec3::X, Vec3::Z),
-        (Vec3::Z, Vec3::X, Vec3::Y),
-        (Vec3::NEG_Z, Vec3::NEG_X, Vec3::Y),
-    ];
-    for (n, u, w) in faces {
+    for (n, u, w) in MORTAR_FACES {
         let base = out.vertices.len() as u32;
-        for (su, sw) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+        for (su, sw) in MORTAR_QUAD {
             let mut l = off + (n + u * su + w * sw) * mh;
             let fy = ((l.y + b.half.y) / (2.0 * b.half.y)).clamp(0.0, 1.0);
             l.y += (b.shear[0] + (b.shear[1] - b.shear[0]) * fy) * l.x;
@@ -1529,6 +1643,49 @@ mod tests {
         let crown: Vec<_> = b.iter().filter(|b| b.key.0 == top).collect();
         let span: f32 = crown.iter().map(|b| b.half.x * 2.0).sum();
         assert!(crown.len() >= 6 && span < 6.0, "merlons with gaps: {} covering {span}", crown.len());
+    }
+
+    #[test]
+    fn the_block_library_rebuilds_its_blocks_at_any_size() {
+        let lib = block_library();
+        assert_eq!(lib.len(), (BLOCK_VARIANTS * BLOCK_TRIS) as usize);
+        assert_eq!(std::mem::size_of::<BrickInstance>(), INSTANCE_ROWS * 16);
+        // k * half + d reproduces the block cut at another half-size with the same chamfers.
+        let half = [0.2, 0.11, 0.3];
+        for v in [0, 7, BLOCK_VARIANTS - 1] {
+            let mut shape = BlockShape::from_seed(hash_u32(v.wrapping_mul(0x9e37_79b9) ^ 0xb10c), LIB_HALF);
+            shape.half = half;
+            let tris = &lib[(v * BLOCK_TRIS) as usize..][..BLOCK_TRIS as usize];
+            for (t, (pts, dir, bevel, _)) in tris.iter().zip(shape.triangles()) {
+                assert_eq!(t.dir[3], if bevel { 1.0 } else { 0.0 });
+                assert_eq!(&t.dir[..3], &dir);
+                for (j, pt) in pts.iter().enumerate() {
+                    for (ax, h) in half.iter().enumerate() {
+                        assert!(t.k[j][ax].abs() <= 1.0 + 1e-5, "{:?}", t.k[j]);
+                        let p = t.k[j][ax] * h + t.d[j][ax];
+                        assert!((p - pt[ax]).abs() < 1e-5, "{p} vs {}", pt[ax]);
+                    }
+                }
+            }
+            // Then the mortar box, flagged.
+            assert!(tris[152..].iter().all(|t| t.dir[3] == 2.0));
+        }
+        // Variants differ.
+        assert_ne!(lib[0].d, lib[BLOCK_TRIS as usize].d);
+    }
+
+    #[test]
+    fn instances_carry_the_brick() {
+        let g = |_: f32, _: f32| 0.0;
+        let b = wall_bricks(&straight(4.0), &g).unwrap();
+        for br in &b {
+            let i = brick_instance(br);
+            assert_eq!(&i.v[0][..3], &br.center.to_array());
+            assert_eq!(i.v[0][3], 1.0);
+            assert_eq!(i.v[4][3].to_bits(), br.seed);
+            assert_eq!(i.grown(0.5).v[0][3], 0.5);
+            assert!(i.v[6][3] > 0.0 && i.v[6][3] <= 1.0);
+        }
     }
 
     #[test]

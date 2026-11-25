@@ -21,5 +21,6 @@ serde.workspace = true
 serde_json.workspace = true
 gouache_world.workspace = true
 gouache_procgen.workspace = true
+gouache_buildings.workspace = true
 rayon.workspace = true
 naga = { version = "30.0.2", features = ["wgsl-in"] }

@@ -63,7 +63,8 @@ assets/shaders/          WGSL: common, atmosphere (sky gradient), sky_sh, shadow
                          lighting, accumulate (TAA), exposure_reduce, bloom_down/up, tonemap (AgX), blit
                          grass_common/grass_spawn/grass/flowers, grass_push (push spring), wind_lines (post),
                          canopy (+canopy_prep, leaf_mask, leaf_atlas): tree leaf cards, masses, litter; blit (upscale)
-                         water (surface/falls/clumps/debris/splashes), water_refl + water_comp (half-res reflections), plants
+                         water (surface/falls/clumps/debris/splashes), water_refl + water_comp (half-res reflections), plants,
+                         bricks (instanced wall bricks from the shared block library, ADR-097 am. 16)
 scenes/  bookmarks/      committed JSON scene docs and camera bookmarks
 docs/reference/          reference images (git-ignored, local only) + <name>.match.json (committed)
 docs/shots/              match iterations (iter_* ignored), side-by-sides referenced from LOOKDEV

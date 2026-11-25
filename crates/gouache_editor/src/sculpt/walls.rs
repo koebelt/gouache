@@ -5,18 +5,16 @@
 //! lattice index): new bricks spring up out of the course below, bottom courses first; removed bricks shrink away;
 //! bricks that stay simply follow. One mechanism animates drawing, erasing and history.
 //!
-//! Settled bricks live in static meshes, one chunk per wall seed (a wall and the pieces cut from it), each built
-//! from a per-brick mesh cache and rebuilt only when one of its bricks changes (or enough new ones settled); bricks
-//! in motion and dying bricks are meshed every frame into a small live mesh. Walls that did not change keep their
-//! laid bricks. A long drag, or dragging one wall's height among many, stays cheap.
+//! The renderer draws bricks as instances of a shared block library (ADR-097 am. 16): settled bricks in one buffer
+//! (rewritten when one of them changes, or enough new ones settled), bricks in motion and dying bricks in a small
+//! live buffer rewritten every frame with their growth. Walls that did not change keep their laid bricks, and each
+//! brick's instance is computed once. A long drag, or dragging one wall's height among many, stays cheap.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use glam::{Vec2, Vec3};
-use gouache_buildings::brick_wall::{Brick, append_grown, brick_mesh, brick_pivot, wall_bricks_on};
-use gouache_math::mesh::MeshData;
+use glam::Vec2;
+use gouache_buildings::brick_wall::{Brick, BrickInstance, brick_instance, wall_bricks_on};
 use gouache_world::WallIntent;
-use rayon::prelude::*;
 
 use super::{DirtyRect, Edit, Sculptor};
 
@@ -31,10 +29,11 @@ const COURSE_DELAY: f32 = 0.035;
 const SPRING_RATE: f32 = 3.6;
 /// Course delay cap (arch stones carry course keys from 900 and must not wait for them).
 const MAX_DELAY_COURSES: u32 = 12;
-/// Settled bricks of one chunk gathered in the live mesh before that chunk is rebuilt.
-const STATIC_BATCH: usize = 48;
-/// Bricks closer than this (m; a tenth of a joint) count as unchanged: they keep their mesh, and their chunk is
-/// not rebuilt. Re-laying a wall while its end is drawn moves the rest by curve noise of a few tenths of a millimetre.
+/// Settled bricks gathered in the live buffer before the settled buffer is rewritten.
+const STATIC_BATCH: usize = 96;
+/// Bricks closer than this (m; a tenth of a joint) count as unchanged: they keep their instance, and the settled
+/// buffer is not rewritten. Re-laying a wall while its end is drawn moves the rest by curve noise of a few tenths
+/// of a millimetre.
 const SAME_BRICK: f32 = 5e-4;
 /// Shrink-out time of a removed brick (s).
 const SHRINK_S: f32 = 0.22;
@@ -43,63 +42,42 @@ const SHRINK_S: f32 = 0.22;
 type Field<'a> = &'a dyn Fn(f32, f32) -> f32;
 
 /// Key of a brick across re-lays: (wall seed, course, lattice index). Pieces cut from a wall share its seed but not
-/// its lattice positions, so keys stay unique. The seed is also the static chunk the brick is baked into.
+/// its lattice positions, so keys stay unique.
 type BrickKey = (u32, u32, i32);
 
-/// All keys of chunk (wall seed) `seed`.
-fn chunk_range(seed: u32) -> std::ops::RangeInclusive<BrickKey> {
+/// All keys of wall seed `seed`.
+fn seed_range(seed: u32) -> std::ops::RangeInclusive<BrickKey> {
     (seed, 0, i32::MIN)..=(seed, u32::MAX, i32::MAX)
-}
-
-/// A brick's fully grown mesh and the point it grows from.
-#[derive(Clone, Default)]
-struct Grown {
-    mesh: MeshData,
-    pivot: Vec3,
-}
-
-impl Grown {
-    fn of(b: &Brick) -> Self {
-        let mut mesh = MeshData::default();
-        brick_mesh(b, 1.0, &mut mesh);
-        Self { mesh, pivot: brick_pivot(b) }
-    }
 }
 
 #[derive(Clone, Copy, Debug)]
 struct Laid {
     brick: Brick,
+    /// Its instance (fully grown).
+    inst: BrickInstance,
     born: f32,
 }
 
-/// Wall meshes to upload: static chunks that changed (by wall seed; an empty mesh removes the chunk) and the live
-/// mesh of bricks in motion.
-pub struct WallMeshes {
-    /// Drop every chunk first (the first upload of this view: chunks from scene load or an earlier scene go).
-    pub reset: bool,
-    pub chunks: Vec<(u32, MeshData)>,
-    pub live: MeshData,
+/// Brick instances to upload: the settled bricks (when they changed) and the bricks in motion.
+pub struct WallBricks {
+    pub settled: Option<Vec<BrickInstance>>,
+    pub live: Vec<BrickInstance>,
 }
 
 /// The bricks on screen and their animation state.
 #[derive(Default)]
 pub struct WallView {
     alive: BTreeMap<BrickKey, Laid>,
-    /// Removed bricks shrinking away: their grown mesh, pivot, and when they went.
-    dying: Vec<(Grown, f32)>,
-    /// Bricks baked into each static chunk (settled when it was last rebuilt).
-    static_keys: BTreeMap<u32, BTreeSet<BrickKey>>,
-    /// Chunks that must be rebuilt.
-    static_dirty: BTreeSet<u32>,
+    /// Removed bricks shrinking away (instance, when they went).
+    dying: Vec<(BrickInstance, f32)>,
+    /// Bricks in the settled buffer (settled when it was last written).
+    static_keys: BTreeSet<BrickKey>,
+    /// The settled buffer must be rewritten.
+    static_dirty: bool,
     /// Something changed since the last upload.
     dirty: bool,
-    /// Fully grown mesh of every brick, reused until the brick itself changes: settled bricks are copied and
-    /// bricks in motion scaled instead of re-meshed.
-    cache: BTreeMap<BrickKey, (Brick, Grown)>,
     /// Each wall's bricks as last laid (on the current ground and paths): a wall that did not change keeps them.
     laid: Vec<(WallIntent, Vec<Brick>)>,
-    /// Something was uploaded since this view was made.
-    started: bool,
 }
 
 /// Spring with a small overshoot (0 → 1 over about half a second at `SPRING_RATE`).
@@ -143,78 +121,56 @@ impl WallView {
         }
         changed.extend(old.iter().map(|(w, _)| w.seed));
         if ground_changed {
-            changed.extend(self.static_keys.keys().copied());
+            changed.extend(self.alive.keys().map(|k| k.0));
         }
         if changed.is_empty() {
             return;
         }
         // Unchanged seeds keep their alive bricks as they are; changed seeds are re-keyed.
-        let mut next: BTreeMap<BrickKey, Laid> = BTreeMap::new();
+        let mut next: BTreeMap<BrickKey, (Brick, Option<Laid>)> = BTreeMap::new();
         for (w, bricks) in &self.laid {
-            if !changed.contains(&w.seed) {
-                continue;
-            }
-            for b in bricks {
-                let key = (w.seed, b.key.0, b.key.1);
-                let born = match self.alive.get(&key) {
-                    Some(old) => old.born,
-                    // Bottom courses first; arch stones (course keys 900+) right after the wall's courses.
-                    None if animate => now + COURSE_DELAY * (b.key.0.min(MAX_DELAY_COURSES)) as f32,
-                    None => f32::NEG_INFINITY,
-                };
-                next.insert(key, Laid { brick: *b, born });
+            if changed.contains(&w.seed) {
+                for b in bricks {
+                    next.insert((w.seed, b.key.0, b.key.1), (*b, None));
+                }
             }
         }
         for &seed in &changed {
-            let gone: Vec<BrickKey> = self.alive.range(chunk_range(seed)).map(|(k, _)| *k).collect();
-            for k in gone {
+            let keys: Vec<BrickKey> = self.alive.range(seed_range(seed)).map(|(k, _)| *k).collect();
+            for k in keys {
                 let Some(l) = self.alive.remove(&k) else { continue };
-                if animate && !next.contains_key(&k) {
-                    let g = match self.cache.remove(&k) {
-                        Some((b, g)) if b.nearly_eq(&l.brick, SAME_BRICK) => g,
-                        _ => Grown::of(&l.brick),
-                    };
-                    self.dying.push((g, now));
-                }
-                // The chunk is stale if one of its baked bricks moved or went.
-                if self.static_keys.get(&seed).is_some_and(|s| s.contains(&k))
-                    && !next.get(&k).is_some_and(|n| n.brick.nearly_eq(&l.brick, SAME_BRICK))
-                {
-                    self.static_dirty.insert(seed);
+                match next.get_mut(&k) {
+                    Some((b, keep)) => {
+                        if l.brick.nearly_eq(b, SAME_BRICK) {
+                            *keep = Some(l);
+                        } else {
+                            *keep = Some(Laid { brick: *b, inst: brick_instance(b), born: l.born });
+                            self.static_dirty |= self.static_keys.contains(&k);
+                        }
+                    }
+                    None => {
+                        if animate {
+                            self.dying.push((l.inst, now));
+                        }
+                        self.static_dirty |= self.static_keys.contains(&k);
+                    }
                 }
             }
-            self.cache.retain(|k, (b, _)| {
-                k.0 != seed || next.get(k).is_some_and(|l| l.brick.nearly_eq(b, SAME_BRICK))
+        }
+        for (k, (b, keep)) in next {
+            let l = keep.unwrap_or_else(|| Laid {
+                brick: b,
+                inst: brick_instance(&b),
+                // Bottom courses first; arch stones (course keys 900+) right after the wall's courses.
+                born: if animate {
+                    now + COURSE_DELAY * (b.key.0.min(MAX_DELAY_COURSES)) as f32
+                } else {
+                    f32::NEG_INFINITY
+                },
             });
+            self.alive.insert(k, l);
         }
-        self.alive.extend(next);
         self.dirty = true;
-    }
-
-    /// The fully grown mesh of an alive brick (meshed once, then cached).
-    fn grown(&mut self, k: BrickKey) -> &Grown {
-        let b = self.alive[&k].brick;
-        let e = self.cache.entry(k).or_insert_with(|| (b, Grown::default()));
-        if !e.0.nearly_eq(&b, SAME_BRICK) || e.1.mesh.indices.is_empty() {
-            *e = (b, Grown::of(&b));
-        }
-        &e.1
-    }
-
-    /// Mesh every alive brick whose mesh is missing or stale, in parallel (a height drag changes every brick of
-    /// the wall).
-    fn warm_cache(&mut self) {
-        let todo: Vec<(BrickKey, Brick)> = self
-            .alive
-            .iter()
-            .filter(|(k, l)| !self.cache.get(k).is_some_and(|(b, _)| b.nearly_eq(&l.brick, SAME_BRICK)))
-            .map(|(k, l)| (*k, l.brick))
-            .collect();
-        let meshed: Vec<(BrickKey, Brick, Grown)> =
-            todo.into_par_iter().map(|(k, b)| (k, b, Grown::of(&b))).collect();
-        for (k, b, g) in meshed {
-            self.cache.insert(k, (b, g));
-        }
     }
 
     /// Whether anything is still moving.
@@ -222,75 +178,40 @@ impl WallView {
         !self.dying.is_empty() || self.alive.values().any(|l| self.moving(l, now))
     }
 
-    /// The meshes to draw now, or `None` when nothing changed since the last call.
-    fn take(&mut self, now: f32) -> Option<WallMeshes> {
+    /// The bricks to draw now, or `None` when nothing changed since the last call.
+    fn take(&mut self, now: f32) -> Option<WallBricks> {
         self.dying.retain(|(_, d)| now - d < SHRINK_S);
         let anim = self.animating(now);
-        let reset = !self.started;
-        if !self.dirty && !anim && !reset {
+        if !self.dirty && !anim {
             return None;
         }
-        self.started = true;
-        self.warm_cache();
-        // Bricks in motion are meshed at their growth every frame; settled bricks not yet in their chunk ride in
-        // the live mesh from the cache until enough have gathered (or nothing moves), then the chunk is rebuilt
-        // once from the cache.
-        let mut moving = Vec::new();
-        let mut fresh: BTreeMap<u32, Vec<BrickKey>> = BTreeMap::new();
+        // Bricks in motion go to the live buffer at their growth every frame; settled bricks not yet in the settled
+        // buffer ride along until enough have gathered (or nothing moves), then the settled buffer is rewritten.
+        let mut live = Vec::new();
+        let mut fresh = Vec::new();
         for (k, l) in &self.alive {
             if self.moving(l, now) {
-                moving.push((*k, self.grow(l, now)));
-            } else if !self.static_keys.get(&k.0).is_some_and(|s| s.contains(k)) {
-                fresh.entry(k.0).or_default().push(*k);
+                live.push(l.inst.grown(self.grow(l, now)));
+            } else if !self.static_keys.contains(k) {
+                fresh.push(l.inst);
             }
         }
-        // Chunks whose wall went entirely are removed.
-        let alive_seeds: BTreeSet<u32> = self.alive.keys().map(|k| k.0).collect();
-        let gone: Vec<u32> = self.static_keys.keys().filter(|s| !alive_seeds.contains(s)).copied().collect();
-        let mut chunks = Vec::new();
-        for seed in gone {
-            self.static_keys.remove(&seed);
-            self.static_dirty.remove(&seed);
-            chunks.push((seed, MeshData::default()));
+        let mut settled = None;
+        if self.static_dirty || fresh.len() > STATIC_BATCH || (live.is_empty() && !fresh.is_empty()) {
+            let keys: Vec<BrickKey> =
+                self.alive.iter().filter(|(_, l)| !self.moving(l, now)).map(|(k, _)| *k).collect();
+            settled = Some(keys.iter().map(|k| self.alive[k].inst).collect());
+            self.static_keys = keys.into_iter().collect();
+            self.static_dirty = false;
+            fresh.clear();
         }
-        let rebuild: Vec<u32> = alive_seeds
-            .iter()
-            .copied()
-            .filter(|s| {
-                let n = fresh.get(s).map_or(0, Vec::len);
-                self.static_dirty.contains(s) || n > STATIC_BATCH || (moving.is_empty() && n > 0)
-            })
-            .collect();
-        for seed in rebuild {
-            let keys: Vec<BrickKey> = self
-                .alive
-                .range(chunk_range(seed))
-                .filter(|(_, l)| !self.moving(l, now))
-                .map(|(k, _)| *k)
-                .collect();
-            let mut m = MeshData::default();
-            for &k in &keys {
-                m.append(&self.grown(k).mesh);
-            }
-            self.static_keys.insert(seed, keys.into_iter().collect());
-            self.static_dirty.remove(&seed);
-            fresh.remove(&seed);
-            chunks.push((seed, m));
-        }
-        let mut live = MeshData::default();
-        for (k, g) in moving {
-            let b = self.grown(k);
-            append_grown(&b.mesh, b.pivot, g, &mut live);
-        }
-        for k in fresh.into_values().flatten() {
-            live.append(&self.grown(k).mesh);
-        }
-        for (b, d) in &self.dying {
+        live.extend(fresh);
+        for (inst, d) in &self.dying {
             let t = ((now - d) / SHRINK_S).clamp(0.0, 1.0);
-            append_grown(&b.mesh, b.pivot, 1.0 - t * t * (3.0 - 2.0 * t), &mut live);
+            live.push(inst.grown(1.0 - t * t * (3.0 - 2.0 * t)));
         }
         self.dirty = anim;
-        Some(WallMeshes { reset, chunks, live })
+        Some(WallBricks { settled, live })
     }
 }
 
@@ -846,8 +767,8 @@ impl Sculptor {
         now
     }
 
-    /// Wall meshes to upload (changed static chunks, live mesh), or `None` when nothing changed.
-    pub fn take_walls(&mut self) -> Option<WallMeshes> {
+    /// Brick instances to upload (settled when they changed, live), or `None` when nothing changed.
+    pub fn take_walls(&mut self) -> Option<WallBricks> {
         self.wall_view.take(self.clock)
     }
 

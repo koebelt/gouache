@@ -1977,11 +1977,10 @@ mod tests {
         assert!((len(&s.doc.walls[0]) - 8.0).abs() < 0.3, "{}", len(&s.doc.walls[0]));
         // New bricks are moving; once settled everything is in the static mesh.
         let w = s.take_walls().expect("bricks spring in");
-        assert!(!w.live.indices.is_empty());
+        assert!(!w.live.is_empty());
         s.tick(3.0);
         let w = s.take_walls().expect("last frame of the animation");
-        assert!(!w.reset && w.live.indices.is_empty());
-        assert!(w.chunks.len() == 1 && !w.chunks[0].1.indices.is_empty(), "the wall settles into its chunk");
+        assert!(w.live.is_empty() && w.settled.is_some_and(|b| !b.is_empty()), "the wall settles");
         assert!(s.take_walls().is_none(), "nothing to upload once still");
         // Starting at its end continues the same wall.
         draw_wall(&mut s, Vec2::new(2.2, 0.0), Vec2::new(6.0, 0.0), false);

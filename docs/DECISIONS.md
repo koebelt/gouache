@@ -1916,3 +1916,16 @@ misses mesh in parallel; the live buffer is rewritten in place (grown by half wh
 meshes in parallel (ordered, deterministic). Timings (ignored tests): drawing a 30 m wall take 2.6 → 0.35 ms/frame;
 height drag on one of eight 30 m walls sync 3.6 → 0.8 ms and take 10.8 → 2.1 ms per frame, upload one ~5 MB chunk
 instead of ~40 MB.
+**Amendment 16 (2026-11-25, user: "do the instanced shared brick mesh too; the bricks have been simplified too much,
+it shows"):** am. 15's shared per-part normals are reverted (one flat normal per facet again; the per-point memo stays:
+a 10 m wall meshes in ~2.2 ms instead of 3.7). Bricks are drawn instanced (clean room BRICK_SHAPE §2-5):
+`block_library()` holds 32 hand-cut blocks (164 triangles: block + mortar box) whose points are stored as
+`k * half + d` (extracted by cutting each block at two sizes with the same chamfers), so chamfers keep their size on
+any brick; `BrickInstance` (22 × vec4 = 352 B: frame, size, taper, shear, arch clip, colour, seed, bulge and
+corner-nudge corners, pivot, growth) is all a brick costs on the GPU (was ~17 KB of mesh). `bricks.wgsl` picks a
+variant and mirroring by seed and rebuilds each triangle like `brick_mesh` (all three corners for the flat normal;
+winding fixed per facet), with exact WGSL ports of the Rust hashes and `fbm2` for the mottling; shadow pass
+position only. G-buffer cost equal to the meshed walls (1.27-1.31 ms vs 1.26 on g7_wall). The GI volume voxelises a
+box per brick. Editor: no meshing at all — the settled buffer is rewritten when a brick changes, moving/dying bricks
+go to a live buffer with their growth (drawing take 0.01 ms/frame, height drag among eight walls 0.30 ms). The CPU
+mesher (`brick_mesh`, `wall_mesh`) stays as the reference the library is cut from. Next: far-LOD SDF march (§7).

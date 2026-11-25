@@ -152,3 +152,15 @@ over a path and a slope, and a straight 1 m wall); bookmarks `g7_wall`, `g7_wall
 - Layers independent at the top and ends (user): each layer cuts its own merlon blocks over the shared merlon
   stretches (pattern sampled from layer 0's crown lattice at each block's centre), and at a free toothed end each
   extra layer stops up to a third of a block earlier or later. docs/shots/g7/iter15_thick_end.png.
+- Instanced bricks (ADR-097 am. 16; clean room BRICK_SHAPE §2-5). Before it (user: "the bricks have been simplified
+  too much, it shows"): am. 15 had shaded each face fan and chamfer quad with one averaged normal, which softened
+  the hand-cut facets; reverted, every facet is flat-shaded again. Now every brick is an instance of a shared
+  library of 32 hand-cut blocks × 8 mirrorings, rebuilt per facet in `bricks.wgsl` exactly as the CPU mesher does
+  (nudged corners, wedge, shear, arch clip, joint-leaning normals, bulge, mottling). Full-resolution crops,
+  meshed vs instanced: docs/shots/g7/iter16_face_meshed.png / iter16_face_instanced.png, iter16_arch_meshed.png /
+  iter16_arch_instanced.png. Golden vs the meshed bricks: mean ΔE 0.19-0.85 on five G7 bookmarks (each brick's
+  chamfer pattern now comes from the library, not its own seed). Differences: (1) individual chamfer/chip patterns
+  differ brick by brick (same statistics); (2) GI volume uses a box per brick (bounce colour unchanged to the eye);
+  (3) small bricks scale their cuts down (≤ 0.4 × the smallest half-size) instead of capping each chamfer;
+  (4) growing bricks keep their colours while they spring in; (5) none seen in the arch ring, crown or joints.
+

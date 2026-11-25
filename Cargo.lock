@@ -1343,6 +1343,7 @@ dependencies = [
 name = "gouache_buildings"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "glam 0.34.3",
  "gouache_math",
  "gouache_procgen",
@@ -1431,6 +1432,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "glam 0.34.3",
+ "gouache_buildings",
  "gouache_math",
  "gouache_procgen",
  "gouache_world",

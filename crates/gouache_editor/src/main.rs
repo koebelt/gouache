@@ -766,14 +766,10 @@ impl Running {
             self.trees_growing = growing;
             changed = true;
         }
-        // Walls (G7): settled chunks (one per wall) when they change, the moving bricks every frame while anything
-        // moves.
+        // Walls (G7): the settled bricks when they change, the moving bricks every frame while anything moves.
         if let Some(w) = self.sculptor.take_walls() {
-            if w.reset {
-                self.renderer.clear_walls();
-            }
-            for (id, m) in &w.chunks {
-                self.renderer.set_wall_chunk(&self.ctx, *id, m);
+            if let Some(b) = &w.settled {
+                self.renderer.set_walls(&self.ctx, b);
             }
             self.renderer.set_walls_live(&self.ctx, &w.live);
             changed = true;
