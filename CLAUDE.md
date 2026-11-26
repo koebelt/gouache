@@ -74,6 +74,20 @@ Frame graph: sky SH → sun shadow map (PCSS) → G-buffer → GI probes (SDF ra
 half-res geometry + GTAO → SSGI (half-res screen march → SDF fallback, temporal, à-trous) → deferred lighting
 → water (forward, + half-res reflections) → TAA → shadow-aware exposure → bloom → AgX tonemap. Reversed-Z (view depth = near/depth), Y up, north = −Z. `Frame` uniform in `common.wgsl` must mirror `FrameUniforms` in `frame.rs` exactly.
 
+## Performance pass (every gate)
+Target: **120 fps fullscreen (3024×1964) on the M5 Pro, heavy scene, p95 wall ≤ 8.33 ms**, Balanced preset at its base
+scale with dynamic resolution pinned; also while editing with the tools. Less is unacceptable.
+- **When:** every time a gate's work is done, *before* tagging it (and before stopping at a USER STOP gate), run the
+  `perf-optimizer` subagent (`.claude/agents/perf-optimizer.md`). Also run it mid-gate whenever a bench or the editor
+  shows a frame over 8.33 ms or a > 10 % regression vs the last entry in `docs/BENCH.md`.
+- The gate is not complete until the pass is done and its result recorded in `docs/BENCH.md`; a missed target goes to
+  the top of `docs/PROGRESS.md` → Next.
+- **No visual change** from optimisation, proven by `gouache_cli golden` before/after. Only LODs/culling/amortisation
+  that are invisible at their switch point are allowed (side-by-side + ADR). Any technical rework (threads, algorithms,
+  data layout, rewrites) is fine as long as the output is unchanged.
+- Heavy scene: `scenes/perf_heavy.json` + `bookmarks/perf_heavy_*.json`, every shipped feature at production density,
+  extended each gate, never trimmed.
+
 ## Hard rules
 - Never claim something "looks good" without a saved side-by-side vs a reference; open and look at it.
   Record top-5 differences in `docs/LOOKDEV.md` every match iteration; run the critic sub-agent (§11.3).
