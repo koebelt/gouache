@@ -207,7 +207,7 @@ struct GroundProfile {
 impl GroundProfile {
     /// Samples every `GROUND_STEP` from the start of the run (the last one at or just past the end, continued
     /// straight): the samples, and so the courses, stay where they are while the wall's end is drawn on.
-    fn new(curve: &CatmullRom, len: f32, ground: &dyn Fn(f32, f32) -> f32) -> Self {
+    fn new(curve: &CatmullRom, len: f32, ground: &(dyn Fn(f32, f32) -> f32 + Sync)) -> Self {
         let n = (len / GROUND_STEP).ceil() as usize + 1;
         let step = GROUND_STEP;
         let raw: Vec<f32> = (0..n)
@@ -334,7 +334,7 @@ impl Run {
 /// shorter than a brick). The path is cut into runs at its corners; at each corner the courses interlock: on
 /// alternate courses one run passes through the corner (its end stone shows on both faces) and the other butts
 /// against it.
-pub fn wall_bricks(wall: &WallIntent, ground: &dyn Fn(f32, f32) -> f32) -> Option<Vec<Brick>> {
+pub fn wall_bricks(wall: &WallIntent, ground: &(dyn Fn(f32, f32) -> f32 + Sync)) -> Option<Vec<Brick>> {
     wall_bricks_on(wall, ground, &|_, _| 0.0)
 }
 
@@ -343,41 +343,106 @@ pub fn wall_bricks(wall: &WallIntent, ground: &dyn Fn(f32, f32) -> f32) -> Optio
 /// tall enough, a plain gap otherwise (clean room BUILDING_SYSTEM §7-9: the path raster is sampled along walls).
 pub fn wall_bricks_on(
     wall: &WallIntent,
-    ground: &dyn Fn(f32, f32) -> f32,
-    path: &dyn Fn(f32, f32) -> f32,
+    ground: &(dyn Fn(f32, f32) -> f32 + Sync),
+    path: &(dyn Fn(f32, f32) -> f32 + Sync),
 ) -> Option<Vec<Brick>> {
+    let runs = wall_runs(wall, ground, path)?;
+    let laid: Vec<Vec<Brick>> = runs.par_iter().map(|r| r.lay(wall)).collect();
+    Some(laid.concat())
+}
+
+/// One run of a wall (corner to corner) ready to lay: what its bricks depend on — the wall's seed, height and
+/// thickness, the run's points, place along the wall and place among the runs, the ground sampled under it and the
+/// openings the paths cut into it — so a run whose `RunPrep` is unchanged keeps its bricks
+/// ([`RunPrep::same_bricks`]). Cheap next to laying it.
+pub struct RunPrep {
+    /// Index among the wall's runs, and whether it is the last (its ends: free or a corner, and the corner parity).
+    pub index: usize,
+    last: bool,
+    seed: u32,
+    height: f32,
+    thick: f32,
+    points: Vec<[f32; 2]>,
+    run: Run,
+    openings: Vec<Opening>,
+}
+
+impl RunPrep {
+    /// Which run this is: (wall seed, index among its runs, start along the wall as bits). Pieces cut from one wall
+    /// share its seed but start elsewhere.
+    pub fn key(&self) -> (u32, usize, u32) {
+        (self.seed, self.index, self.run.u0.to_bits())
+    }
+
+    /// Whether laying this run gives exactly the bricks `o` gave.
+    pub fn same_bricks(&self, o: &Self) -> bool {
+        let op = |a: &Opening, b: &Opening| {
+            a.c.to_bits() == b.c.to_bits() && a.hw.to_bits() == b.hw.to_bits() && a.arch == b.arch
+        };
+        self.index == o.index
+            && self.last == o.last
+            && self.seed == o.seed
+            && self.height.to_bits() == o.height.to_bits()
+            && self.thick.to_bits() == o.thick.to_bits()
+            && self.run.u0.to_bits() == o.run.u0.to_bits()
+            && self.points == o.points
+            && self.run.profile.raw == o.run.profile.raw
+            && self.openings.len() == o.openings.len()
+            && self.openings.iter().zip(&o.openings).all(|(a, b)| op(a, b))
+    }
+
+    /// Lay the run (its arch rings included).
+    pub fn lay(&self, wall: &WallIntent) -> Vec<Brick> {
+        let mut bricks = Vec::new();
+        let ys = course_heights(self.height, self.seed);
+        let r = self.index;
+        let start = if r == 0 { RunEnd::Free } else { RunEnd::Corner(r) };
+        let end = if self.last { RunEnd::Free } else { RunEnd::Corner(r + 1) };
+        lay_run(&mut bricks, wall, &self.run, (start, end), &ys, self.thick, &self.openings);
+        for (j, o) in self.openings.iter().enumerate() {
+            arch_stones(&mut bricks, wall, &self.run, o, self.thick, 900 + (r as u32) * 16 + j as u32);
+        }
+        bricks
+    }
+}
+
+/// The runs of `wall` on the ground and paths (in parallel). `None` for a degenerate path (fewer than two points or
+/// shorter than a brick).
+pub fn wall_runs(
+    wall: &WallIntent,
+    ground: &(dyn Fn(f32, f32) -> f32 + Sync),
+    path: &(dyn Fn(f32, f32) -> f32 + Sync),
+) -> Option<Vec<RunPrep>> {
     if wall.path.len() < 2 {
         return None;
     }
     let seed = wall.seed;
     let height = wall.height.clamp(COURSE_H * 2.0, 12.0);
     let thick = wall.thickness.clamp(0.15, 2.0);
-    let ys = course_heights(height, seed);
     let starts = run_starts(&wall.path, wall.s0);
     let total: f32 = wall.path.windows(2).map(|q| (q[1][0] - q[0][0]).hypot(q[1][1] - q[0][1])).sum();
     if total < BRICK_L * 0.6 || !total.is_finite() {
         return None;
     }
-    let mut bricks = Vec::new();
     let last = starts.len() - 1;
-    for (r, &(i0, i1, u0)) in starts.iter().enumerate() {
-        let pts: Vec<Vec3> = wall.path[i0..=i1].iter().map(|p| Vec3::new(p[0], 0.0, p[1])).collect();
-        let Some(curve) = CatmullRom::new(&pts) else { continue };
-        let len = curve.length();
-        if len < 1e-3 || !len.is_finite() {
-            continue;
-        }
-        let profile = GroundProfile::new(&curve, len, ground);
-        let run = Run { curve, len, profile, u0 };
-        let start = if r == 0 { RunEnd::Free } else { RunEnd::Corner(r) };
-        let end = if r == last { RunEnd::Free } else { RunEnd::Corner(r + 1) };
-        let openings = find_openings(&run, path, height);
-        lay_run(&mut bricks, wall, &run, (start, end), &ys, thick, &openings);
-        for (j, o) in openings.iter().enumerate() {
-            arch_stones(&mut bricks, wall, &run, o, thick, 900 + (r as u32) * 16 + j as u32);
-        }
-    }
-    Some(bricks)
+    let runs: Vec<Option<RunPrep>> = starts
+        .par_iter()
+        .enumerate()
+        .map(|(r, &(i0, i1, u0))| {
+            let points = wall.path[i0..=i1].to_vec();
+            let pts: Vec<Vec3> = points.iter().map(|p| Vec3::new(p[0], 0.0, p[1])).collect();
+            let curve = CatmullRom::new(&pts)?;
+            let len = curve.length();
+            if len < 1e-3 || !len.is_finite() {
+                return None;
+            }
+            let profile = GroundProfile::new(&curve, len, ground);
+            let run = Run { curve, len, profile, u0 };
+            let openings = find_openings(&run, path, height);
+            Some(RunPrep { index: r, last: r == last, seed, height, thick, points, run, openings })
+        })
+        .collect();
+    Some(runs.into_iter().flatten().collect())
 }
 
 /// Lay one run's courses and crown.
@@ -468,6 +533,10 @@ fn lay_run(
                 if b - a < 0.05 {
                     continue;
                 }
+                // An inner layer of a thick wall is boxed in under the top course: neither face, nor the top
+                // (the course above), nor the bottom shows; only its open ends (wall ends, jambs, corners passed
+                // through) and bricks reaching over an arch do. The rest is never laid.
+                let inner = l > 0 && l + 1 < nl && !crown && k + 1 < top_course;
                 for (i, ua, ub) in course_spans(sl, k as u32, a, b, min_len) {
                     let h = hk(sl, k as u32, i, 0xb1c ^ l as u32);
                     // Crenellations: merlons one or two bricks wide with one-brick gaps, the pattern shifting.
@@ -508,6 +577,10 @@ fn lay_run(
                         if skip {
                             continue;
                         }
+                    }
+                    let (at_a, at_b) = (ua <= a + 1e-4, ub >= b - 1e-4);
+                    if inner && arch.is_none() && !(at_a && open_a) && !(at_b && open_b) {
+                        continue;
                     }
                     let (sa, sb) = (ua - run.u0, ub - run.u0);
                     let sm = 0.5 * (sa + sb);
@@ -577,7 +650,6 @@ fn lay_run(
                     // inside the brick's rounded edge (a square mortar corner would poke through the bevel). End bricks
                     // of a course reach up and down only to the middle of the joint (the toothed end is open there).
                     // Merlons have none: they rest on the top course.
-                    let (at_a, at_b) = (ua <= a + 1e-4, ub >= b - 1e-4);
                     let end = (at_a && open_a) || (at_b && open_b);
                     let reach = 0.5 * GAP + if end { 0.004 } else { 0.02 };
                     let joint = 0.5 * (ub - ua) - half.x + 0.02;
@@ -673,7 +745,7 @@ struct Opening {
 /// openings: each a little wider than the path (half-width 0.45-1.6 m), an arch in walls of 1.1 m or more (crown
 /// 0.3 m under the wall top, round head of about the half-width), a gap in lower walls. Openings too close to a run
 /// end are skipped.
-fn find_openings(run: &Run, path: &dyn Fn(f32, f32) -> f32, height: f32) -> Vec<Opening> {
+fn find_openings(run: &Run, path: &(dyn Fn(f32, f32) -> f32 + Sync), height: f32) -> Vec<Opening> {
     let step = 0.1;
     let n = (run.len / step) as usize;
     let mut spans: Vec<(f32, f32)> = Vec::new();
@@ -1078,6 +1150,8 @@ impl PointMemo {
 pub const BLOCK_VARIANTS: u32 = 32;
 /// Triangles per variant: the block's 152 and the mortar box's 12.
 pub const BLOCK_TRIS: u32 = 164;
+/// After the variants: a plain box (12 triangles, flag 4), the far level of detail.
+pub const BOX_TRIS: u32 = 12;
 /// Half-size the library blocks are cut for (a typical brick).
 const LIB_HALF: [f32; 3] = [0.165, 0.125, 0.21];
 /// Deepest cut in a block (a chipped corner): smaller bricks scale their cuts down to stay a block.
@@ -1096,9 +1170,10 @@ pub struct BlockTri {
     pub dir: [f32; 4],
 }
 
-/// The shared block library: `BLOCK_VARIANTS` × `BLOCK_TRIS` triangles (variant-major).
+/// The shared block library: `BLOCK_VARIANTS` × `BLOCK_TRIS` triangles (variant-major), then the far box
+/// (`BOX_TRIS`).
 pub fn block_library() -> Vec<BlockTri> {
-    let mut out = Vec::with_capacity((BLOCK_VARIANTS * BLOCK_TRIS) as usize);
+    let mut out = Vec::with_capacity((BLOCK_VARIANTS * BLOCK_TRIS + BOX_TRIS) as usize);
     for v in 0..BLOCK_VARIANTS {
         let a = BlockShape::from_seed(hash_u32(v.wrapping_mul(0x9e37_79b9) ^ 0xb10c), LIB_HALF);
         // Points are linear in the half-size at fixed chamfer widths: two sizes give k and d.
@@ -1121,6 +1196,12 @@ pub fn block_library() -> Vec<BlockTri> {
             for [i, j, k] in [[0, 1, 2], [0, 2, 3]] {
                 out.push(BlockTri { k: [q[i], q[j], q[k]], d: [[0.0; 4]; 3], dir: [n.x, n.y, n.z, 2.0] });
             }
+        }
+    }
+    for (n, u, w) in MORTAR_FACES {
+        let q = MORTAR_QUAD.map(|(su, sw)| (n + u * su + w * sw).extend(0.0).to_array());
+        for [i, j, k] in [[0, 1, 2], [0, 2, 3]] {
+            out.push(BlockTri { k: [q[i], q[j], q[k]], d: [[0.0; 4]; 3], dir: [n.x, n.y, n.z, 4.0] });
         }
     }
     out
@@ -1207,10 +1288,12 @@ pub fn brick_proxy(b: &Brick, out: &mut MeshData) {
 /// Every brick of `walls` (opening where the path raster crosses them).
 pub fn walls_bricks(
     walls: &[WallIntent],
-    ground: &dyn Fn(f32, f32) -> f32,
-    path: &dyn Fn(f32, f32) -> f32,
+    ground: &(dyn Fn(f32, f32) -> f32 + Sync),
+    path: &(dyn Fn(f32, f32) -> f32 + Sync),
 ) -> Vec<Brick> {
-    walls.iter().flat_map(|w| wall_bricks_on(w, ground, path).unwrap_or_default()).collect()
+    let per: Vec<Vec<Brick>> =
+        walls.par_iter().map(|w| wall_bricks_on(w, ground, path).unwrap_or_default()).collect();
+    per.concat()
 }
 
 /// Append brick `b` to `out`, scaled by `grow` (0..~1.1) about the middle of its bottom face (spring-in).
@@ -1379,19 +1462,17 @@ fn bricks_mesh(bricks: &[Brick]) -> MeshData {
 }
 
 /// The whole wall as one mesh (every brick fully grown); empty for a degenerate path.
-pub fn wall_mesh(wall: &WallIntent, ground: &dyn Fn(f32, f32) -> f32) -> MeshData {
+pub fn wall_mesh(wall: &WallIntent, ground: &(dyn Fn(f32, f32) -> f32 + Sync)) -> MeshData {
     bricks_mesh(&wall_bricks(wall, ground).unwrap_or_default())
 }
 
 /// Walls of a scene in one mesh, opening where the path raster `path(x, z)` crosses them.
 pub fn walls_mesh(
     walls: &[WallIntent],
-    ground: &dyn Fn(f32, f32) -> f32,
-    path: &dyn Fn(f32, f32) -> f32,
+    ground: &(dyn Fn(f32, f32) -> f32 + Sync),
+    path: &(dyn Fn(f32, f32) -> f32 + Sync),
 ) -> MeshData {
-    let bricks: Vec<Brick> =
-        walls.iter().flat_map(|w| wall_bricks_on(w, ground, path).unwrap_or_default()).collect();
-    bricks_mesh(&bricks)
+    bricks_mesh(&walls_bricks(walls, ground, path))
 }
 
 #[cfg(test)]
@@ -1648,7 +1729,7 @@ mod tests {
     #[test]
     fn the_block_library_rebuilds_its_blocks_at_any_size() {
         let lib = block_library();
-        assert_eq!(lib.len(), (BLOCK_VARIANTS * BLOCK_TRIS) as usize);
+        assert_eq!(lib.len(), (BLOCK_VARIANTS * BLOCK_TRIS + BOX_TRIS) as usize);
         assert_eq!(std::mem::size_of::<BrickInstance>(), INSTANCE_ROWS * 16);
         // k * half + d reproduces the block cut at another half-size with the same chamfers.
         let half = [0.2, 0.11, 0.3];

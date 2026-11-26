@@ -272,7 +272,7 @@ fn upload_world(ctx: &GpuContext, renderer: &mut Renderer, doc: &SceneDoc) -> go
     renderer.set_scene(ctx, &built.meshes, &vol);
     renderer.set_trees(ctx, &built.trees);
     renderer.set_boulders(ctx, &built.boulders());
-    renderer.set_walls(ctx, &built.walls);
+    renderer.set_walls(ctx, &built.walls, 0);
     if let Some(rect) = gouache_buildings::scene_build::rock_rect(doc, &hf) {
         let mask = hf.rock_grid(&doc.terrain.rocks);
         renderer.set_rocks(ctx, rect, (hf.origin, hf.cell, hf.n as u32), &hf.h, &mask);
@@ -766,12 +766,13 @@ impl Running {
             self.trees_growing = growing;
             changed = true;
         }
-        // Walls (G7): the settled bricks when they change, the moving bricks every frame while anything moves.
+        // Walls (G7): only the brick slots that changed (every slot when the buffer is new or out of room).
         if let Some(w) = self.sculptor.take_walls() {
-            if let Some(b) = &w.settled {
-                self.renderer.set_walls(&self.ctx, b);
+            let fits = w.full.is_none() && self.renderer.update_walls(&self.ctx, &w.ranges, w.count);
+            if !fits {
+                let (all, cap) = w.full.unwrap_or_else(|| self.sculptor.wall_slots());
+                self.renderer.set_walls(&self.ctx, &all, cap);
             }
-            self.renderer.set_walls_live(&self.ctx, &w.live);
             changed = true;
         }
         // Placed rocks and cliff boulders (ADR-089): re-placed live while a rock is moved or resized.

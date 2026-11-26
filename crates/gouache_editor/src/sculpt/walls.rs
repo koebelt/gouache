@@ -5,16 +5,18 @@
 //! lattice index): new bricks spring up out of the course below, bottom courses first; removed bricks shrink away;
 //! bricks that stay simply follow. One mechanism animates drawing, erasing and history.
 //!
-//! The renderer draws bricks as instances of a shared block library (ADR-097 am. 16): settled bricks in one buffer
-//! (rewritten when one of them changes, or enough new ones settled), bricks in motion and dying bricks in a small
-//! live buffer rewritten every frame with their growth. Walls that did not change keep their laid bricks, and each
-//! brick's instance is computed once. A long drag, or dragging one wall's height among many, stays cheap.
+//! The renderer draws bricks as instances of a shared block library (ADR-097 am. 16-17), one slot per brick in one
+//! GPU buffer mirrored here: a new brick takes a free slot, a removed one frees it (growth 0: culled), and only
+//! the slots that changed are uploaded. Bricks springing in or shrinking away rewrite their own slot every frame
+//! (tracked in a small set, so a still scene costs nothing however many bricks it has). Walls that did not change
+//! keep their laid bricks, and each brick's instance is computed once (in parallel).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use glam::Vec2;
-use gouache_buildings::brick_wall::{Brick, BrickInstance, brick_instance, wall_bricks_on};
+use gouache_buildings::brick_wall::{Brick, BrickInstance, RunPrep, brick_instance, wall_runs};
 use gouache_world::WallIntent;
+use rayon::prelude::*;
 
 use super::{DirtyRect, Edit, Sculptor};
 
@@ -29,17 +31,16 @@ const COURSE_DELAY: f32 = 0.035;
 const SPRING_RATE: f32 = 3.6;
 /// Course delay cap (arch stones carry course keys from 900 and must not wait for them).
 const MAX_DELAY_COURSES: u32 = 12;
-/// Settled bricks gathered in the live buffer before the settled buffer is rewritten.
-const STATIC_BATCH: usize = 96;
-/// Bricks closer than this (m; a tenth of a joint) count as unchanged: they keep their instance, and the settled
-/// buffer is not rewritten. Re-laying a wall while its end is drawn moves the rest by curve noise of a few tenths
-/// of a millimetre.
+/// Bricks closer than this (m; a tenth of a joint) count as unchanged: they keep their instance and slot.
+/// Re-laying a wall while its end is drawn moves the rest by curve noise of a few tenths of a millimetre.
 const SAME_BRICK: f32 = 5e-4;
 /// Shrink-out time of a removed brick (s).
 const SHRINK_S: f32 = 0.22;
+/// Dirty slots closer than this are uploaded as one range.
+const RANGE_GAP: u32 = 16;
 
 /// A scalar field over the ground plane (height, path raster).
-type Field<'a> = &'a dyn Fn(f32, f32) -> f32;
+type Field<'a> = &'a (dyn Fn(f32, f32) -> f32 + Sync);
 
 /// Key of a brick across re-lays: (wall seed, course, lattice index). Pieces cut from a wall share its seed but not
 /// its lattice positions, so keys stay unique.
@@ -56,28 +57,36 @@ struct Laid {
     /// Its instance (fully grown).
     inst: BrickInstance,
     born: f32,
+    slot: u32,
 }
 
-/// Brick instances to upload: the settled bricks (when they changed) and the bricks in motion.
+/// Brick slots to upload.
 pub struct WallBricks {
-    pub settled: Option<Vec<BrickInstance>>,
-    pub live: Vec<BrickInstance>,
+    /// Every slot and the room to make (a new buffer: the first upload, or more slots than it holds).
+    pub full: Option<(Vec<BrickInstance>, usize)>,
+    /// Changed slots otherwise: (first slot, instances).
+    pub ranges: Vec<(u32, Vec<BrickInstance>)>,
+    /// Slots in use.
+    pub count: u32,
 }
 
 /// The bricks on screen and their animation state.
 #[derive(Default)]
 pub struct WallView {
     alive: BTreeMap<BrickKey, Laid>,
-    /// Removed bricks shrinking away (instance, when they went).
-    dying: Vec<(BrickInstance, f32)>,
-    /// Bricks in the settled buffer (settled when it was last written).
-    static_keys: BTreeSet<BrickKey>,
-    /// The settled buffer must be rewritten.
-    static_dirty: bool,
-    /// Something changed since the last upload.
-    dirty: bool,
-    /// Each wall's bricks as last laid (on the current ground and paths): a wall that did not change keeps them.
-    laid: Vec<(WallIntent, Vec<Brick>)>,
+    /// Alive bricks still springing in.
+    moving: BTreeSet<BrickKey>,
+    /// Removed bricks shrinking away (instance, when they went, slot).
+    dying: Vec<(BrickInstance, f32, u32)>,
+    /// The GPU buffer's slots (a free slot has growth 0), free slots, slots changed since the last upload.
+    slots: Vec<BrickInstance>,
+    free: Vec<u32>,
+    dirty: BTreeSet<u32>,
+    /// Slots the GPU buffer has room for (0: not made yet).
+    cap: usize,
+    /// Every run's bricks as last laid, by `RunPrep::key`: a run whose inputs (points, ground under it, openings)
+    /// did not change keeps them, whatever else was edited.
+    runs: BTreeMap<(u32, usize, u32), (RunPrep, Vec<Brick>)>,
 }
 
 /// Spring with a small overshoot (0 → 1 over about half a second at `SPRING_RATE`).
@@ -86,132 +95,183 @@ fn spring(t: f32) -> f32 {
 }
 
 impl WallView {
-    fn grow(&self, l: &Laid, now: f32) -> f32 {
-        if now - l.born >= 1.6 / SPRING_RATE { 1.0 } else { spring(now - l.born) }
+    fn settled(born: f32, now: f32) -> bool {
+        now - born >= 1.6 / SPRING_RATE
     }
 
-    fn moving(&self, l: &Laid, now: f32) -> bool {
-        now - l.born < 1.6 / SPRING_RATE
+    fn grow(born: f32, now: f32) -> f32 {
+        if Self::settled(born, now) { 1.0 } else { spring(now - born) }
     }
 
-    /// Re-lay from `walls`: new keys spring in from `now` (`animate`), missing keys shrink away. Walls equal to one
-    /// already laid keep its bricks unless `ground_changed` (the ground or the path raster moved under them).
+    fn put(&mut self, slot: u32, inst: BrickInstance) {
+        self.slots[slot as usize] = inst;
+        self.dirty.insert(slot);
+    }
+
+    fn alloc(&mut self, inst: BrickInstance) -> u32 {
+        let slot = self.free.pop().unwrap_or_else(|| {
+            self.slots.push(BrickInstance::default());
+            (self.slots.len() - 1) as u32
+        });
+        self.put(slot, inst);
+        slot
+    }
+
+    fn release(&mut self, slot: u32) {
+        self.put(slot, BrickInstance::default());
+        self.free.push(slot);
+    }
+
+    /// Re-lay from `walls` on the ground and paths: only runs whose inputs changed are laid again (in parallel); new
+    /// keys spring in from `now` (`animate`), missing keys shrink away.
     fn sync(
         &mut self,
         walls: &[WallIntent],
         (ground, path): (Field<'_>, Field<'_>),
         now: f32,
-        (animate, ground_changed): (bool, bool),
+        animate: bool,
     ) {
-        let mut old = std::mem::take(&mut self.laid);
-        if ground_changed {
-            old.clear();
+        let preps: Vec<(usize, RunPrep)> = walls
+            .par_iter()
+            .enumerate()
+            .flat_map_iter(|(i, w)| {
+                wall_runs(w, ground, path).unwrap_or_default().into_iter().map(move |r| (i, r))
+            })
+            .collect();
+        let mut old = std::mem::take(&mut self.runs);
+        let mut keep = Vec::new();
+        let mut redo = Vec::new();
+        for (i, r) in preps {
+            match old.remove(&r.key()) {
+                Some((o, b)) if o.same_bricks(&r) => keep.push((r, b)),
+                _ => redo.push((i, r)),
+            }
         }
-        // Seeds whose bricks may differ: walls laid anew, and walls that went.
-        let mut changed = BTreeSet::new();
-        for w in walls {
-            let bricks = match old.iter().position(|(o, _)| o == w) {
-                Some(i) => old.swap_remove(i).1,
-                None => {
-                    changed.insert(w.seed);
-                    wall_bricks_on(w, ground, path).unwrap_or_default()
-                }
-            };
-            self.laid.push((w.clone(), bricks));
-        }
-        changed.extend(old.iter().map(|(w, _)| w.seed));
-        if ground_changed {
-            changed.extend(self.alive.keys().map(|k| k.0));
-        }
+        // Seeds whose bricks may have changed: runs laid anew, runs that went.
+        let mut changed: BTreeSet<u32> = old.keys().map(|k| k.0).collect();
+        changed.extend(redo.iter().map(|(_, r)| r.key().0));
+        let laid: Vec<(RunPrep, Vec<Brick>)> =
+            redo.into_par_iter().map(|(i, r)| (r.lay(&walls[i]), r)).map(|(b, r)| (r, b)).collect();
+        self.runs = keep.into_iter().chain(laid).map(|(r, b)| (r.key(), (r, b))).collect();
         if changed.is_empty() {
             return;
         }
-        // Unchanged seeds keep their alive bricks as they are; changed seeds are re-keyed.
-        let mut next: BTreeMap<BrickKey, (Brick, Option<Laid>)> = BTreeMap::new();
-        for (w, bricks) in &self.laid {
-            if changed.contains(&w.seed) {
+        // New or moved bricks of the changed seeds; their instances in parallel.
+        let mut next: BTreeMap<BrickKey, Brick> = BTreeMap::new();
+        for (&(seed, ..), (_, bricks)) in &self.runs {
+            if changed.contains(&seed) {
                 for b in bricks {
-                    next.insert((w.seed, b.key.0, b.key.1), (*b, None));
+                    next.insert((seed, b.key.0, b.key.1), *b);
                 }
             }
         }
+        let fresh: Vec<(BrickKey, Brick)> = next
+            .iter()
+            .filter(|(k, b)| !self.alive.get(k).is_some_and(|l| l.brick.nearly_eq(b, SAME_BRICK)))
+            .map(|(k, b)| (*k, *b))
+            .collect();
+        let insts: BTreeMap<BrickKey, BrickInstance> =
+            fresh.par_iter().map(|(k, b)| (*k, brick_instance(b))).collect();
+        // Bricks that went.
         for &seed in &changed {
-            let keys: Vec<BrickKey> = self.alive.range(seed_range(seed)).map(|(k, _)| *k).collect();
-            for k in keys {
+            let gone: Vec<BrickKey> = self
+                .alive
+                .range(seed_range(seed))
+                .map(|(k, _)| *k)
+                .filter(|k| !next.contains_key(k))
+                .collect();
+            for k in gone {
                 let Some(l) = self.alive.remove(&k) else { continue };
-                match next.get_mut(&k) {
-                    Some((b, keep)) => {
-                        if l.brick.nearly_eq(b, SAME_BRICK) {
-                            *keep = Some(l);
-                        } else {
-                            *keep = Some(Laid { brick: *b, inst: brick_instance(b), born: l.born });
-                            self.static_dirty |= self.static_keys.contains(&k);
-                        }
-                    }
-                    None => {
-                        if animate {
-                            self.dying.push((l.inst, now));
-                        }
-                        self.static_dirty |= self.static_keys.contains(&k);
-                    }
+                self.moving.remove(&k);
+                if animate {
+                    self.dying.push((l.inst, now, l.slot));
+                } else {
+                    self.release(l.slot);
                 }
             }
         }
-        for (k, (b, keep)) in next {
-            let l = keep.unwrap_or_else(|| Laid {
-                brick: b,
-                inst: brick_instance(&b),
-                // Bottom courses first; arch stones (course keys 900+) right after the wall's courses.
-                born: if animate {
-                    now + COURSE_DELAY * (b.key.0.min(MAX_DELAY_COURSES)) as f32
-                } else {
-                    f32::NEG_INFINITY
-                },
-            });
-            self.alive.insert(k, l);
+        // Bricks that changed or came.
+        for (k, b) in fresh {
+            let inst = insts[&k];
+            match self.alive.get(&k).copied() {
+                Some(l) => {
+                    let g = Self::grow(l.born, now);
+                    self.put(l.slot, inst.grown(g));
+                    self.alive.insert(k, Laid { brick: b, inst, ..l });
+                }
+                None => {
+                    // Bottom courses first; arch stones (course keys 900+) right after the wall's courses.
+                    let born = if animate {
+                        now + COURSE_DELAY * (b.key.0.min(MAX_DELAY_COURSES)) as f32
+                    } else {
+                        f32::NEG_INFINITY
+                    };
+                    let slot = self.alloc(inst.grown(Self::grow(born, now).max(0.0)));
+                    if !Self::settled(born, now) {
+                        self.moving.insert(k);
+                    }
+                    self.alive.insert(k, Laid { brick: b, inst, born, slot });
+                }
+            }
         }
-        self.dirty = true;
+    }
+
+    /// Every slot and the room for them (a new GPU buffer).
+    pub fn slots(&mut self) -> (Vec<BrickInstance>, usize) {
+        self.cap = (self.slots.len() * 3 / 2).max(1024);
+        self.dirty.clear();
+        (self.slots.clone(), self.cap)
+    }
+
+    /// The slots to upload now, or `None` when nothing changed since the last call.
+    fn take(&mut self, now: f32) -> Option<WallBricks> {
+        // Springing in: rewrite each moving brick's slot at its growth; settled ones leave the set.
+        let moving: Vec<BrickKey> = self.moving.iter().copied().collect();
+        for k in moving {
+            let Some(l) = self.alive.get(&k).copied() else {
+                self.moving.remove(&k);
+                continue;
+            };
+            self.put(l.slot, l.inst.grown(Self::grow(l.born, now).max(0.0)));
+            if Self::settled(l.born, now) {
+                self.moving.remove(&k);
+            }
+        }
+        // Shrinking away: rewrite, then free the slot.
+        let dying = std::mem::take(&mut self.dying);
+        for (inst, d, slot) in dying {
+            let t = ((now - d) / SHRINK_S).clamp(0.0, 1.0);
+            if t >= 1.0 {
+                self.release(slot);
+            } else {
+                self.put(slot, inst.grown(1.0 - t * t * (3.0 - 2.0 * t)));
+                self.dying.push((inst, d, slot));
+            }
+        }
+        let count = self.slots.len() as u32;
+        if self.cap == 0 || self.slots.len() > self.cap {
+            return Some(WallBricks { full: Some(self.slots()), ranges: Vec::new(), count });
+        }
+        if self.dirty.is_empty() {
+            return None;
+        }
+        let mut ranges: Vec<(u32, u32)> = Vec::new();
+        for &s in &self.dirty {
+            match ranges.last_mut() {
+                Some((_, end)) if s <= *end + RANGE_GAP => *end = s,
+                _ => ranges.push((s, s)),
+            }
+        }
+        self.dirty.clear();
+        let ranges =
+            ranges.into_iter().map(|(a, b)| (a, self.slots[a as usize..=b as usize].to_vec())).collect();
+        Some(WallBricks { full: None, ranges, count })
     }
 
     /// Whether anything is still moving.
-    fn animating(&self, now: f32) -> bool {
-        !self.dying.is_empty() || self.alive.values().any(|l| self.moving(l, now))
-    }
-
-    /// The bricks to draw now, or `None` when nothing changed since the last call.
-    fn take(&mut self, now: f32) -> Option<WallBricks> {
-        self.dying.retain(|(_, d)| now - d < SHRINK_S);
-        let anim = self.animating(now);
-        if !self.dirty && !anim {
-            return None;
-        }
-        // Bricks in motion go to the live buffer at their growth every frame; settled bricks not yet in the settled
-        // buffer ride along until enough have gathered (or nothing moves), then the settled buffer is rewritten.
-        let mut live = Vec::new();
-        let mut fresh = Vec::new();
-        for (k, l) in &self.alive {
-            if self.moving(l, now) {
-                live.push(l.inst.grown(self.grow(l, now)));
-            } else if !self.static_keys.contains(k) {
-                fresh.push(l.inst);
-            }
-        }
-        let mut settled = None;
-        if self.static_dirty || fresh.len() > STATIC_BATCH || (live.is_empty() && !fresh.is_empty()) {
-            let keys: Vec<BrickKey> =
-                self.alive.iter().filter(|(_, l)| !self.moving(l, now)).map(|(k, _)| *k).collect();
-            settled = Some(keys.iter().map(|k| self.alive[k].inst).collect());
-            self.static_keys = keys.into_iter().collect();
-            self.static_dirty = false;
-            fresh.clear();
-        }
-        live.extend(fresh);
-        for (inst, d) in &self.dying {
-            let t = ((now - d) / SHRINK_S).clamp(0.0, 1.0);
-            live.push(inst.grown(1.0 - t * t * (3.0 - 2.0 * t)));
-        }
-        self.dirty = anim;
-        Some(WallBricks { settled, live })
+    #[cfg(test)]
+    pub(crate) fn animating(&self) -> bool {
+        !self.moving.is_empty() || !self.dying.is_empty()
     }
 }
 
@@ -569,18 +629,14 @@ impl Sculptor {
         }
     }
 
+    /// Re-lay the walls (only the runs whose inputs changed).
     fn walls_sync(&mut self, animate: bool) {
-        self.walls_relay(animate, false);
-    }
-
-    /// Re-lay the walls (only those that changed, unless `ground_changed`).
-    fn walls_relay(&mut self, animate: bool, ground_changed: bool) {
         let hf = &self.hf;
         self.wall_view.sync(
             &self.doc.walls,
             (&|x, z| hf.sample(x, z), &|x, z| hf.path_at(x, z)),
             self.clock,
-            (animate, ground_changed),
+            animate,
         );
     }
 
@@ -588,7 +644,7 @@ impl Sculptor {
     /// now crosses (springing in when `animate`).
     pub(super) fn walls_follow_terrain(&mut self, animate: bool) {
         if !self.doc.walls.is_empty() {
-            self.walls_relay(animate, true);
+            self.walls_sync(animate);
         }
     }
 
@@ -767,9 +823,14 @@ impl Sculptor {
         now
     }
 
-    /// Brick instances to upload (settled when they changed, live), or `None` when nothing changed.
+    /// Brick slots to upload, or `None` when nothing changed.
     pub fn take_walls(&mut self) -> Option<WallBricks> {
         self.wall_view.take(self.clock)
+    }
+
+    /// Every brick slot and the room to make for them (a new GPU buffer).
+    pub fn wall_slots(&mut self) -> (Vec<BrickInstance>, usize) {
+        self.wall_view.slots()
     }
 
     /// Grid rectangle of a world rectangle [x0, z0, x1, z1] (clamped), if it overlaps the terrain.

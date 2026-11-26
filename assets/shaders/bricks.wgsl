@@ -2,7 +2,8 @@
 // library of hand-cut blocks (`gouache_buildings::brick_wall::block_library`), one instance per brick
 // (`BrickInstance`). Each vertex rebuilds its whole triangle as `brick_mesh` does on the CPU: corner nudges, wedge,
 // shear, arch clip; the flat facet normal (leaning into the joints), the bulge, the mottling and the baked
-// darkening. Draw: vertex count = BLOCK_TRIS * 3, instance count = bricks.
+// darkening. Drawn indirectly from the cull pass (bricks_cull.wgsl): near bricks as the hand-cut block
+// (vertex count BLOCK_TRIS * 3) from the front of `list`, far bricks as a plain box (BOX_TRIS * 3) from its back.
 #import "common.wgsl"
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -15,9 +16,13 @@ struct BlockTri {
 @group(0) @binding(1) var<storage, read> block: array<BlockTri>;
 // INSTANCE_ROWS rows per brick; see `BrickInstance`.
 @group(0) @binding(2) var<storage, read> bricks: array<array<vec4<f32>, 22>>;
+// Visible bricks (bricks_cull.wgsl): near from the front, far from the back.
+@group(0) @binding(3) var<storage, read> list: array<u32>;
 
 const BLOCK_VARIANTS: u32 = 32u;
 const BLOCK_TRIS: u32 = 164u;
+// The far box after the variants.
+const BOX_BASE: u32 = BLOCK_VARIANTS * BLOCK_TRIS;
 const MORTAR_COLOR: vec3<f32> = vec3(0.66, 0.52, 0.44);
 
 // ---- Exact ports of gouache_math::rng::{hash_u32, hash2, hash3} and gouache_procgen::noise::{gradient2, fbm2} ----
@@ -190,10 +195,11 @@ struct BrickVertex {
 };
 
 // `shade_it`: also the normal and colour (the shadow pass needs the position only).
-fn brick_vertex(iid: u32, vid: u32, shade_it: bool) -> BrickVertex {
+// Brick `bi`, corner `vid` of its hand-cut block.
+fn brick_vertex(bi: u32, vid: u32, shade_it: bool) -> BrickVertex {
     var o: BrickVertex;
     o.ok = false;
-    let b = load_brick(iid);
+    let b = load_brick(bi);
     if (b.grow <= 0.0) {
         return o;
     }
@@ -267,6 +273,75 @@ fn brick_vertex(iid: u32, vid: u32, shade_it: bool) -> BrickVertex {
     return o;
 }
 
+// The far box (BOX_TRIS): the brick's frame, size, wedge, shear and arch clip, flat faces; no corner nudges or
+// bulge (a few centimetres, under a pixel this far). Reads 7 of the brick's rows.
+fn box_vertex(bi: u32, vid: u32, shade_it: bool) -> BrickVertex {
+    var o: BrickVertex;
+    o.ok = false;
+    let r0 = bricks[bi][0];
+    let grow = r0.w;
+    if (grow <= 0.0) {
+        return o;
+    }
+    let rot = bricks[bi][1];
+    let r2 = bricks[bi][2];
+    let r3 = bricks[bi][3];
+    let r6 = bricks[bi][6];
+    let half = r2.xyz;
+    let flags = bitcast<u32>(r6.y);
+    let t = block[BOX_BASE + vid / 3u];
+    var l: array<vec3<f32>, 3>;
+    for (var j = 0u; j < 3u; j++) {
+        var q = t.k[j].xyz * half;
+        let fy = clamp(q.y / half.y * 0.5 + 0.5, 0.0, 1.0);
+        q.x *= r2.w + (1.0 - r2.w) * fy;
+        q.y += (r3.x + (r3.y - r3.x) * fy) * q.x;
+        if ((flags & 1u) != 0u) {
+            let a = bricks[bi][5];
+            let d = (q.x - a.x) / a.y;
+            if (abs(d) < 1.0) {
+                q.y = max(q.y, a.z + (a.w - a.z) * sqrt(1.0 - d * d) - r6.x);
+            }
+        }
+        l[j] = q;
+    }
+    var nrm = cross(l[1] - l[0], l[2] - l[0]);
+    if (dot(nrm, nrm) < 1e-14) {
+        return o;
+    }
+    let dir = t.dir.xyz;
+    let flip = dot(nrm, dir) < 0.0;
+    let c = vid % 3u;
+    let lp = l[select(c, (3u - c) % 3u, flip)];
+    // Grows about the middle of its bottom face.
+    let foot = vec3(0.0, -half.y, 0.0);
+    o.world = r0.xyz + qrot(rot, foot + (lp - foot) * grow);
+    o.ok = true;
+    if (!shade_it) {
+        return o;
+    }
+    let r4 = bricks[bi][4];
+    let ground = r3.z;
+    let seam_top = r3.w;
+    // The block's shading at its face centres: the face normal leaning into the joints, the baked darkening.
+    var shade = dir;
+    if ((shade.x < 0.0 && (flags & 2u) == 0u) || (shade.x > 0.0 && (flags & 4u) == 0u)) {
+        shade.x *= 0.2;
+    }
+    if (shade.y > 0.0) {
+        shade.y *= 1.0 - 0.8 * clamp(seam_top / 0.6, 0.0, 1.0);
+    }
+    o.normal = qrot(rot, normalize(shade));
+    let face_ao = 1.0 - 0.3 * clamp(max(max(abs(dir.x), -dir.y), dir.y * seam_top), 0.0, 1.0);
+    let rise = sqrt(clamp((o.world.y - ground) / 0.6, 0.0, 1.0));
+    let mt = mottle(o.world.x * 1.3 + o.world.z * 1.1, o.world.y * 1.7 - o.world.z * 0.6, bitcast<u32>(r4.w) & 0xffffu);
+    o.color = vec4(
+        clamp(r4.xyz * (1.0 + vec3(0.07, 0.16, 0.24) * mt) * 1.02 /* the block's lifted chamfers, averaged */, vec3(0.0), vec3(1.0)),
+        (0.6 + 0.4 * rise) * face_ao,
+    );
+    return o;
+}
+
 // Outside every clip volume: a dropped triangle has all three corners here.
 const DROPPED: vec4<f32> = vec4(2.0, 2.0, 2.0, 1.0);
 
@@ -276,9 +351,13 @@ struct VsOut {
     @location(1) color: vec4<f32>,
 };
 
-@vertex
-fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsOut {
-    let v = brick_vertex(iid, vid, true);
+fn vs_main(bi: u32, vid: u32, far: bool) -> VsOut {
+    var v: BrickVertex;
+    if (far) {
+        v = box_vertex(bi, vid, true);
+    } else {
+        v = brick_vertex(bi, vid, true);
+    }
     var o: VsOut;
     if (!v.ok) {
         o.clip = DROPPED;
@@ -289,6 +368,16 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsO
     o.normal = v.normal;
     o.color = v.color;
     return o;
+}
+
+@vertex
+fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsOut {
+    return vs_main(list[iid], vid, false);
+}
+
+@vertex
+fn vs_far(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsOut {
+    return vs_main(list[arrayLength(&list) - 1u - iid], vid, true);
 }
 
 struct GOut {
@@ -304,11 +393,25 @@ fn fs(i: VsOut) -> GOut {
     return o;
 }
 
-@vertex
-fn vs_shadow(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> @builtin(position) vec4<f32> {
-    let v = brick_vertex(iid, vid, false);
+fn shadow_main(bi: u32, vid: u32, far: bool) -> vec4<f32> {
+    var v: BrickVertex;
+    if (far) {
+        v = box_vertex(bi, vid, false);
+    } else {
+        v = brick_vertex(bi, vid, false);
+    }
     if (!v.ok) {
         return DROPPED;
     }
     return frame.sun_view_proj * vec4(v.world, 1.0);
+}
+
+@vertex
+fn vs_shadow(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> @builtin(position) vec4<f32> {
+    return shadow_main(list[iid], vid, false);
+}
+
+@vertex
+fn vs_shadow_far(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> @builtin(position) vec4<f32> {
+    return shadow_main(list[arrayLength(&list) - 1u - iid], vid, true);
 }

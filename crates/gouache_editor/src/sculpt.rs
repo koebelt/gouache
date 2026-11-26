@@ -1933,6 +1933,46 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "timing on scenes/g2_base.json; run with --ignored --nocapture"]
+    fn timing_of_g2_base_walls() {
+        let Ok(text) = std::fs::read_to_string("../../scenes/g2_base.json") else { return };
+        let doc: SceneDoc = serde_json::from_str(&text).expect("scene");
+        let hf = gouache_buildings::scene_build::terrain(&doc);
+        let t = std::time::Instant::now();
+        let mut s = Sculptor::new(doc, hf);
+        let new = t.elapsed();
+        let t = std::time::Instant::now();
+        let first = s.take_walls().map(|w| w.count);
+        let take0 = t.elapsed();
+        let t = std::time::Instant::now();
+        let still = s.take_walls().is_none();
+        let take_still = t.elapsed();
+        let t = std::time::Instant::now();
+        s.walls_follow_terrain(false);
+        let relay = t.elapsed();
+        let t = std::time::Instant::now();
+        let up = s.take_walls().map_or(0, |w| w.ranges.iter().map(|r| r.1.len()).sum::<usize>());
+        let take1 = t.elapsed();
+        s.wall_lift_begin(0);
+        let h0 = s.doc.walls[0].height;
+        let t = std::time::Instant::now();
+        s.wall_lift_to(h0 - 0.5);
+        let lift = t.elapsed();
+        let t = std::time::Instant::now();
+        let n = s.take_walls().map_or(0, |w| w.ranges.iter().map(|r| r.1.len()).sum::<usize>());
+        let take2 = t.elapsed();
+        s.tick(1.0 / 60.0);
+        let t = std::time::Instant::now();
+        s.take_walls();
+        let take3 = t.elapsed();
+        println!(
+            "g2_base: new {new:?}, first take {take0:?} ({first:?} slots), still take {take_still:?} (none: {still}); \
+             ground re-lay {relay:?} + take {take1:?} ({up} slots); height drag {lift:?} + take {take2:?} ({n} \
+             slots), next frame take {take3:?}"
+        );
+    }
+
+    #[test]
     #[ignore = "timing; run with --ignored --nocapture"]
     fn timing_of_a_height_drag_among_walls() {
         let mut s = sculptor();
@@ -1976,11 +2016,11 @@ mod tests {
         };
         assert!((len(&s.doc.walls[0]) - 8.0).abs() < 0.3, "{}", len(&s.doc.walls[0]));
         // New bricks are moving; once settled everything is in the static mesh.
-        let w = s.take_walls().expect("bricks spring in");
-        assert!(!w.live.is_empty());
+        assert!(s.wall_view.animating(), "bricks spring in");
+        assert!(s.take_walls().is_some_and(|w| !w.ranges.is_empty() || w.full.is_some()));
         s.tick(3.0);
         let w = s.take_walls().expect("last frame of the animation");
-        assert!(w.live.is_empty() && w.settled.is_some_and(|b| !b.is_empty()), "the wall settles");
+        assert!(w.count > 0 && !s.wall_view.animating(), "the wall settles");
         assert!(s.take_walls().is_none(), "nothing to upload once still");
         // Starting at its end continues the same wall.
         draw_wall(&mut s, Vec2::new(2.2, 0.0), Vec2::new(6.0, 0.0), false);

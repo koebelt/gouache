@@ -3,7 +3,7 @@
 //! -> lighting -> TAA -> tonemap.
 
 use glam::{Mat4, Vec3};
-use gouache_buildings::brick_wall::{BLOCK_TRIS, BrickInstance};
+use gouache_buildings::brick_wall::{BLOCK_TRIS, BOX_TRIS, BrickInstance};
 use gouache_math::mesh::{MeshData, Vertex};
 use gouache_procgen::water_plants::{MAT_FLOAT, MAT_SWAY};
 use gouache_world::{CameraSpec, Look};
@@ -194,9 +194,12 @@ struct Pipelines {
     /// Tree bark per tree, scaled about its base (growth animation).
     gbuffer_tree: wgpu::RenderPipeline,
     shadow_tree: wgpu::RenderPipeline,
-    /// Instanced wall bricks (bricks.wgsl).
+    /// Instanced wall bricks (bricks.wgsl): near (block) and far (box), and their culling (bricks_cull.wgsl).
     gbuffer_brick: wgpu::RenderPipeline,
+    gbuffer_brick_far: wgpu::RenderPipeline,
     shadow_brick: wgpu::RenderPipeline,
+    shadow_brick_far: wgpu::RenderPipeline,
+    brick_cull: wgpu::ComputePipeline,
     /// Moving plants (ADR-093): G-buffer with motion vectors, and sun shadow casters.
     gbuffer_plant: wgpu::RenderPipeline,
     shadow_plant: wgpu::RenderPipeline,
@@ -240,31 +243,57 @@ struct Pipelines {
     half_geo: wgpu::ComputePipeline,
 }
 
-/// A storage buffer of brick instances, rewritten in place while they fit (grown by half when not).
+/// Brick cull sets: the camera (G-buffer), then the two sun cascades.
+const WALL_SETS: usize = 3;
+/// Bricks spanning fewer pixels than this are drawn as plain boxes (camera; texels for the sun cascades).
+const BRICK_LOD_PX: f32 = 14.0;
+const BRICK_LOD_TEXELS: f32 = 24.0;
+
+/// One cull pass's output for a brick buffer: the visible brick list (near from the front, far from the back), the
+/// two indirect draws [near blocks, far boxes], and the pass's cull parameters.
+struct WallCull {
+    list: wgpu::Buffer,
+    args: wgpu::Buffer,
+    params: wgpu::Buffer,
+}
+
+/// The storage buffer of brick instances (slots; an empty slot has growth 0 and is culled) and its cull sets.
 struct WallInst {
     buf: wgpu::Buffer,
+    /// Slots in use.
     count: u32,
+    /// Slots the buffers hold room for.
+    cap: u32,
+    cull: [WallCull; WALL_SETS],
 }
 
 impl WallInst {
-    fn new(ctx: &GpuContext, bytes: usize) -> Self {
-        let buf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("wall_bricks"),
-            // Headroom so a growing wall (one being drawn) is not reallocated every frame.
-            size: (bytes as u64 * 3 / 2).next_multiple_of(256).max(256),
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
+    fn new(ctx: &GpuContext, cap: usize) -> Self {
+        let d = &ctx.device;
+        let cap = cap.max(64) as u32;
+        let buf = |label, size: u64, usage| {
+            d.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        let buf_inst = buf(
+            "wall_bricks",
+            u64::from(cap) * std::mem::size_of::<BrickInstance>() as u64,
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        );
+        let cull = std::array::from_fn(|_| WallCull {
+            list: buf("wall_list", u64::from(cap) * 4, wgpu::BufferUsages::STORAGE),
+            args: buf(
+                "wall_args",
+                32,
+                wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+            ),
+            params: buf("wall_cull", 16, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST),
         });
-        Self { buf, count: 0 }
-    }
-
-    fn write(&mut self, ctx: &GpuContext, bricks: &[BrickInstance]) {
-        let bytes: &[u8] = bytemuck::cast_slice(bricks);
-        if bytes.len() as u64 > self.buf.size() {
-            *self = Self::new(ctx, bytes.len());
-        }
-        ctx.queue.write_buffer(&self.buf, 0, bytes);
-        self.count = bricks.len() as u32;
+        Self { buf: buf_inst, count: 0, cap, cull }
     }
 }
 
@@ -312,9 +341,9 @@ pub struct Renderer {
     rocks: Option<RockGpu>,
     /// Boulders (ADR-089): placed rocks and cliff boulders (vertices, indices, index count).
     boulders: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
-    /// Brick walls (G7, ADR-097 am. 16): instances of the shared block library (`block_lib`): [settled bricks,
-    /// bricks in motion] (the wall tool rewrites only the second every frame while anything moves).
-    walls: [Option<WallInst>; 2],
+    /// Brick walls (G7, ADR-097 am. 16-17): instances of the shared block library (`block_lib`), one slot per brick
+    /// (the wall tool rewrites only the slots that change).
+    walls: Option<WallInst>,
     /// The shared hand-cut block library (`gouache_buildings::brick_wall::block_library`).
     block_lib: wgpu::Buffer,
     grass: Option<GrassGpu>,
@@ -865,7 +894,7 @@ impl Renderer {
             brush: None,
             rocks: None,
             boulders: None,
-            walls: [None, None],
+            walls: None,
             block_lib: d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("block_lib"),
                 contents: bytemuck::cast_slice(&gouache_buildings::brick_wall::block_library()),
@@ -1163,55 +1192,65 @@ impl Renderer {
             cache: None,
         });
         let bm = lib.module(d, "bricks.wgsl")?;
-        let gbuffer_brick = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("gbuffer_brick"),
-            layout: None,
-            vertex: wgpu::VertexState {
-                module: &bm,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Greater),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &bm,
-                entry_point: Some("fs"),
-                compilation_options: Default::default(),
-                targets: &GB_STATIC,
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-        let shadow_brick = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("shadow_brick"),
-            layout: None,
-            vertex: wgpu::VertexState {
-                module: &bm,
-                entry_point: Some("vs_shadow"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: Default::default(),
-                bias: wgpu::DepthBiasState { constant: 2, slope_scale: 2.0, clamp: 0.0 },
-            }),
-            multisample: Default::default(),
-            fragment: None,
-            multiview_mask: None,
-            cache: None,
-        });
+        let brick_gbuffer = |label, entry| {
+            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: None,
+                vertex: wgpu::VertexState {
+                    module: &bm,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Greater),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &bm,
+                    entry_point: Some("fs"),
+                    compilation_options: Default::default(),
+                    targets: &GB_STATIC,
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let gbuffer_brick = brick_gbuffer("gbuffer_brick", "vs");
+        let gbuffer_brick_far = brick_gbuffer("gbuffer_brick_far", "vs_far");
+        let brick_shadow = |label, entry| {
+            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: None,
+                vertex: wgpu::VertexState {
+                    module: &bm,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                // Bricks are closed: only the faces towards the sun cast.
+                primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: wgpu::DepthBiasState { constant: 2, slope_scale: 2.0, clamp: 0.0 },
+                }),
+                multisample: Default::default(),
+                fragment: None,
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let shadow_brick = brick_shadow("shadow_brick", "vs_shadow");
+        let shadow_brick_far = brick_shadow("shadow_brick_far", "vs_shadow_far");
+        let brick_cull = compute(lib, "bricks_cull.wgsl")?;
         let shadow = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("shadow"),
             layout: None,
@@ -1857,7 +1896,10 @@ impl Renderer {
             gbuffer_tree,
             shadow_tree,
             gbuffer_brick,
+            gbuffer_brick_far,
             shadow_brick,
+            shadow_brick_far,
+            brick_cull,
             gbuffer_plant,
             shadow_plant,
             canopy,
@@ -2491,52 +2533,115 @@ impl Renderer {
         ));
     }
 
-    /// Install the settled brick walls (G7, ADR-097; `gouache_buildings::brick_wall`). Empty removes them.
-    pub fn set_walls(&mut self, ctx: &GpuContext, bricks: &[BrickInstance]) {
-        self.set_wall_slot(ctx, 0, bricks);
-    }
-
-    /// The bricks in motion (spring-in, erase), rewritten every frame by the editor. Empty removes them.
-    pub fn set_walls_live(&mut self, ctx: &GpuContext, bricks: &[BrickInstance]) {
-        self.set_wall_slot(ctx, 1, bricks);
-    }
-
-    fn set_wall_slot(&mut self, ctx: &GpuContext, slot: usize, bricks: &[BrickInstance]) {
-        let had = self.walls[slot].as_ref().is_some_and(|w| w.count > 0);
+    /// Install the brick walls (G7, ADR-097; `gouache_buildings::brick_wall`), one slot each, in a buffer with room
+    /// for `cap` slots (at least the bricks). Empty removes them.
+    pub fn set_walls(&mut self, ctx: &GpuContext, bricks: &[BrickInstance], cap: usize) {
+        self.static_gen += 1;
         if bricks.is_empty() {
-            if let Some(w) = &mut self.walls[slot] {
-                w.count = 0;
-            }
-        } else {
-            let bytes = std::mem::size_of_val(bricks);
-            self.walls[slot].get_or_insert_with(|| WallInst::new(ctx, bytes)).write(ctx, bricks);
+            self.walls = None;
+            return;
         }
-        if had || !bricks.is_empty() {
-            self.static_gen += 1;
+        let w = self.walls.insert(WallInst::new(ctx, cap.max(bricks.len())));
+        ctx.queue.write_buffer(&w.buf, 0, bytemuck::cast_slice(bricks));
+        w.count = bricks.len() as u32;
+    }
+
+    /// Rewrite brick slots: each range is (first slot, instances); `count` slots are in use. Returns false (and
+    /// changes nothing) when the buffer has no room for them: install with [`Self::set_walls`] then.
+    pub fn update_walls(
+        &mut self,
+        ctx: &GpuContext,
+        ranges: &[(u32, Vec<BrickInstance>)],
+        count: u32,
+    ) -> bool {
+        let Some(w) = &mut self.walls else { return ranges.is_empty() && count == 0 };
+        if count > w.cap || ranges.iter().any(|(s, b)| *s as usize + b.len() > w.cap as usize) {
+            return false;
+        }
+        for (start, b) in ranges {
+            let at = u64::from(*start) * std::mem::size_of::<BrickInstance>() as u64;
+            ctx.queue.write_buffer(&w.buf, at, bytemuck::cast_slice(b));
+        }
+        w.count = count;
+        self.static_gen += 1;
+        true
+    }
+
+    /// Cull the bricks for pass `set` (0 camera, 1-2 sun cascades) whose frame uniforms are `ub`: fills each brick
+    /// buffer's visible list and indirect draws (bricks_cull.wgsl). Recorded before that pass.
+    fn cull_walls(
+        &self,
+        ctx: &GpuContext,
+        enc: &mut wgpu::CommandEncoder,
+        set: usize,
+        ub: &wgpu::BindingResource<'_>,
+    ) {
+        let walls: Vec<&WallInst> = self.walls.iter().filter(|w| w.count > 0).collect();
+        if walls.is_empty() {
+            return;
+        }
+        let (mode, viewport, lod) = if set == 0 {
+            (0u32, self.settings.height as f32, BRICK_LOD_PX)
+        } else {
+            (1, SHADOW_RES as f32, BRICK_LOD_TEXELS)
+        };
+        for w in &walls {
+            let c = &w.cull[set];
+            let args: [u32; 8] = [BLOCK_TRIS * 3, 0, 0, 0, BOX_TRIS * 3, 0, 0, 0];
+            ctx.queue.write_buffer(&c.args, 0, bytemuck::cast_slice(&args));
+            let params: [u32; 4] = [mode, viewport.to_bits(), lod.to_bits(), w.count];
+            ctx.queue.write_buffer(&c.params, 0, bytemuck::cast_slice(&params));
+        }
+        let mut p = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("brick_cull"),
+            timestamp_writes: None,
+        });
+        p.set_pipeline(&self.pipes.brick_cull);
+        for w in walls {
+            let c = &w.cull[set];
+            let bg = self.bind(
+                &ctx.device,
+                &self.pipes.brick_cull.get_bind_group_layout(0),
+                &[
+                    ub.clone(),
+                    c.params.as_entire_binding(),
+                    w.buf.as_entire_binding(),
+                    c.list.as_entire_binding(),
+                    c.args.as_entire_binding(),
+                ],
+            );
+            p.set_bind_group(0, &bg, &[]);
+            p.dispatch_workgroups(w.count.div_ceil(64), 1, 1);
         }
     }
 
-    /// Draw the bricks with `pipe` (G-buffer or shadow), whose group 0 is (frame uniforms `ub`, library, bricks).
+    /// Draw the bricks culled for pass `set`: near ones with `pipes[0]` (the block), far ones with `pipes[1]` (the
+    /// box); group 0 of both is (frame uniforms `ub`, library, bricks, visible list).
     fn draw_walls<'a>(
         &self,
         d: &wgpu::Device,
         p: &mut wgpu::RenderPass<'a>,
-        pipe: &wgpu::RenderPipeline,
+        pipes: [&wgpu::RenderPipeline; 2],
+        set: usize,
         ub: &wgpu::BindingResource<'_>,
     ) {
-        let mut set = false;
-        for w in self.walls.iter().flatten().filter(|w| w.count > 0) {
-            if !set {
+        for w in self.walls.iter().filter(|w| w.count > 0) {
+            let c = &w.cull[set];
+            for (k, pipe) in pipes.into_iter().enumerate() {
+                let bg = self.bind(
+                    d,
+                    &pipe.get_bind_group_layout(0),
+                    &[
+                        ub.clone(),
+                        self.block_lib.as_entire_binding(),
+                        w.buf.as_entire_binding(),
+                        c.list.as_entire_binding(),
+                    ],
+                );
                 p.set_pipeline(pipe);
-                set = true;
+                p.set_bind_group(0, &bg, &[]);
+                p.draw_indirect(&c.args, 16 * k as u64);
             }
-            let bg = self.bind(
-                d,
-                &pipe.get_bind_group_layout(0),
-                &[ub.clone(), self.block_lib.as_entire_binding(), w.buf.as_entire_binding()],
-            );
-            p.set_bind_group(0, &bg, &[]);
-            p.draw(0..BLOCK_TRIS * 3, 0..w.count);
         }
     }
 
@@ -3293,6 +3398,7 @@ impl Renderer {
                 self.shadow_key[cascade] = Some(key);
                 *refreshed = true;
                 let target = if layered { &self.shadow_static[cascade] } else { live };
+                self.cull_walls(ctx, &mut enc, 1 + cascade, &ub);
                 let bg = self.bind(d, &self.pipes.shadow.get_bind_group_layout(0), std::slice::from_ref(&ub));
                 let mut p = depth_pass(
                     &mut enc,
@@ -3339,7 +3445,13 @@ impl Renderer {
                         p.draw_indexed(lod.clone(), *base, i as u32..i as u32 + 1);
                     }
                 }
-                self.draw_walls(d, &mut p, &self.pipes.shadow_brick, &ub);
+                self.draw_walls(
+                    d,
+                    &mut p,
+                    [&self.pipes.shadow_brick, &self.pipes.shadow_brick_far],
+                    1 + cascade,
+                    &ub,
+                );
             }
             if !layered {
                 continue;
@@ -3522,6 +3634,7 @@ impl Renderer {
             }
         }
         // G-buffer.
+        self.cull_walls(ctx, &mut enc, 0, &ub);
         {
             let bg = self.bind(d, &self.pipes.gbuffer.get_bind_group_layout(0), std::slice::from_ref(&ub));
             let clear = wgpu::Operations {
@@ -3568,7 +3681,7 @@ impl Renderer {
             p.set_index_buffer(scene.ibuf.slice(..), wgpu::IndexFormat::Uint32);
             p.draw_indexed(0..scene.index_count, 0, 0..1);
             // Bricks (instanced; every later draw sets its own pipeline).
-            self.draw_walls(d, &mut p, &self.pipes.gbuffer_brick, &ub);
+            self.draw_walls(d, &mut p, [&self.pipes.gbuffer_brick, &self.pipes.gbuffer_brick_far], 0, &ub);
             if let Some(r) = &self.rocks {
                 let rbg = self.bind(
                     d,

@@ -1929,3 +1929,18 @@ position only. G-buffer cost equal to the meshed walls (1.27-1.31 ms vs 1.26 on 
 box per brick. Editor: no meshing at all — the settled buffer is rewritten when a brick changes, moving/dying bricks
 go to a live buffer with their growth (drawing take 0.01 ms/frame, height drag among eight walls 0.30 ms). The CPU
 mesher (`brick_mesh`, `wall_mesh`) stays as the reference the library is cut from. Next: far-LOD SDF march (§7).
+**Amendment 17 (2026-11-27, user: "g2_base has a lot of walls now, the performance is terrible"; 2.1 km of 4 m × 1.2 m
+walls, 314,861 bricks, G-buffer 78 ms, frame p50 104 ms on g2_overview):** (1) Inner layers of thick walls are not laid
+where they are boxed in (below the top course, not at an open end, not over an arch): −30 % bricks (220,624).
+(2) GPU culling and LOD (`bricks_cull.wgsl`): one thread per brick tests the pass's frustum (camera, or each sun
+cascade) and sorts the visible ones into one list, near from the front and far from the back, counted straight into
+two indirect draws (no multi-draw-indirect-count): near = the hand-cut block, far = a 12-triangle box (`BOX_TRIS`
+after the library; frame, size, wedge, shear and arch clip, the block's shading at the face, no nudges or bulge)
+when the brick spans fewer than 14 px (camera) or 24 shadow texels (cascades: LOD by the sun matrix only, so the
+shadow cache stays valid); brick shadows cull back faces. (3) Editor: one slot per brick in one GPU buffer mirrored on
+the CPU; only changed slots upload (`Renderer::update_walls`), springing/shrinking bricks rewrite their own slot (a
+set of moving keys: a still frame costs nothing); runs are cached by their inputs (`RunPrep`: points, ground profile,
+openings), so an edit re-lays only the runs it touched; laying and instances run in parallel. Results on g2_overview:
+G-buffer 78 → 3.1 ms, frame p50 104 → 14 ms (shadow cache off: shadow 16.5 + 33.5 ms → 2.0 + 2.3 ms); editor smoke
+18.7 ms/frame with a sculpt stroke; ground re-lay 62 → 1.1 ms, height-drag frame 4-5 ms. Look unchanged
+(docs/shots/g7/iter17_*; G7 bookmarks ΔE ≤ 0.004).

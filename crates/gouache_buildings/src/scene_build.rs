@@ -145,7 +145,10 @@ pub fn build_with(doc: &SceneDoc, hf: Heightfield) -> BuiltScene {
     let cliff = cliff_boulders(doc, &hf);
     let bricks =
         crate::brick_wall::walls_bricks(&doc.walls, &|x, z| hf.sample(x, z), &|x, z| hf.path_at(x, z));
-    let walls = bricks.iter().map(crate::brick_wall::brick_instance).collect();
+    let walls = {
+        use rayon::prelude::*;
+        bricks.par_iter().map(crate::brick_wall::brick_instance).collect()
+    };
     let mut wall_proxy = MeshData::default();
     for b in &bricks {
         crate::brick_wall::brick_proxy(b, &mut wall_proxy);

@@ -163,4 +163,10 @@ over a path and a slope, and a straight 1 m wall); bookmarks `g7_wall`, `g7_wall
   differ brick by brick (same statistics); (2) GI volume uses a box per brick (bounce colour unchanged to the eye);
   (3) small bricks scale their cuts down (≤ 0.4 × the smallest half-size) instead of capping each chamfer;
   (4) growing bricks keep their colours while they spring in; (5) none seen in the arch ring, crown or joints.
+- Brick culling and LOD (ADR-097 am. 17, user: g2_base's 2 km of thick walls ran at ~10 fps). Full-resolution crops of
+  g2_overview, before / after: docs/shots/g7/iter17_g2_overview_before.png, iter17_g2_overview_culled.png (mean ΔE
+  0.54 on the whole frame). Differences: (1) bricks under 14 px are plain boxes — chamfers no longer read at that
+  size, the courses, joints and crenellations do; (2) far boxes skip the corner nudges and bulge (≤ 3 cm); (3) buried
+  inner-layer bricks are gone (never visible); (4) the GI volume lost those bricks' boxes (no visible change);
+  (5) G7 close-ups unchanged (ΔE ≤ 0.004).
 
