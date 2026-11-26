@@ -1,0 +1,17 @@
+{
+ "name": "perf_heavy_water",
+ "scene": "scenes/perf_heavy.json",
+ "camera": {
+  "eye": [
+   62,
+   16,
+   -16
+  ],
+  "target": [
+   42,
+   0,
+   -36
+  ],
+  "fov_y_deg": 45
+ }
+}

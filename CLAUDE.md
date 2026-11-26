@@ -43,6 +43,9 @@ GOUACHE_WIND_TIME=1.5 GOUACHE_PUSH="x,y,z,r" ./target/release/gouache_cli shot �
 GOUACHE_DISTURB="x,z,r,kick" GOUACHE_DISTURB_AT=0.3 ./target/release/gouache_cli shot …  # tool disturbance moment (ADR-030)
 GOUACHE_DAY=320 ./target/release/gouache_cli shot --tod 0.45 …  # season (day of year, ADR-031); editor: GOUACHE_EDITOR_DAY
 GOUACHE_STABILITY_TOD=0.42 GOUACHE_STABILITY_TOD_STEP=5e-5 ./target/release/gouache_cli stability …  # moving sun
+GOUACHE_BENCH_TOD_STEP=1.16e-5 GOUACHE_BENCH_SERIES=1 ./target/release/gouache_cli bench …  # running day; per-frame times
+GOUACHE_BENCH_VARIANTS="base=assets/shaders,x=/tmp/shaders_x" ./target/release/gouache_cli bench …  # shader ablations, one process
+GOUACHE_EDITOR_FULLSCREEN=1 GOUACHE_EDITOR_DYNAMIC=0 GOUACHE_RENDER_SCALE=0.75 GOUACHE_EDITOR_VSYNC=0 ./target/release/gouache_editor bookmarks/perf_heavy_close.json  # perf target
 ```
 Shaders hot-reload from `assets/shaders/` (`GOUACHE_SHADERS` overrides the path). `GOUACHE_GI=probes|screen`
 picks the primary GI (default screen, ADR-010).
@@ -75,7 +78,7 @@ half-res geometry + GTAO → SSGI (half-res screen march → SDF fallback, tempo
 → water (forward, + half-res reflections) → TAA → shadow-aware exposure → bloom → AgX tonemap. Reversed-Z (view depth = near/depth), Y up, north = −Z. `Frame` uniform in `common.wgsl` must mirror `FrameUniforms` in `frame.rs` exactly.
 
 ## Performance pass (every gate)
-Target: **120 fps fullscreen (3024×1964) on the M5 Pro, heavy scene, p95 wall ≤ 8.33 ms**, Balanced preset at its base
+Target: **120 fps fullscreen (3600×2260 backing size) on the M5 Pro, heavy scene, p95 wall ≤ 8.33 ms**, Balanced preset at its base
 scale with dynamic resolution pinned; also while editing with the tools. Less is unacceptable.
 - **When:** every time a gate's work is done, *before* tagging it (and before stopping at a USER STOP gate), run the
   `perf-optimizer` subagent (`.claude/agents/perf-optimizer.md`). Also run it mid-gate whenever a bench or the editor

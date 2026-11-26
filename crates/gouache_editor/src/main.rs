@@ -319,6 +319,14 @@ impl EditorApp {
         if std::env::var("GOUACHE_EDITOR_VSYNC").is_ok_and(|v| v == "0") {
             prefs.vsync = false;
         }
+        // Perf measurement (CLAUDE.md "Performance pass"): pin the render scale (no dynamic resolution).
+        if std::env::var("GOUACHE_EDITOR_DYNAMIC").is_ok_and(|v| v == "0") {
+            prefs.dynamic = false;
+        }
+        // Start fullscreen (borderless, the display's native size): the 120 fps target is measured this way.
+        if std::env::var("GOUACHE_EDITOR_FULLSCREEN").is_ok_and(|v| v == "1") {
+            window.set_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
+        }
         prefs.render_scale = prefs.render_scale.clamp(MIN_RENDER_SCALE, 1.0);
         let ctx = GpuContext::from_instance(instance, Some(&surface))?;
         let size = window.inner_size();

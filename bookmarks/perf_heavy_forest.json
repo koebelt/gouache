@@ -1,0 +1,17 @@
+{
+ "name": "perf_heavy_forest",
+ "scene": "scenes/perf_heavy.json",
+ "camera": {
+  "eye": [
+   -55,
+   14,
+   -10
+  ],
+  "target": [
+   -20,
+   2,
+   10
+  ],
+  "fov_y_deg": 45
+ }
+}

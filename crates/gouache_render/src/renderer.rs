@@ -125,6 +125,9 @@ struct Targets {
     ldr_view: wgpu::TextureView,
     /// Size of the output targets (history, bloom, LDR).
     out_size: (u32, u32),
+    /// Occlusion depth pyramid of the G-buffer (ADR-098): all levels (culling) and one view per level (building).
+    hzb: wgpu::TextureView,
+    hzb_mips: Vec<wgpu::TextureView>,
 }
 
 /// The output-resolution targets, kept across internal-resolution changes (dynamic resolution, ADR-053).
@@ -199,7 +202,11 @@ struct Pipelines {
     gbuffer_brick_far: wgpu::RenderPipeline,
     shadow_brick: wgpu::RenderPipeline,
     shadow_brick_far: wgpu::RenderPipeline,
-    brick_cull: wgpu::ComputePipeline,
+    /// Occlusion culling (ADR-098): bricks seen last time, then the rest against the view's depth pyramid.
+    brick_cull_early: wgpu::ComputePipeline,
+    brick_cull_late: wgpu::ComputePipeline,
+    hzb: wgpu::ComputePipeline,
+    hzb_halve: wgpu::ComputePipeline,
     /// Moving plants (ADR-093): G-buffer with motion vectors, and sun shadow casters.
     gbuffer_plant: wgpu::RenderPipeline,
     shadow_plant: wgpu::RenderPipeline,
@@ -243,8 +250,13 @@ struct Pipelines {
     half_geo: wgpu::ComputePipeline,
 }
 
-/// Brick cull sets: the camera (G-buffer), then the two sun cascades.
-const WALL_SETS: usize = 3;
+/// Views bricks are culled for: the camera (G-buffer), then the two sun cascades (scene, near).
+const WALL_VIEWS: usize = 3;
+/// Brick cull sets: each view's early set (bricks seen last time), then each view's late set (the others, found
+/// visible against the view's depth pyramid), ADR-098.
+const WALL_SETS: usize = 2 * WALL_VIEWS;
+/// Levels of the sun cascades' occlusion depth pyramid (level 0: half of `SHADOW_RES`).
+const SHADOW_HZB_LEVELS: u32 = SHADOW_RES.ilog2();
 /// Bricks spanning fewer pixels than this are drawn as plain boxes (camera; texels for the sun cascades).
 const BRICK_LOD_PX: f32 = 14.0;
 const BRICK_LOD_TEXELS: f32 = 24.0;
@@ -265,6 +277,8 @@ struct WallInst {
     /// Slots the buffers hold room for.
     cap: u32,
     cull: [WallCull; WALL_SETS],
+    /// Per view, per slot: 1 = drawn and not hidden last time (occlusion culling, ADR-098).
+    seen: [wgpu::Buffer; WALL_VIEWS],
 }
 
 impl WallInst {
@@ -289,11 +303,15 @@ impl WallInst {
             args: buf(
                 "wall_args",
                 32,
-                wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+                wgpu::BufferUsages::STORAGE
+                    | wgpu::BufferUsages::INDIRECT
+                    | wgpu::BufferUsages::COPY_DST
+                    | wgpu::BufferUsages::COPY_SRC,
             ),
-            params: buf("wall_cull", 16, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST),
+            params: buf("wall_cull", 32, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST),
         });
-        Self { buf: buf_inst, count: 0, cap, cull }
+        let seen = std::array::from_fn(|_| buf("wall_seen", u64::from(cap) * 4, wgpu::BufferUsages::STORAGE));
+        Self { buf: buf_inst, count: 0, cap, cull, seen }
     }
 }
 
@@ -320,8 +338,20 @@ pub struct Renderer {
     /// Textures behind `shadow_static` and the live maps (scene, near), for the per-frame copy.
     shadow_static_tex: [wgpu::Texture; 2],
     shadow_tex: [wgpu::Texture; 2],
-    /// Key each cascade's static layer was rendered with.
+    /// Key each cascade's static layer (with trees: its base layer) was rendered with.
     shadow_key: [Option<ShadowKey>; 2],
+    /// With trees, the static casters other than bark (terrain, rocks, walls) are cached one level lower, in these
+    /// textures (created with the first trees): the bark LOD follows the camera, and redrawing every wall brick
+    /// whenever one tree changed LOD cost ~18 ms on a 220k-brick scene (ADR-098). The static layer is then a copy of
+    /// this base plus the bark.
+    shadow_base: Option<[(wgpu::Texture, wgpu::TextureView); 2]>,
+    /// Base key and bark LOD signature each cascade's static layer was built from (trees only).
+    shadow_bark: [Option<(ShadowKey, u64)>; 2],
+    /// Occlusion depth pyramid of a cascade's static casters (ADR-098), shared by both cascades: all levels, and one
+    /// view per level.
+    shadow_hzb: (wgpu::TextureView, Vec<wgpu::TextureView>),
+    /// Depth-pyramid parameters (hzb.wgsl): [camera (reversed Z), sun cascade (depth negated)].
+    hzb_params: [wgpu::Buffer; 2],
     /// Direction toward the sun each cascade renders with: it follows the real sun in steps of ~half a texel of
     /// shadow motion for an 8 m caster, so a running day does not re-render every frame.
     shadow_sun: [Option<Vec3>; 2],
@@ -437,8 +467,6 @@ struct ShadowKey {
     view_proj: [f32; 16],
     /// `Renderer::static_gen` when rendered.
     generation: u64,
-    /// Bark LOD of every tree (the camera picks it).
-    bark: u64,
     /// Whether animated casters draw on top: the layer then lives in the static texture, else in the live map.
     layered: bool,
 }
@@ -821,7 +849,8 @@ impl Renderer {
                 DEPTH,
                 wgpu::TextureUsages::RENDER_ATTACHMENT
                     | wgpu::TextureUsages::TEXTURE_BINDING
-                    | wgpu::TextureUsages::COPY_SRC,
+                    | wgpu::TextureUsages::COPY_SRC
+                    | wgpu::TextureUsages::COPY_DST,
             )
         });
         let uniforms_near = d.create_buffer(&wgpu::BufferDescriptor {
@@ -940,6 +969,41 @@ impl Renderer {
             shadow_static_tex,
             shadow_tex: [shadow, shadow_near],
             shadow_key: [None, None],
+            shadow_base: None,
+            shadow_bark: [None, None],
+            shadow_hzb: {
+                let t = d.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("shadow_hzb"),
+                    size: wgpu::Extent3d {
+                        width: SHADOW_RES / 2,
+                        height: SHADOW_RES / 2,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: SHADOW_HZB_LEVELS,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::R32Float,
+                    usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                });
+                let mips = (0..SHADOW_HZB_LEVELS)
+                    .map(|k| {
+                        t.create_view(&wgpu::TextureViewDescriptor {
+                            base_mip_level: k,
+                            mip_level_count: Some(1),
+                            ..Default::default()
+                        })
+                    })
+                    .collect();
+                (view(&t), mips)
+            },
+            hzb_params: [1.0f32, -1.0].map(|sign| {
+                d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("hzb_params"),
+                    contents: bytemuck::cast_slice(&[sign, 0.0, 0.0, 0.0]),
+                    usage: wgpu::BufferUsages::UNIFORM,
+                })
+            }),
             shadow_sun: [None, None],
             static_gen: 0,
             s_point: d.create_sampler(&wgpu::SamplerDescriptor {
@@ -1026,7 +1090,29 @@ impl Renderer {
         };
         let half = |label: &str, f: wgpu::TextureFormat| view(&tex2d(d, label, hw, hh, f, st));
         let r32 = wgpu::TextureFormat::R32Float;
+        let (zw, zh) = (w.div_ceil(2), h.div_ceil(2));
+        let hzb_levels = 32 - zw.max(zh).leading_zeros();
+        let hzb_tex = d.create_texture(&wgpu::TextureDescriptor {
+            label: Some("hzb"),
+            size: wgpu::Extent3d { width: zw, height: zh, depth_or_array_layers: 1 },
+            mip_level_count: hzb_levels,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: r32,
+            usage: st,
+            view_formats: &[],
+        });
         Targets {
+            hzb: view(&hzb_tex),
+            hzb_mips: (0..hzb_levels)
+                .map(|k| {
+                    hzb_tex.create_view(&wgpu::TextureViewDescriptor {
+                        base_mip_level: k,
+                        mip_level_count: Some(1),
+                        ..Default::default()
+                    })
+                })
+                .collect(),
             bloom_down: out.bloom_down,
             bloom_up: out.bloom_up,
             bloom_sizes: out.bloom_sizes,
@@ -1064,17 +1150,21 @@ impl Renderer {
 
     fn build_pipelines(d: &wgpu::Device, lib: &mut ShaderLibrary) -> Result<Pipelines, RenderError> {
         lib.reset();
-        let compute = |lib: &mut ShaderLibrary, name: &str| -> Result<wgpu::ComputePipeline, RenderError> {
+        let compute_at = |lib: &mut ShaderLibrary,
+                          name: &str,
+                          entry: &str|
+         -> Result<wgpu::ComputePipeline, RenderError> {
             let m = lib.module(d, name)?;
             Ok(d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(name),
                 layout: None,
                 module: &m,
-                entry_point: Some("main"),
+                entry_point: Some(entry),
                 compilation_options: Default::default(),
                 cache: None,
             }))
         };
+        let compute = |lib: &mut ShaderLibrary, name: &str| compute_at(lib, name, "main");
         let vertex_layout = wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<Vertex>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
@@ -1250,7 +1340,8 @@ impl Renderer {
         };
         let shadow_brick = brick_shadow("shadow_brick", "vs_shadow");
         let shadow_brick_far = brick_shadow("shadow_brick_far", "vs_shadow_far");
-        let brick_cull = compute(lib, "bricks_cull.wgsl")?;
+        let brick_cull_early = compute_at(lib, "bricks_cull.wgsl", "main_early")?;
+        let brick_cull_late = compute_at(lib, "bricks_cull.wgsl", "main_late")?;
         let shadow = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("shadow"),
             layout: None,
@@ -1899,7 +1990,10 @@ impl Renderer {
             gbuffer_brick_far,
             shadow_brick,
             shadow_brick_far,
-            brick_cull,
+            brick_cull_early,
+            brick_cull_late,
+            hzb: compute(lib, "hzb.wgsl")?,
+            hzb_halve: compute(lib, "hzb_halve.wgsl")?,
             gbuffer_plant,
             shadow_plant,
             canopy,
@@ -1967,6 +2061,17 @@ impl Renderer {
         self.static_gen += 1;
         self.accum = 0;
         Ok(true)
+    }
+
+    /// Load every shader from `root` instead (perf ablations: `bench` with `GOUACHE_BENCH_VARIANTS`). Errors keep
+    /// the old shaders.
+    pub fn set_shader_root(&mut self, ctx: &GpuContext, root: &std::path::Path) -> Result<(), RenderError> {
+        let mut lib = ShaderLibrary::new(root);
+        self.pipes = Self::build_pipelines(&ctx.device, &mut lib)?;
+        self.shaders = lib;
+        self.static_gen += 1;
+        self.accum = 0;
+        Ok(())
     }
 
     /// Current quality settings.
@@ -2580,38 +2685,96 @@ impl Renderer {
         if walls.is_empty() {
             return;
         }
-        let (mode, viewport, lod) = if set == 0 {
-            (0u32, self.settings.height as f32, BRICK_LOD_PX)
+        let (view, late) = (set % WALL_VIEWS, set >= WALL_VIEWS);
+        let (mode, (width, height), lod, levels, hzb) = if view == 0 {
+            (
+                0u32,
+                (self.settings.width as f32, self.settings.height as f32),
+                BRICK_LOD_PX,
+                self.targets.hzb_mips.len() as u32,
+                &self.targets.hzb,
+            )
         } else {
-            (1, SHADOW_RES as f32, BRICK_LOD_TEXELS)
+            (
+                1,
+                (SHADOW_RES as f32, SHADOW_RES as f32),
+                BRICK_LOD_TEXELS,
+                SHADOW_HZB_LEVELS,
+                &self.shadow_hzb.0,
+            )
         };
         for w in &walls {
             let c = &w.cull[set];
             let args: [u32; 8] = [BLOCK_TRIS * 3, 0, 0, 0, BOX_TRIS * 3, 0, 0, 0];
             ctx.queue.write_buffer(&c.args, 0, bytemuck::cast_slice(&args));
-            let params: [u32; 4] = [mode, viewport.to_bits(), lod.to_bits(), w.count];
+            let params: [u32; 8] =
+                [mode, height.to_bits(), lod.to_bits(), w.count, width.to_bits(), levels, 0, 0];
             ctx.queue.write_buffer(&c.params, 0, bytemuck::cast_slice(&params));
         }
         let mut p = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("brick_cull"),
             timestamp_writes: None,
         });
-        p.set_pipeline(&self.pipes.brick_cull);
+        let pipe = if late { &self.pipes.brick_cull_late } else { &self.pipes.brick_cull_early };
+        p.set_pipeline(pipe);
         for w in walls {
             let c = &w.cull[set];
+            let mut res = vec![
+                ub.clone(),
+                c.params.as_entire_binding(),
+                w.buf.as_entire_binding(),
+                c.list.as_entire_binding(),
+                c.args.as_entire_binding(),
+                w.seen[view].as_entire_binding(),
+            ];
+            if late {
+                res.push(wgpu::BindingResource::TextureView(hzb));
+            }
+            let bg = self.bind(&ctx.device, &pipe.get_bind_group_layout(0), &res);
+            p.set_bind_group(0, &bg, &[]);
+            p.dispatch_workgroups(w.count.div_ceil(64), 1, 1);
+        }
+    }
+
+    /// Build an occlusion depth pyramid (hzb.wgsl, ADR-098) of `depth` (`w`×`h`) into `mips` (level 0 half its
+    /// size); `sun`: a cascade's depth (stored negated).
+    fn build_hzb(
+        &self,
+        d: &wgpu::Device,
+        enc: &mut wgpu::CommandEncoder,
+        depth: &wgpu::TextureView,
+        (w, h): (u32, u32),
+        mips: &[wgpu::TextureView],
+        sun: bool,
+    ) {
+        let mut p = enc
+            .begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("hzb"), timestamp_writes: None });
+        let (zw, zh) = (w.div_ceil(2), h.div_ceil(2));
+        let bg = self.bind(
+            d,
+            &self.pipes.hzb.get_bind_group_layout(0),
+            &[
+                wgpu::BindingResource::TextureView(depth),
+                wgpu::BindingResource::TextureView(&mips[0]),
+                self.hzb_params[usize::from(sun)].as_entire_binding(),
+            ],
+        );
+        p.set_pipeline(&self.pipes.hzb);
+        p.set_bind_group(0, &bg, &[]);
+        p.dispatch_workgroups(zw.div_ceil(8), zh.div_ceil(8), 1);
+        p.set_pipeline(&self.pipes.hzb_halve);
+        for k in 1..mips.len() {
+            let (lw, lh) = ((zw >> k).max(1), (zh >> k).max(1));
             let bg = self.bind(
-                &ctx.device,
-                &self.pipes.brick_cull.get_bind_group_layout(0),
+                d,
+                &self.pipes.hzb_halve.get_bind_group_layout(0),
                 &[
-                    ub.clone(),
-                    c.params.as_entire_binding(),
-                    w.buf.as_entire_binding(),
-                    c.list.as_entire_binding(),
-                    c.args.as_entire_binding(),
+                    wgpu::BindingResource::TextureView(&mips[k - 1]),
+                    wgpu::BindingResource::TextureView(&mips[k]),
                 ],
             );
             p.set_bind_group(0, &bg, &[]);
-            p.dispatch_workgroups(w.count.div_ceil(64), 1, 1);
+            p.dispatch_workgroups(lw.div_ceil(8), lh.div_ceil(8), 1);
         }
     }
 
@@ -3378,6 +3541,22 @@ impl Renderer {
         let bark_sig = bark_lod.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, r| {
             (h ^ (u64::from(r.start) << 32 | u64::from(r.end))).wrapping_mul(0x100_0000_01b3)
         });
+        if self.trees.is_some() && self.shadow_base.is_none() {
+            self.shadow_base = Some(["shadow_base", "shadow_base_near"].map(|label| {
+                let t = tex2d(
+                    d,
+                    label,
+                    SHADOW_RES,
+                    SHADOW_RES,
+                    DEPTH,
+                    wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::COPY_SRC
+                        | wgpu::TextureUsages::TEXTURE_BINDING,
+                );
+                let v = view(&t);
+                (t, v)
+            }));
+        }
         let mut refreshed = [false; 2];
         for (cascade, refreshed) in refreshed.iter_mut().enumerate() {
             let (live, fbuf, cvp) = if cascade == 0 {
@@ -3387,17 +3566,20 @@ impl Renderer {
             };
             let layered =
                 self.trees.is_some() || scene.plants.is_some() || (cascade == 1 && self.grass.is_some());
-            let key = ShadowKey {
-                view_proj: cvp.to_cols_array(),
-                generation: self.static_gen,
-                bark: bark_sig,
-                layered,
-            };
+            let key = ShadowKey { view_proj: cvp.to_cols_array(), generation: self.static_gen, layered };
+            // With trees the layers are: base (cached on `key`) → static (base + bark, cached on the bark LOD too)
+            // → live (static + animated casters, every frame).
+            let base = self.shadow_base.as_ref().filter(|_| self.trees.is_some()).map(|b| &b[cascade]);
             let ub = fbuf.as_entire_binding();
-            if self.shadow_key[cascade] != Some(key) || !self.settings.quality.shadow_cache {
+            let base_dirty = self.shadow_key[cascade] != Some(key) || !self.settings.quality.shadow_cache;
+            if base_dirty {
                 self.shadow_key[cascade] = Some(key);
                 *refreshed = true;
-                let target = if layered { &self.shadow_static[cascade] } else { live };
+                let target = match base {
+                    Some((_, v)) => v,
+                    None if layered => &self.shadow_static[cascade],
+                    None => live,
+                };
                 self.cull_walls(ctx, &mut enc, 1 + cascade, &ub);
                 let bg = self.bind(d, &self.pipes.shadow.get_bind_group_layout(0), std::slice::from_ref(&ub));
                 let mut p = depth_pass(
@@ -3430,21 +3612,6 @@ impl Renderer {
                     p.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
                     p.draw_indexed(0..*n, 0, 0..1);
                 }
-                // Bark: static apart from the growth animation (set_tree_scales bumps the generation).
-                if let Some(tr) = &self.trees {
-                    let bg = self.bind(
-                        d,
-                        &self.pipes.shadow_tree.get_bind_group_layout(0),
-                        &[ub.clone(), tr.anim.as_entire_binding()],
-                    );
-                    p.set_pipeline(&self.pipes.shadow_tree);
-                    p.set_bind_group(0, &bg, &[]);
-                    p.set_vertex_buffer(0, tr.vbuf.slice(..));
-                    p.set_index_buffer(tr.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-                    for (i, (lod, (_, base))) in bark_lod.iter().zip(&tr.draws).enumerate() {
-                        p.draw_indexed(lod.clone(), *base, i as u32..i as u32 + 1);
-                    }
-                }
                 self.draw_walls(
                     d,
                     &mut p,
@@ -3452,6 +3619,45 @@ impl Renderer {
                     1 + cascade,
                     &ub,
                 );
+                drop(p);
+                // Bricks the early set missed, against a depth pyramid of the casters so far (ADR-098).
+                if self.walls.as_ref().is_some_and(|w| w.count > 0) {
+                    self.build_hzb(d, &mut enc, target, (SHADOW_RES, SHADOW_RES), &self.shadow_hzb.1, true);
+                    self.cull_walls(ctx, &mut enc, WALL_VIEWS + 1 + cascade, &ub);
+                    let mut p = depth_pass(&mut enc, target, wgpu::LoadOp::Load, None);
+                    self.draw_walls(
+                        d,
+                        &mut p,
+                        [&self.pipes.shadow_brick, &self.pipes.shadow_brick_far],
+                        WALL_VIEWS + 1 + cascade,
+                        &ub,
+                    );
+                }
+            }
+            // Bark: static apart from the growth animation (set_tree_scales bumps the generation) and its LOD.
+            if let (Some(tr), Some((base_tex, _))) = (&self.trees, base)
+                && (base_dirty || self.shadow_bark[cascade] != Some((key, bark_sig)))
+            {
+                self.shadow_bark[cascade] = Some((key, bark_sig));
+                *refreshed = true;
+                enc.copy_texture_to_texture(
+                    base_tex.as_image_copy(),
+                    self.shadow_static_tex[cascade].as_image_copy(),
+                    wgpu::Extent3d { width: SHADOW_RES, height: SHADOW_RES, depth_or_array_layers: 1 },
+                );
+                let mut p = depth_pass(&mut enc, &self.shadow_static[cascade], wgpu::LoadOp::Load, None);
+                let bg = self.bind(
+                    d,
+                    &self.pipes.shadow_tree.get_bind_group_layout(0),
+                    &[ub.clone(), tr.anim.as_entire_binding()],
+                );
+                p.set_pipeline(&self.pipes.shadow_tree);
+                p.set_bind_group(0, &bg, &[]);
+                p.set_vertex_buffer(0, tr.vbuf.slice(..));
+                p.set_index_buffer(tr.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                for (i, (lod, (_, base))) in bark_lod.iter().zip(&tr.draws).enumerate() {
+                    p.draw_indexed(lod.clone(), *base, i as u32..i as u32 + 1);
+                }
             }
             if !layered {
                 continue;
@@ -3958,6 +4164,20 @@ impl Renderer {
                     p.draw(0..6, 0..tr.n_litter);
                 }
             }
+        }
+        // Bricks the early set missed (ADR-098): a depth pyramid of the G-buffer so far, the rest of the bricks
+        // tested against it, the visible ones drawn on top.
+        if self.walls.as_ref().is_some_and(|w| w.count > 0) {
+            self.build_hzb(d, &mut enc, &t.depth, (w, h), &t.hzb_mips, false);
+            self.cull_walls(ctx, &mut enc, WALL_VIEWS, &ub);
+            let mut p = gbuffer_pass(&mut enc, t, wgpu::LoadOp::Load, None);
+            self.draw_walls(
+                d,
+                &mut p,
+                [&self.pipes.gbuffer_brick, &self.pipes.gbuffer_brick_far],
+                WALL_VIEWS,
+                &ub,
+            );
         }
         let groups = (w.div_ceil(8), h.div_ceil(8));
         let low = lowres_dims(&self.settings).0;
@@ -4499,6 +4719,46 @@ impl Renderer {
         let data = slice.get_mapped_range().ok()?;
         let v: &[u32] = bytemuck::cast_slice(&data);
         Some([v[0], v[1], v[2], v[3]])
+    }
+
+    /// Bricks drawn last frame per cull set (camera, near cascade, far cascade): [hand-cut blocks, boxes], summed
+    /// over the wall buffers. Diagnostics (bench); waits for the GPU.
+    pub fn wall_counts(&self, ctx: &GpuContext) -> [[u32; 2]; WALL_VIEWS] {
+        let walls: Vec<&WallInst> = self.walls.iter().filter(|w| w.count > 0).collect();
+        let mut out = [[0; 2]; WALL_VIEWS];
+        if walls.is_empty() {
+            return out;
+        }
+        let n = (walls.len() * WALL_SETS) as u64;
+        let buf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("wall_counts"),
+            size: n * 8,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut enc = ctx.device.create_command_encoder(&Default::default());
+        let mut at = 0;
+        for w in &walls {
+            for c in &w.cull {
+                enc.copy_buffer_to_buffer(&c.args, 4, &buf, at, 4);
+                enc.copy_buffer_to_buffer(&c.args, 20, &buf, at + 4, 4);
+                at += 8;
+            }
+        }
+        ctx.queue.submit([enc.finish()]);
+        let slice = buf.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        ctx.wait_idle();
+        if let Ok(data) = slice.get_mapped_range() {
+            let v: &[u32] = bytemuck::cast_slice(&data);
+            // Early and late sets (ADR-098) count together per view.
+            for (k, pair) in v.as_chunks::<2>().0.iter().enumerate() {
+                let view = k % WALL_SETS % WALL_VIEWS;
+                out[view][0] += pair[0];
+                out[view][1] += pair[1];
+            }
+        }
+        out
     }
 
     /// GPU time of the frame last read by `gpu_timings` (first pass start to last pass end, ms); `None` unless

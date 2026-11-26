@@ -1944,3 +1944,36 @@ openings), so an edit re-lays only the runs it touched; laying and instances run
 G-buffer 78 → 3.1 ms, frame p50 104 → 14 ms (shadow cache off: shadow 16.5 + 33.5 ms → 2.0 + 2.3 ms); editor smoke
 18.7 ms/frame with a sculpt stroke; ground re-lay 62 → 1.1 ms, height-drag frame 4-5 ms. Look unchanged
 (docs/shots/g7/iter17_*; G7 bookmarks ΔE ≤ 0.004).
+
+## ADR-098 Perf pass 1 (after G7): two-phase brick occlusion culling, two-level shadow cache (accepted, 2026-11-27)
+**Context.** New standing rule (CLAUDE.md "Performance pass"): after every gate, a pass toward 120 fps (p95 ≤ 8.33 ms
+wall) fullscreen on the M5 Pro (3600×2260 backing size, Balanced 0.75 scale, dynamic resolution pinned) on a heavy
+scene, with no visual change. Heavy scene `scenes/perf_heavy.json` (+ `bookmarks/perf_heavy_*`): forest terrain +
+grass strokes, 265 trees, g2_base's 2.1 km of walls + the G7 walls (220k bricks), two water bodies with falls, rocks,
+plants. Baseline 20-34 ms p50, with 36 ms hitches every few frames while orbiting.
+**Findings.** (1) 68k hand-cut blocks (11M triangles) drawn by the camera in close views, most behind other walls.
+(2) The shadow cache key held the bark LOD signature, so any tree changing LOD with camera distance re-rendered both
+cascades' static layer — every wall brick — (+18 ms, every 5-10 frames of an orbit). (3) The near cascade is a
+32 m column along the sun: with a low sun it crosses most of the maze (136k blocks).
+**Decision.**
+- Two-phase occlusion culling of bricks in every view (camera, both cascades): `main_early` draws the bricks seen
+  last time; a depth pyramid (`hzb.wgsl`/`hzb_halve.wgsl`, farthest depth per texel, conservative at edges; the sun's
+  depth stored negated so "nearer = larger" everywhere) is built from what is drawn; `main_late` tests every other
+  brick's bounding cube against it and draws those not entirely behind it, then refreshes `seen`. A skipped brick
+  lies behind already-drawn depth, so the image is unchanged. The camera's late bricks go in a G-buffer pass
+  resumed after the canopies; a cascade's late bricks right after its base layer.
+- Cascade frustum culling also tests the cascade's depth range (shadow passes clip depth).
+- Two-level shadow cache with trees: base (terrain, rocks, boulders, walls) keyed on the cascade view + static
+  generation; static = copy of base + bark, rebuilt when the bark LOD changes; live = static + animated casters.
+  Depth composition is order-independent, so the maps are identical. +2 × 64 MB GPU memory (only with trees).
+- Tooling: `bench` reports wall p95/p99, bricks per view, `GOUACHE_BENCH_TOD_STEP` (running day),
+  `GOUACHE_BENCH_SERIES` (per-frame times), `GOUACHE_BENCH_VARIANTS` (re-run with other shader directories in the same
+  process: ablations); editor `GOUACHE_EDITOR_FULLSCREEN=1`, `GOUACHE_EDITOR_DYNAMIC=0`.
+**Verification.** `golden` vs the pre-pass binary on 8 bookmarks (heavy close/forest/overview/low, g7_wall_close,
+g7_corner, g4_forest, g5_pond): mean ΔE ≤ 0.004, max 2 — the same as the old binary against itself (atomic ordering
+noise). Stability on perf_heavy_close identical (0.0018 / 0.0286, sharpness 0.930).
+**Result.** 3600×2260 p50: close 34.3 → 21.0 ms, forest 34.2 → 21.1, low 24.3 → 19.0; orbit hitches gone (p99 37 →
+22); full shadow refresh (worst case of a moving sun) close 50.6 → 29.3 ms. **Target not met** (see docs/BENCH.md):
+~9 ms of the frame is independent of the render scale and the rest is spread over ~25 passes of 0.3-1.5 ms each.
+**Tried without gain.** `load_brick` per-field loads (compiler already does it); TAAU 3×3 gather through workgroup
+memory (+0.35 ms: Apple's texture cache already serves those loads, the barrier costs more).

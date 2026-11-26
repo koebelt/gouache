@@ -9,7 +9,7 @@ closed (`docs/DECISIONS.md`) before changing anything.
 
 ## The target (non-negotiable)
 - **120 fps = p95 frame ≤ 8.33 ms, wall time** (not the summed pass time), on the dev machine (Apple M5 Pro),
-  **fullscreen 3024×1964**, Balanced preset at its base render scale (0.75, TAAU), **dynamic resolution pinned**
+  **fullscreen at the display's native backing size (3600×2260 on this machine, 2026-11-27)**, Balanced preset at its base render scale (0.75, TAAU), **dynamic resolution pinned**
   (dynamic resolution is a safety net, never the way the target is met), on the **heavy scene**.
 - Must hold in three situations: steady orbit, editing with the gate's tools (brush strokes, wall drag, tree/rock
   placement…), and time of day moving. CPU frame (encode + ECS + rebuilds) counts: a 30 ms stroke hitch is a miss.
@@ -38,7 +38,7 @@ rewriting a system or a pass from scratch — as long as the output is unchanged
 
 ## Procedure
 1. **Measure** (release builds only):
-   `GOUACHE_RENDER_SCALE=0.75 GOUACHE_BENCH_WALL=1 ./target/release/gouache_cli bench --bookmark <b> --width 3024 --height 1964 --steady`
+   `GOUACHE_RENDER_SCALE=0.75 GOUACHE_BENCH_WALL=1 ./target/release/gouache_cli bench --bookmark <b> --width 3600 --height 2260 --steady`
    per heavy bookmark (min of 3 runs), then without `GOUACHE_BENCH_WALL` for the per-pass split, then without
    `--steady` (re-drape/edit worst case). Editor: fullscreen, vsync off, `GOUACHE_EDITOR_PROFILE=1`,
    `GOUACHE_EDITOR_EXIT_AFTER`, each tool of the gate (`GOUACHE_EDITOR_TOOL=…`). CPU: `cargo flamegraph`/`samply`

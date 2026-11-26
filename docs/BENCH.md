@@ -243,3 +243,45 @@ tetrahedral SDF normal and sky ambient for SDF hits (0 ms). Stability (§12) unc
 | 10 m wall meshing, uncached (CPU) | 4.2 ms (~150 triangles / block + mortar) |
 | drawing a 30 m wall in 2 s (CPU per frame, test) | drag 0.2 ms + wall meshes 5.5 ms |
 | editor smoke, wall tool (2560×1440 window, 40 % render) | 16.9 ms/frame (terrain brush 14 ms) |
+
+## Perf pass 1 after G7 (ADR-098, 2026-11-27) — heavy scene, 3600×2260, scale 0.75, M5 Pro
+Rule (CLAUDE.md): p95 wall ≤ 8.33 ms fullscreen (backing size 3600×2260), Balanced 0.75 pinned, heavy scene
+`scenes/perf_heavy.json` (220k bricks, 265 trees, water, rocks, plants). `bench --steady`, `GOUACHE_BENCH_WALL=1`,
+lowest p50 of 3 runs. Before = the binary at `1d19b4b` (no p95 in that bench).
+
+| view | before p50 | after p50 / p95 / p99 |
+|---|---|---|
+| overview | 20.36 | 19.69 / 20.43 / 20.78 |
+| close | 34.26 | 21.02 / 21.64 / 22.17 |
+| low | 24.32 | 19.03 / 20.13 / 20.22 |
+| forest | 34.20 | 21.13 / 21.67 / 21.85 |
+| water | 21.04 | 20.49 / 20.84 / 21.09 |
+| close, shadow refresh every frame | 50.60 | 29.29 |
+| overview, shadow refresh every frame | 24.46 | 23.17 |
+| close, running day (1.16e-5/frame) | — | 20.05 / 27.39 / 27.65 |
+| overview, running day | — | 18.83 / 21.19 / 21.60 |
+
+Editor, fullscreen 3600×2260 (rendered 2700×1695), vsync off, smoke test with a raise stroke: close 21.4 ms/frame,
+overview 22.5 ms/frame (sculpt CPU 5.6-7.6 ms; the main thread mostly waits on the GPU). Wall tool on the heavy scene
+(2560×1440 window): 30.7 ms/frame — every brick edit bumps the static generation, so both cascades re-render.
+
+Bricks per view (close): camera 68,000 blocks + 56,006 boxes → 17,905 + 10,812; near cascade on refresh 136,222 →
+52,978 blocks; scene cascade 220,131 → 105,730 boxes. Orbit hitches (+18 ms every 5-10 frames: bark LOD in the shadow
+cache key) gone.
+
+Where the rest goes (overview, wall time saved by emptying one pass in a copy of the shaders, 3024×1964 at 0.75 —
+`GOUACHE_BENCH_VARIANTS`): TAAU 1.5, grass (spawn + draw) 1.6, sun shadow PCSS 1.05, lighting 1.0, shadow filter 0.9,
+SSGI trace 0.8 + filter 0.8 + temporal 0.2, GTAO 0.6 + filter 0.3, water 0.95, terrain G-buffer 0.9, canopy 0.4-1.1,
+GI probes 0.5, bloom 0.4, grass shadow 0.2, bark 0.2. All shaders emptied: 2.2 ms (passes, copies, clears).
+Render-scale sweep (overview, 3024×1964 output): 0.5 → 11.8, 0.6 → 14.1, 0.75 → 16.3, 1.0 → 20.7 ms: ~8.8 ms does
+not depend on the render scale (output-resolution TAAU/bloom/tonemap, geometry, shadow maps, probes).
+
+Remaining gap to 8.33 ms: ~12 ms at 3600×2260. Next steps, by expected gain:
+1. Shadow refresh on a moving sun or a wall edit (+9 ms in close views): redraw only the dirty sun-space rectangle
+   (scissored clear + casters in it) for edits; for the running day, spread the sun steps so both cascades never
+   refresh on the same frame, and cheaper brick shadow vertices (positions only, cached per brick on the GPU).
+2. Fixed cost: grass spawn/draw (1.6), water surface shading (0.95), terrain G-buffer (0.9), output-resolution TAAU
+   (1.5, ALU: 9 exp + 5 bilinear taps per output pixel).
+3. Per-pixel passes (sun shadow + filter + lighting 3 ms, SSGI 1.8, GTAO 0.9): fewer full-screen passes, cheaper
+   formats; each needs a golden check.
+4. Wall tool: partial shadow refresh (1) and per-run instance uploads already in place; measure again.

@@ -1,0 +1,17 @@
+{
+ "name": "perf_heavy_overview",
+ "scene": "scenes/perf_heavy.json",
+ "camera": {
+  "eye": [
+   78,
+   58,
+   78
+  ],
+  "target": [
+   0,
+   1,
+   0
+  ],
+  "fov_y_deg": 38
+ }
+}
