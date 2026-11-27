@@ -1207,10 +1207,199 @@ pub fn block_library() -> Vec<BlockTri> {
     out
 }
 
+/// Corner slots of the shared indexed block (perf, ADR-098): two triangle corners share a slot when they are the same
+/// library point in every variant (mortar corners apart). The shadow pass draws regular bricks indexed over these.
+pub const BLOCK_SLOTS: u32 = 104;
+/// Instance flag (row 6 `y` bits): the brick's deformation turns a triangle against the library winding, makes one
+/// nearly edge-on to its part or degenerate; such bricks keep the per-triangle (non-indexed) shadow path.
+pub const FLAG_IRREGULAR: u32 = 8;
+
+/// The indexed block (ADR-098): per variant and slot, [k (xyz) + mortar flag (w), d (xyz)], and the index lists
+/// (slot per corner, `BLOCK_TRIS` × 3) wound as the GPU winds each triangle of an unmirrored brick (`[0]`) and of a
+/// mirrored one (`[1]`, block triangles reversed; the mortar box is never mirrored).
+pub struct IndexedBlock {
+    /// `BLOCK_VARIANTS` × `BLOCK_SLOTS` corners.
+    pub corners: Vec<[[f32; 4]; 2]>,
+    /// [unmirrored, mirrored] index lists.
+    pub indices: [Vec<u16>; 2],
+}
+
+/// The library triangles and, per block-library triangle, its natural winding flip (unmirrored, undeformed).
+struct LibraryTables {
+    lib: Vec<BlockTri>,
+    flip: Vec<bool>,
+    slots: Vec<[u16; 3]>,
+}
+
+fn library_tables() -> &'static LibraryTables {
+    static T: std::sync::OnceLock<LibraryTables> = std::sync::OnceLock::new();
+    T.get_or_init(|| {
+        let lib = block_library();
+        let n = BLOCK_TRIS as usize;
+        let key = |t: &BlockTri, j: usize| -> [u32; 7] {
+            let mut k = [0u32; 7];
+            for a in 0..3 {
+                k[a] = t.k[j][a].to_bits();
+                k[3 + a] = t.d[j][a].to_bits();
+            }
+            k[6] = u32::from(t.dir[3] > 1.5);
+            k
+        };
+        // Signature of a triangle corner: its point's index among each variant's distinct points.
+        let mut sigs: Vec<Vec<u32>> = vec![Vec::with_capacity(BLOCK_VARIANTS as usize); n * 3];
+        for v in 0..BLOCK_VARIANTS as usize {
+            let mut points: Vec<[u32; 7]> = Vec::new();
+            for c in 0..n * 3 {
+                let k = key(&lib[v * n + c / 3], c % 3);
+                let id = points.iter().position(|p| *p == k).unwrap_or_else(|| {
+                    points.push(k);
+                    points.len() - 1
+                });
+                sigs[c].push(id as u32);
+            }
+        }
+        let mut uniq: Vec<&Vec<u32>> = Vec::new();
+        let slot_of: Vec<u16> = sigs
+            .iter()
+            .map(|s| {
+                let id = uniq.iter().position(|u| *u == s).unwrap_or_else(|| {
+                    uniq.push(s);
+                    uniq.len() - 1
+                });
+                id as u16
+            })
+            .collect();
+        let slots = (0..n).map(|t| [slot_of[t * 3], slot_of[t * 3 + 1], slot_of[t * 3 + 2]]).collect();
+        let half = Vec3::from(LIB_HALF);
+        let flip = lib[..n]
+            .iter()
+            .map(|t| {
+                let l: [Vec3; 3] = std::array::from_fn(|j| {
+                    let k = Vec3::new(t.k[j][0], t.k[j][1], t.k[j][2]);
+                    if t.dir[3] > 1.5 { k } else { k * half + Vec3::new(t.d[j][0], t.d[j][1], t.d[j][2]) }
+                });
+                (l[1] - l[0]).cross(l[2] - l[0]).dot(Vec3::new(t.dir[0], t.dir[1], t.dir[2])) < 0.0
+            })
+            .collect();
+        LibraryTables { lib, flip, slots }
+    })
+}
+
+/// The indexed block for the GPU (see [`IndexedBlock`]).
+pub fn indexed_block() -> IndexedBlock {
+    let t = library_tables();
+    let n = BLOCK_TRIS as usize;
+    let mut corners = vec![[[0.0f32; 4]; 2]; (BLOCK_VARIANTS * BLOCK_SLOTS) as usize];
+    for v in 0..BLOCK_VARIANTS as usize {
+        for (ti, ids) in t.slots.iter().enumerate() {
+            let tri = &t.lib[v * n + ti];
+            for (j, &id) in ids.iter().enumerate() {
+                let mortar = if tri.dir[3] > 1.5 { 1.0 } else { 0.0 };
+                corners[v * BLOCK_SLOTS as usize + id as usize] = [
+                    [tri.k[j][0], tri.k[j][1], tri.k[j][2], mortar],
+                    [tri.d[j][0], tri.d[j][1], tri.d[j][2], 0.0],
+                ];
+            }
+        }
+    }
+    let indices = [false, true].map(|mirrored| {
+        t.slots
+            .iter()
+            .zip(&t.flip)
+            .zip(&t.lib)
+            .flat_map(|((s, &flip), tri)| {
+                let swap = flip ^ (mirrored && tri.dir[3] <= 1.5);
+                if swap { [s[0], s[2], s[1]] } else { *s }
+            })
+            .collect()
+    });
+    IndexedBlock { corners, indices }
+}
+
+/// Whether instance `v` must keep the per-triangle shadow path ([`FLAG_IRREGULAR`]): replays `bricks.wgsl`'s
+/// `brick_vertex` winding for every triangle of its block and compares it with the indexed block's static winding,
+/// with a margin for GPU rounding (edge-on and near-degenerate triangles count as irregular).
+fn winding_irregular(v: &[[f32; 4]; INSTANCE_ROWS]) -> bool {
+    let t = library_tables();
+    let half = Vec3::new(v[2][0], v[2][1], v[2][2]);
+    let taper = v[2][3];
+    let shear = [v[3][0], v[3][1]];
+    let seed = v[4][3].to_bits();
+    let arch = v[5];
+    let arch_mid = v[6][0];
+    let flags = v[6][1].to_bits();
+    let cut = v[6][3];
+    let mortar_off = Vec3::new(v[7][0], v[7][1], v[7][2]);
+    let mortar_half = Vec3::new(v[8][0], v[8][1], v[8][2]);
+    let flat: Vec<f32> = v[16..22].iter().flatten().copied().collect();
+    let nudge: [Vec3; 8] = std::array::from_fn(|i| Vec3::new(flat[i * 3], flat[i * 3 + 1], flat[i * 3 + 2]));
+    let tri8 = |f: Vec3| {
+        let z0 = nudge[0].lerp(nudge[1], f.x).lerp(nudge[2].lerp(nudge[3], f.x), f.y);
+        let z1 = nudge[4].lerp(nudge[5], f.x).lerp(nudge[6].lerp(nudge[7], f.x), f.y);
+        z0.lerp(z1, f.z)
+    };
+    // `rs_hash` in bricks.wgsl.
+    let vh = hash_u32(seed ^ 0x7a11);
+    let m = Vec3::new(
+        if (vh >> 8) & 1 != 0 { -1.0 } else { 1.0 },
+        if (vh >> 9) & 1 != 0 { -1.0 } else { 1.0 },
+        if (vh >> 10) & 1 != 0 { -1.0 } else { 1.0 },
+    );
+    let mirrored = m.x * m.y * m.z < 0.0;
+    let variant = (vh % BLOCK_VARIANTS) as usize;
+    let n = BLOCK_TRIS as usize;
+    let block_local = |p: Vec3| {
+        let f = (p / half * 0.5 + 0.5).clamp(Vec3::ZERO, Vec3::ONE);
+        let mut l = p + tri8(f);
+        let fy = (l.y / half.y * 0.5 + 0.5).clamp(0.0, 1.0);
+        l.x *= taper + (1.0 - taper) * fy;
+        l.y += (shear[0] + (shear[1] - shear[0]) * fy) * l.x;
+        if flags & 1 != 0 {
+            let d = (l.x - arch[0]) / arch[1];
+            if d.abs() < 1.0 {
+                l.y = l.y.max(arch[2] + (arch[3] - arch[2]) * (1.0 - d * d).sqrt() - arch_mid);
+            }
+        }
+        l
+    };
+    let mortar_local = |k: Vec3| {
+        let mut l = mortar_off + k * mortar_half;
+        let fy = ((l.y + half.y) / (2.0 * half.y)).clamp(0.0, 1.0);
+        l.y += (shear[0] + (shear[1] - shear[0]) * fy) * l.x;
+        l
+    };
+    let has_mortar = mortar_half.min_element() > 0.0;
+    for ti in 0..n {
+        let tri = &t.lib[variant * n + ti];
+        let mortar = tri.dir[3] > 1.5;
+        if mortar && !has_mortar {
+            continue;
+        }
+        let l: [Vec3; 3] = std::array::from_fn(|j| {
+            let k = Vec3::new(tri.k[j][0], tri.k[j][1], tri.k[j][2]);
+            let d = Vec3::new(tri.d[j][0], tri.d[j][1], tri.d[j][2]);
+            if mortar { mortar_local(k) } else { block_local((k * half + d * cut) * m) }
+        });
+        let mut dir = Vec3::new(tri.dir[0], tri.dir[1], tri.dir[2]);
+        if !mortar {
+            dir *= m;
+        }
+        let nrm = (l[1] - l[0]).cross(l[2] - l[0]);
+        let dot = nrm.dot(dir);
+        if nrm.length_squared() < 1e-10 || dot.abs() < 1e-3 * nrm.length() * dir.length() {
+            return true;
+        }
+        if (dot < 0.0) != (t.flip[ti] ^ (mirrored && !mortar)) {
+            return true;
+        }
+    }
+    false
+}
+
 /// One brick on the GPU (`INSTANCE_ROWS` × vec4, mirrored by `bricks.wgsl`):
 /// 0 centre, grow · 1 rotation (quaternion) · 2 half-size, taper · 3 shear (bottom, top), ground, seam_top ·
 /// 4 sRGB colour, seed (bits) · 5 arch [centre x, half-width, spring, crown] · 6 arch mid, flags (bits: 1 arch,
-/// 2 open −x, 4 open +x), mortar shade, cut scale · 7 mortar offset · 8 mortar half-size · 9-14 bulge at the eight
+/// 2 open −x, 4 open +x, 8 irregular winding), mortar shade, cut scale · 7 mortar offset · 8 mortar half-size · 9-14 bulge at the eight
 /// box corners (xyz packed) · 15 pivot (the grown-from point) · 16-21 corner nudges of the block (xyz packed).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
@@ -1263,6 +1452,9 @@ pub fn brick_instance(b: &Brick) -> BrickInstance {
     v[15] = pivot.extend(0.0).to_array();
     for (i, c) in pack(&BlockShape::corner_nudges(b.seed)).chunks(4).enumerate() {
         v[16 + i].copy_from_slice(c);
+    }
+    if winding_irregular(&v) {
+        v[6][1] = f32::from_bits(flags | FLAG_IRREGULAR);
     }
     BrickInstance { v }
 }

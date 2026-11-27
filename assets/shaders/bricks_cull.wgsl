@@ -38,6 +38,29 @@ struct DrawArgs {
 // [near (blocks), far (boxes)].
 @group(0) @binding(4) var<storage, read_write> args: array<DrawArgs, 2>;
 
+struct DrawIndexedArgs {
+    index_count: u32,
+    instance_count: atomic<u32>,
+    first_index: u32,
+    base_vertex: i32,
+    first_instance: u32,
+};
+// A cascade's regular near bricks, drawn indexed (ADR-098): [unmirrored, mirrored].
+@group(0) @binding(7) var<storage, read_write> args_idx: array<DrawIndexedArgs, 2>;
+
+// `brick_wall::FLAG_IRREGULAR`: keeps the per-triangle path.
+const FLAG_IRREGULAR: u32 = 8u;
+
+fn rs_hash(v: u32) -> u32 {
+    var x = v;
+    x ^= x >> 16u;
+    x *= 0x7feb352du;
+    x ^= x >> 15u;
+    x *= 0x846ca68bu;
+    x ^= x >> 16u;
+    return x;
+}
+
 fn row(m: mat4x4<f32>, r: u32) -> vec4<f32> {
     return vec4(m[0][r], m[1][r], m[2][r], m[3][r]);
 }
@@ -88,12 +111,26 @@ fn emit(i: u32) {
     let m = view_matrix();
     let w = max(dot(row(m, 3u), vec4(c, 1.0)), 1e-3);
     let px = 2.0 * max(half.x, half.y) * grow * length(row(m, 1u).xyz) * 0.5 * cp.viewport / w;
+    // `list` holds two halves: [near (front), far (back)], [indexed unmirrored (front), indexed mirrored (back)].
+    let half_len = arrayLength(&list) / 2u;
     if (px >= cp.lod_px) {
+        if (cp.mode == 1u && (bitcast<u32>(bricks[i][6].y) & FLAG_IRREGULAR) == 0u) {
+            // Mirrored = an odd number of the block's axes flipped (bricks.wgsl `brick_vertex`).
+            let vh = rs_hash(bitcast<u32>(bricks[i][4].w) ^ 0x7a11u);
+            if ((countOneBits((vh >> 8u) & 7u) & 1u) == 0u) {
+                let j = atomicAdd(&args_idx[0].instance_count, 1u);
+                list[half_len + j] = i;
+            } else {
+                let j = atomicAdd(&args_idx[1].instance_count, 1u);
+                list[arrayLength(&list) - 1u - j] = i;
+            }
+            return;
+        }
         let j = atomicAdd(&args[0].instance_count, 1u);
         list[j] = i;
     } else {
         let j = atomicAdd(&args[1].instance_count, 1u);
-        list[arrayLength(&list) - 1u - j] = i;
+        list[half_len - 1u - j] = i;
     }
 }
 

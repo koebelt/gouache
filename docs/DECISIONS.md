@@ -1977,3 +1977,14 @@ noise). Stability on perf_heavy_close identical (0.0018 / 0.0286, sharpness 0.93
 ~9 ms of the frame is independent of the render scale and the rest is spread over ~25 passes of 0.3-1.5 ms each.
 **Tried without gain.** `load_brick` per-field loads (compiler already does it); TAAU 3×3 gather through workgroup
 memory (+0.35 ms: Apple's texture cache already serves those loads, the barrier costs more).
+**Amendment 1 (2026-11-27): indexed brick shadows.** A cascade's near bricks are drawn indexed over 104 corner slots
+shared by all 32 block variants (`brick_wall::indexed_block`: two triangle corners share a slot when they are the
+same library point in every variant), with two index lists wound as `brick_vertex` winds an unmirrored / mirrored
+brick: one vertex invocation per corner instead of three per triangle corner (492 → 104 per brick). Exact only where
+the runtime winding equals the static one, so bricks whose deformation inverts a triangle, makes one nearly edge-on
+(|n·dir| < 1e-3) or degenerate carry `FLAG_IRREGULAR` (computed on the CPU at lay time, replaying the shader) and keep
+the per-triangle path: 813 of 220k on perf_heavy. Tests pin the table (`tests/brick_topology.rs`). Full shadow
+refresh (close, 3600×2260) 29.3 → 27.0 ms; golden at tod 0.42 and 0.3 within noise. Remaining split of a refresh
+frame: cull dispatches ~1.4 ms, shadow brick draws ~3.2 ms; camera bricks ~3.3 ms (flat facet normals need per-triangle
+vertices, so the camera keeps the non-indexed path). Tried without gain: pyramid level 0 at 4×4 with four levels per
+dispatch (coarser → culls less: camera blocks 17.9k → 21.7k, slower).

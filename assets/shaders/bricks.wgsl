@@ -16,11 +16,15 @@ struct BlockTri {
 @group(0) @binding(1) var<storage, read> block: array<BlockTri>;
 // INSTANCE_ROWS rows per brick; see `BrickInstance`.
 @group(0) @binding(2) var<storage, read> bricks: array<array<vec4<f32>, 22>>;
-// Visible bricks (bricks_cull.wgsl): near from the front, far from the back.
+// Visible bricks (bricks_cull.wgsl), two halves: [near (front), far (back)], then for a sun cascade the regular
+// near bricks drawn indexed: [unmirrored (front), mirrored (back)].
 @group(0) @binding(3) var<storage, read> list: array<u32>;
+// The indexed block (ADR-098, `brick_wall::indexed_block`): per variant and corner slot, [k + mortar flag, d].
+@group(0) @binding(4) var<storage, read> corners: array<array<vec4<f32>, 2>>;
 
 const BLOCK_VARIANTS: u32 = 32u;
 const BLOCK_TRIS: u32 = 164u;
+const BLOCK_SLOTS: u32 = 104u;
 // The far box after the variants.
 const BOX_BASE: u32 = BLOCK_VARIANTS * BLOCK_TRIS;
 const MORTAR_COLOR: vec3<f32> = vec3(0.66, 0.52, 0.44);
@@ -375,9 +379,14 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsO
     return vs_main(list[iid], vid, false);
 }
 
+// Length of one half of `list`.
+fn half_list() -> u32 {
+    return arrayLength(&list) / 2u;
+}
+
 @vertex
 fn vs_far(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsOut {
-    return vs_main(list[arrayLength(&list) - 1u - iid], vid, true);
+    return vs_main(list[half_list() - 1u - iid], vid, true);
 }
 
 struct GOut {
@@ -413,5 +422,44 @@ fn vs_shadow(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32)
 
 @vertex
 fn vs_shadow_far(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> @builtin(position) vec4<f32> {
-    return shadow_main(list[arrayLength(&list) - 1u - iid], vid, true);
+    return shadow_main(list[half_list() - 1u - iid], vid, true);
+}
+
+// Indexed shadow block (ADR-098): one invocation per corner slot (the index buffer winds each triangle as
+// `brick_vertex` would for a brick without FLAG_IRREGULAR). The same corner arithmetic as `brick_vertex`.
+fn slot_shadow(bi: u32, slot: u32) -> vec4<f32> {
+    let b = load_brick(bi);
+    if (b.grow <= 0.0) {
+        return DROPPED;
+    }
+    let vh = rs_hash(b.seed ^ 0x7a11u);
+    let c = corners[(vh % BLOCK_VARIANTS) * BLOCK_SLOTS + slot];
+    let m = vec3(
+        select(1.0, -1.0, ((vh >> 8u) & 1u) != 0u),
+        select(1.0, -1.0, ((vh >> 9u) & 1u) != 0u),
+        select(1.0, -1.0, ((vh >> 10u) & 1u) != 0u),
+    );
+    var lp: vec3<f32>;
+    if (c[0].w > 0.5) {
+        if (min(b.mortar_half.x, min(b.mortar_half.y, b.mortar_half.z)) <= 0.0) {
+            return DROPPED;
+        }
+        lp = mortar_local(b, c[0].xyz);
+    } else {
+        lp = block_local(b, (c[0].xyz * b.half + c[1].xyz * b.cut) * m);
+    }
+    let fb = clamp(lp / b.half * 0.5 + 0.5, vec3(0.0), vec3(1.0));
+    let full = b.center + qrot(b.rot, lp) + tri8(b.bulge, fb);
+    let world = b.pivot + (full - b.pivot) * b.grow;
+    return frame.sun_view_proj * vec4(world, 1.0);
+}
+
+@vertex
+fn vs_shadow_idx(@builtin(vertex_index) slot: u32, @builtin(instance_index) iid: u32) -> @builtin(position) vec4<f32> {
+    return slot_shadow(list[half_list() + iid], slot);
+}
+
+@vertex
+fn vs_shadow_idx_mirrored(@builtin(vertex_index) slot: u32, @builtin(instance_index) iid: u32) -> @builtin(position) vec4<f32> {
+    return slot_shadow(list[arrayLength(&list) - 1u - iid], slot);
 }

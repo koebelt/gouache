@@ -202,6 +202,8 @@ struct Pipelines {
     gbuffer_brick_far: wgpu::RenderPipeline,
     shadow_brick: wgpu::RenderPipeline,
     shadow_brick_far: wgpu::RenderPipeline,
+    /// Regular near bricks in a cascade, indexed over the corner slots (ADR-098): [unmirrored, mirrored].
+    shadow_brick_idx: [wgpu::RenderPipeline; 2],
     /// Occlusion culling (ADR-098): bricks seen last time, then the rest against the view's depth pyramid.
     brick_cull_early: wgpu::ComputePipeline,
     brick_cull_late: wgpu::ComputePipeline,
@@ -266,6 +268,8 @@ const BRICK_LOD_TEXELS: f32 = 24.0;
 struct WallCull {
     list: wgpu::Buffer,
     args: wgpu::Buffer,
+    /// A cascade's regular near bricks drawn indexed (ADR-098): [unmirrored, mirrored] indexed indirect draws.
+    args_idx: wgpu::Buffer,
     params: wgpu::Buffer,
 }
 
@@ -299,7 +303,16 @@ impl WallInst {
             wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         );
         let cull = std::array::from_fn(|_| WallCull {
-            list: buf("wall_list", u64::from(cap) * 4, wgpu::BufferUsages::STORAGE),
+            // Two halves: [near, far], [indexed unmirrored, indexed mirrored] (bricks_cull.wgsl).
+            list: buf("wall_list", u64::from(cap) * 8, wgpu::BufferUsages::STORAGE),
+            args_idx: buf(
+                "wall_args_idx",
+                40,
+                wgpu::BufferUsages::STORAGE
+                    | wgpu::BufferUsages::INDIRECT
+                    | wgpu::BufferUsages::COPY_DST
+                    | wgpu::BufferUsages::COPY_SRC,
+            ),
             args: buf(
                 "wall_args",
                 32,
@@ -376,6 +389,10 @@ pub struct Renderer {
     walls: Option<WallInst>,
     /// The shared hand-cut block library (`gouache_buildings::brick_wall::block_library`).
     block_lib: wgpu::Buffer,
+    /// The indexed block for the shadow passes (ADR-098, `brick_wall::indexed_block`): corner slots and the
+    /// [unmirrored, mirrored] index lists.
+    block_corners: wgpu::Buffer,
+    block_idx: [wgpu::Buffer; 2],
     grass: Option<GrassGpu>,
     /// Rock cover per terrain sample (u32 mm of rock surface above the ground, atomic max), written by the rock drape
     /// and read by the grass spawn: grass grows right up to the visible rock (ADR-023). Sized to the terrain grid.
@@ -919,6 +936,7 @@ impl Renderer {
             }
             ctx.queue.submit([enc.finish()]);
         }
+        let indexed = gouache_buildings::brick_wall::indexed_block();
         Ok(Self {
             brush: None,
             rocks: None,
@@ -928,6 +946,23 @@ impl Renderer {
                 label: Some("block_lib"),
                 contents: bytemuck::cast_slice(&gouache_buildings::brick_wall::block_library()),
                 usage: wgpu::BufferUsages::STORAGE,
+            }),
+            block_corners: d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("block_corners"),
+                contents: bytemuck::cast_slice(&indexed.corners),
+                usage: wgpu::BufferUsages::STORAGE,
+            }),
+            block_idx: indexed.indices.each_ref().map(|ix| {
+                let mut ix = ix.clone();
+                // Buffer sizes are multiples of 4 bytes.
+                if ix.len() % 2 == 1 {
+                    ix.push(0);
+                }
+                d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("block_idx"),
+                    contents: bytemuck::cast_slice(&ix),
+                    usage: wgpu::BufferUsages::INDEX,
+                })
             }),
             grass: None,
             wind_time: 0.0,
@@ -1340,6 +1375,10 @@ impl Renderer {
         };
         let shadow_brick = brick_shadow("shadow_brick", "vs_shadow");
         let shadow_brick_far = brick_shadow("shadow_brick_far", "vs_shadow_far");
+        let shadow_brick_idx = [
+            brick_shadow("shadow_brick_idx", "vs_shadow_idx"),
+            brick_shadow("shadow_brick_idx_mirrored", "vs_shadow_idx_mirrored"),
+        ];
         let brick_cull_early = compute_at(lib, "bricks_cull.wgsl", "main_early")?;
         let brick_cull_late = compute_at(lib, "bricks_cull.wgsl", "main_late")?;
         let shadow = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -1990,6 +2029,7 @@ impl Renderer {
             gbuffer_brick_far,
             shadow_brick,
             shadow_brick_far,
+            shadow_brick_idx,
             brick_cull_early,
             brick_cull_late,
             hzb: compute(lib, "hzb.wgsl")?,
@@ -2707,6 +2747,9 @@ impl Renderer {
             let c = &w.cull[set];
             let args: [u32; 8] = [BLOCK_TRIS * 3, 0, 0, 0, BOX_TRIS * 3, 0, 0, 0];
             ctx.queue.write_buffer(&c.args, 0, bytemuck::cast_slice(&args));
+            let n = BLOCK_TRIS * 3;
+            let args_idx: [u32; 10] = [n, 0, 0, 0, 0, n, 0, 0, 0, 0];
+            ctx.queue.write_buffer(&c.args_idx, 0, bytemuck::cast_slice(&args_idx));
             let params: [u32; 8] =
                 [mode, height.to_bits(), lod.to_bits(), w.count, width.to_bits(), levels, 0, 0];
             ctx.queue.write_buffer(&c.params, 0, bytemuck::cast_slice(&params));
@@ -2730,7 +2773,17 @@ impl Renderer {
             if late {
                 res.push(wgpu::BindingResource::TextureView(hzb));
             }
-            let bg = self.bind(&ctx.device, &pipe.get_bind_group_layout(0), &res);
+            let mut entries: Vec<wgpu::BindGroupEntry<'_>> = res
+                .into_iter()
+                .enumerate()
+                .map(|(i, resource)| wgpu::BindGroupEntry { binding: i as u32, resource })
+                .collect();
+            entries.push(wgpu::BindGroupEntry { binding: 7, resource: c.args_idx.as_entire_binding() });
+            let bg = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("brick_cull"),
+                layout: &pipe.get_bind_group_layout(0),
+                entries: &entries,
+            });
             p.set_bind_group(0, &bg, &[]);
             p.dispatch_workgroups(w.count.div_ceil(64), 1, 1);
         }
@@ -2804,6 +2857,28 @@ impl Renderer {
                 p.set_pipeline(pipe);
                 p.set_bind_group(0, &bg, &[]);
                 p.draw_indirect(&c.args, 16 * k as u64);
+            }
+            // A cascade's regular near bricks, indexed over the block's corner slots (ADR-098).
+            if set % WALL_VIEWS != 0 {
+                for (k, pipe) in self.pipes.shadow_brick_idx.iter().enumerate() {
+                    let bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("shadow_brick_idx"),
+                        layout: &pipe.get_bind_group_layout(0),
+                        entries: &[
+                            wgpu::BindGroupEntry { binding: 0, resource: ub.clone() },
+                            wgpu::BindGroupEntry { binding: 2, resource: w.buf.as_entire_binding() },
+                            wgpu::BindGroupEntry { binding: 3, resource: c.list.as_entire_binding() },
+                            wgpu::BindGroupEntry {
+                                binding: 4,
+                                resource: self.block_corners.as_entire_binding(),
+                            },
+                        ],
+                    });
+                    p.set_pipeline(pipe);
+                    p.set_bind_group(0, &bg, &[]);
+                    p.set_index_buffer(self.block_idx[k].slice(..), wgpu::IndexFormat::Uint16);
+                    p.draw_indexed_indirect(&c.args_idx, 20 * k as u64);
+                }
             }
         }
     }
@@ -4732,7 +4807,7 @@ impl Renderer {
         let n = (walls.len() * WALL_SETS) as u64;
         let buf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("wall_counts"),
-            size: n * 8,
+            size: n * 16,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -4742,7 +4817,9 @@ impl Renderer {
             for c in &w.cull {
                 enc.copy_buffer_to_buffer(&c.args, 4, &buf, at, 4);
                 enc.copy_buffer_to_buffer(&c.args, 20, &buf, at + 4, 4);
-                at += 8;
+                enc.copy_buffer_to_buffer(&c.args_idx, 4, &buf, at + 8, 4);
+                enc.copy_buffer_to_buffer(&c.args_idx, 24, &buf, at + 12, 4);
+                at += 16;
             }
         }
         ctx.queue.submit([enc.finish()]);
@@ -4752,10 +4829,11 @@ impl Renderer {
         if let Ok(data) = slice.get_mapped_range() {
             let v: &[u32] = bytemuck::cast_slice(&data);
             // Early and late sets (ADR-098) count together per view.
-            for (k, pair) in v.as_chunks::<2>().0.iter().enumerate() {
+            // Blocks drawn indexed (ADR-098) count as blocks.
+            for (k, q) in v.as_chunks::<4>().0.iter().enumerate() {
                 let view = k % WALL_SETS % WALL_VIEWS;
-                out[view][0] += pair[0];
-                out[view][1] += pair[1];
+                out[view][0] += q[0] + q[2] + q[3];
+                out[view][1] += q[1];
             }
         }
         out
