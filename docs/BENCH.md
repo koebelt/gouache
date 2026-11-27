@@ -309,3 +309,14 @@ PCSS 1.9, TAAU 1.7, SSGI 1.55, GTAO group 1.5, G-buffer fragment 1.3, lighting 1
 shadow copies 0.8, GI probes 0.6, shadow reduce 0.48, bloom 0.47, brick cull 0.39, tonemap 0.35, grass spawn 0.33.
 Ablation caveat: emptying a producer pass also makes its consumers cheaper (untouched textures stay compressed on
 Apple GPUs), so ablation savings overstate the pass; use the trace for per-pass cost.
+
+Render-scale sweep after pass 1 (3600×2260 output, p50 / p95 ms):
+| scale | overview | close | forest |
+|---|---|---|---|
+| 0.4 (Balanced minimum) | 11.89 / 12.88 | 11.66 / 12.67 | 12.20 / 13.19 |
+| 0.5 | 14.20 / 15.14 | 14.63 / 15.36 | 15.35 / 16.27 |
+| 0.6 | 16.31 / 17.26 | 17.08 / 17.52 | 18.10 / 18.95 |
+| 0.75 | 19.03 / 19.46 | 19.95 / 20.34 | 21.57 / 22.45 |
+~8-9 ms does not scale with the internal resolution (output-resolution TAAU/bloom/tonemap ~2.5 ms, geometry and
+shadow maps, copies, probes). Tried without gain (am. 4 candidate, not kept): static-scene chunk frustum culling
+(16×16 cells per mesh): 0.0 ms steady, −0.1 ms on a full shadow refresh.
