@@ -113,6 +113,56 @@ pub struct WallIntent {
     /// of a cut piece stay where they were.
     #[serde(default, skip_serializing_if = "is_zero_f32")]
     pub s0: f32,
+    /// The path is a closed loop (its last point joins its first; the first point is not repeated) (G8).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub closed: bool,
+    /// Roof over a closed loop (G8, ADR-099): the loop is a building — its top is level and the roof is derived
+    /// from the footprint. `None`: an enclosure (terrain-following, crenellated).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roof: Option<RoofIntent>,
+}
+
+/// Shape family of a roof (G8, ADR-099).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoofKind {
+    /// Chosen from the footprint: gable on rectangles, a steep cone on round towers, hips otherwise.
+    #[default]
+    Auto,
+    /// Two slopes along the footprint's long axis; the end walls rise to the ridge.
+    Gable,
+    /// Every eave slopes (hip, pyramid, cone: straight-skeleton faces).
+    Hip,
+    /// No slopes: a crenellated parapet.
+    Flat,
+}
+
+/// Roof intent over a closed wall loop (G8, ADR-099). Tiles, ridge caps and gable walls are derived.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RoofIntent {
+    /// Shape family.
+    #[serde(default)]
+    pub kind: RoofKind,
+    /// Rise per metre inward from the eaves; `None` = from the footprint (steeper on towers).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pitch: Option<f32>,
+    /// Eave overhang past the wall face (m).
+    #[serde(default = "default_overhang")]
+    pub overhang: f32,
+}
+
+impl Default for RoofIntent {
+    fn default() -> Self {
+        Self { kind: RoofKind::Auto, pitch: None, overhang: default_overhang() }
+    }
+}
+
+fn default_overhang() -> f32 {
+    0.3
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 fn default_wall_height() -> f32 {
@@ -127,11 +177,33 @@ fn is_zero_f32(v: &f32) -> bool {
     *v == 0.0
 }
 
+/// A closed loop at least this tall (m) is a building and gets a roof (unless its roof intent is `Flat`).
+pub const BUILDING_MIN_HEIGHT: f32 = 2.2;
+
 impl WallIntent {
+    /// The path's segments, the closing one of a loop included.
+    pub fn segments(&self) -> impl Iterator<Item = ([f32; 2], [f32; 2])> + '_ {
+        let closing = match (self.closed && self.path.len() > 2, self.path.first(), self.path.last()) {
+            (true, Some(a), Some(b)) => Some((*b, *a)),
+            _ => None,
+        };
+        self.path.windows(2).map(|w| (w[0], w[1])).chain(closing)
+    }
+
+    /// The roof over this wall, by rule: only a closed loop has one; its own intent if it has one, otherwise the
+    /// default roof when the loop is tall enough to be a building (G8, ADR-099). `Flat` means no slopes (a level,
+    /// crenellated top).
+    pub fn roof_intent(&self) -> Option<RoofIntent> {
+        if !self.closed || self.path.len() < 3 {
+            return None;
+        }
+        self.roof.or_else(|| (self.height >= BUILDING_MIN_HEIGHT).then(RoofIntent::default))
+    }
+
     /// Ground footprints of the wall (one oriented rectangle per path segment, `margin` m wider on each side).
     pub fn footprints(&self, margin: f32) -> Vec<Footprint> {
-        self.path
-            .windows(2)
+        self.segments()
+            .map(|(a, b)| [a, b])
             .filter_map(|w| {
                 let (a, b) = (w[0], w[1]);
                 let d = [b[0] - a[0], b[1] - a[1]];

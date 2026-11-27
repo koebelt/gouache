@@ -1,0 +1,17 @@
+{
+ "name": "g8_house_ref",
+ "scene": "scenes/g8_buildings.json",
+ "camera": {
+  "eye": [
+   -8,
+   20,
+   13
+  ],
+  "target": [
+   -14,
+   3.0,
+   -8
+  ],
+  "fov_y_deg": 30
+ }
+}

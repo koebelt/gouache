@@ -1844,6 +1844,53 @@ mod tests {
     }
 
     #[test]
+    fn a_stroke_back_to_its_start_closes_into_a_building_and_erasing_opens_it() {
+        let mut s = sculptor();
+        s.set_tool(Tool::Wall);
+        s.wall_height = 3.0;
+        let c = [Vec2::new(-4.0, -3.0), Vec2::new(4.0, -3.0), Vec2::new(4.0, 3.0), Vec2::new(-4.0, 3.0)];
+        let drag_loop = |s: &mut Sculptor| {
+            s.wall_begin(c[0], false);
+            for k in 0..4 {
+                let (a, b) = (c[k], c[(k + 1) % 4]);
+                let n = (a.distance(b) / 0.4).round() as usize;
+                for i in 1..=n {
+                    s.wall_drag(a.lerp(b, i as f32 / n as f32));
+                }
+            }
+            s.wall_end();
+        };
+        drag_loop(&mut s);
+        assert_eq!(s.doc.walls.len(), 1);
+        let w = s.doc.walls[0].clone();
+        assert!(w.closed, "the loop closed");
+        assert_eq!(
+            gouache_buildings::brick_wall::corner_indices(&w.path).len(),
+            3,
+            "corners kept (the 4th is the seam): {:?}",
+            w.path
+        );
+        assert!(w.roof_intent().is_some(), "3 m tall: a building");
+        let hf = &s.hf;
+        let bricks = gouache_buildings::brick_wall::wall_bricks(&w, &|x, z| hf.sample(x, z)).expect("laid");
+        let tiles = bricks.iter().filter(|b| b.key.0 >= gouache_buildings::roof::TILE_KEY).count();
+        assert!(tiles > 300, "a roof: {tiles} tiles");
+        // Erasing a stretch opens the loop into one wall with two free ends, without a roof.
+        let pieces = super::walls::erase_wall(&w, Vec2::new(0.0, -3.0), 0.6).expect("cut");
+        assert_eq!(pieces.len(), 1, "{:?}", pieces.iter().map(|p| p.path.len()).collect::<Vec<_>>());
+        assert!(!pieces[0].closed && pieces[0].roof_intent().is_none());
+        // A lower loop is an enclosure: closed, no roof.
+        s.wall_height = 1.4;
+        let mut s2 = sculptor();
+        s2.set_tool(Tool::Wall);
+        drag_loop(&mut s2);
+        assert!(s2.doc.walls[0].closed && s2.doc.walls[0].roof_intent().is_none());
+        // Undo removes the building.
+        s.undo();
+        assert!(s.doc.walls.is_empty());
+    }
+
+    #[test]
     fn pressing_on_a_wall_drags_its_height_with_undo() {
         let mut s = sculptor();
         s.set_tool(Tool::Wall);

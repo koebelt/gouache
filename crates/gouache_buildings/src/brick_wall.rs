@@ -81,6 +81,20 @@ pub struct Brick {
     /// Mortar box behind the brick, in the brick's frame (centre offset, half extents): it fills the joints to the
     /// neighbours and sits `MORTAR_INSET` back from the wall faces.
     pub mortar: (Vec3, Vec3),
+    /// Scale of the block's corner nudges per axis (1 for wall bricks; roof slates are nudged less across their
+    /// thickness).
+    pub nudge: Vec3,
+    /// Ends cut along lines in the brick's x-z plane: x clamped to [a0 + a1 z, b0 + b1 z] (`[a0, a1, b0, b1]`; a roof
+    /// tile meeting a hip or valley). Not with `arch`.
+    pub trim: Option<[f32; 4]>,
+}
+
+/// Instance flag (row 6 `y` bits): the brick's ends are trimmed (`Brick::trim`, in row 5).
+pub const FLAG_TRIM: u32 = 16;
+
+/// `l.x` clamped between the two trim lines at `l.z`.
+fn trim_x(t: &[f32; 4], l: Vec3) -> f32 {
+    l.x.max(t[0] + t[1] * l.z).min(t[2] + t[3] * l.z)
 }
 
 impl Brick {
@@ -103,6 +117,8 @@ impl Brick {
             && f(self.taper, o.taper)
             && v(self.mortar.0, o.mortar.0)
             && v(self.mortar.1, o.mortar.1)
+            && self.nudge == o.nudge
+            && self.trim == o.trim
             && match (self.arch, o.arch) {
                 (None, None) => true,
                 (Some(a), Some(b)) => a.iter().zip(&b).all(|(a, b)| f(*a, *b)),
@@ -218,6 +234,31 @@ impl GroundProfile {
                 ground(p.x, p.z)
             })
             .collect();
+        Self::from_raw(raw, step)
+    }
+
+    /// Around a closed loop (`len` long; sampled `extra` past the end, wrapping to the start): the lowest ground
+    /// across the wall (centre and both faces, `half_t` out), so a level building wall never leaves a face hanging.
+    fn new_loop(
+        curve: &CatmullRom,
+        len: f32,
+        extra: f32,
+        half_t: f32,
+        ground: &(dyn Fn(f32, f32) -> f32 + Sync),
+    ) -> Self {
+        let n = ((len + extra) / GROUND_STEP).ceil() as usize + 1;
+        let raw: Vec<f32> = (0..n)
+            .map(|i| {
+                let (p, t) = curve.frame_at_length((i as f32 * GROUND_STEP).rem_euclid(len));
+                let nrm = Vec3::new(-t.z, 0.0, t.x).normalize_or(Vec3::Z) * half_t;
+                ground(p.x, p.z).min(ground(p.x + nrm.x, p.z + nrm.z)).min(ground(p.x - nrm.x, p.z - nrm.z))
+            })
+            .collect();
+        Self::from_raw(raw, GROUND_STEP)
+    }
+
+    fn from_raw(raw: Vec<f32>, step: f32) -> Self {
+        let n = raw.len();
         let r = (GROUND_SMOOTH / step).round() as isize;
         let smooth = (0..n as isize)
             .map(|i| {
@@ -298,11 +339,13 @@ pub fn run_starts(path: &[[f32; 2]], s0: f32) -> Vec<(usize, usize, f32)> {
     out
 }
 
-/// How a run ends: a free wall end (toothed) or a corner (index, for the interlock parity).
-#[derive(Clone, Copy)]
+/// How a run ends: a free wall end (toothed), a corner (index, for the interlock parity), or the seam of a loop
+/// without corners (each course closes at its own point, so the seam never lines up).
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum RunEnd {
     Free,
     Corner(usize),
+    Seam,
 }
 
 /// One straight-ish run of a wall between corners.
@@ -312,12 +355,24 @@ struct Run {
     profile: GroundProfile,
     /// Absolute u of the run's start.
     u0: f32,
+    /// A whole loop without corners: positions past either end wrap around.
+    wrap: bool,
+    /// A building's level course base (the lowest ground around the loop), instead of following the ground.
+    level: Option<f32>,
 }
 
 impl Run {
+    /// Course base at local arc length `s`.
+    fn base(&self, s: f32) -> f32 {
+        self.level.unwrap_or_else(|| self.profile.base(s))
+    }
+
     /// Position and unit tangent at arc length `s`, continued straight past both ends (corner bricks reach a
-    /// little beyond the corner).
+    /// little beyond the corner), or around the loop.
     fn frame(&self, s: f32) -> (Vec3, Vec3) {
+        if self.wrap {
+            return self.curve.frame_at_length(s.rem_euclid(self.len));
+        }
         if s < 0.0 {
             let (p, t) = self.curve.frame_at_length(0.0);
             (p + t * s, t)
@@ -351,27 +406,65 @@ pub fn wall_bricks_on(
     Some(laid.concat())
 }
 
+/// What a building's bricks depend on beyond one run: the whole loop, its level base and eave top, the roof
+/// intent and the thickness (the roof and the gable walls under it follow from these).
+#[derive(Clone, Debug, PartialEq)]
+struct LoopSig {
+    points: Vec<[f32; 2]>,
+    base: u32,
+    eave: u32,
+    roof: Option<gouache_world::RoofIntent>,
+    thick: u32,
+}
+
+/// The highest a run's courses may rise (y above its base) at absolute u: the underside of the roof over the
+/// wall, sampled every 5 cm, and where it peaks (a course is cut there, so each brick's top follows one slope).
+struct Ceiling {
+    u0: f32,
+    v: Vec<f32>,
+    peaks: Vec<f32>,
+}
+
+const CEILING_STEP: f32 = 0.05;
+
+impl Ceiling {
+    fn at(&self, u: f32) -> f32 {
+        GroundProfile::lerp(&self.v, CEILING_STEP, u - self.u0)
+    }
+
+    fn max(&self) -> f32 {
+        self.v.iter().copied().fold(f32::MIN, f32::max)
+    }
+}
+
 /// One run of a wall (corner to corner) ready to lay: what its bricks depend on — the wall's seed, height and
 /// thickness, the run's points, place along the wall and place among the runs, the ground sampled under it and the
 /// openings the paths cut into it — so a run whose `RunPrep` is unchanged keeps its bricks
-/// ([`RunPrep::same_bricks`]). Cheap next to laying it.
+/// ([`RunPrep::same_bricks`]). Cheap next to laying it. A building's roof is one more `RunPrep` after its runs.
 pub struct RunPrep {
-    /// Index among the wall's runs, and whether it is the last (its ends: free or a corner, and the corner parity).
+    /// Index among the wall's runs (the roof comes after them).
     pub index: usize,
-    last: bool,
+    ends: (RunEnd, RunEnd),
     seed: u32,
+    /// Course height range: the wall body (to the eaves of a building, from its level base).
     height: f32,
     thick: f32,
     points: Vec<[f32; 2]>,
-    run: Run,
+    run: Option<Run>,
     openings: Vec<Opening>,
+    /// Buildings: the loop the run belongs to, the roof over it (for the roof prep: its tiles; for a run: the
+    /// ceiling its gable courses stop under), and whether the top is crenellated.
+    sig: Option<LoopSig>,
+    roof: Option<std::sync::Arc<crate::roof::RoofPlan>>,
+    ceiling: Option<Ceiling>,
+    crown: bool,
 }
 
 impl RunPrep {
     /// Which run this is: (wall seed, index among its runs, start along the wall as bits). Pieces cut from one wall
     /// share its seed but start elsewhere.
     pub fn key(&self) -> (u32, usize, u32) {
-        (self.seed, self.index, self.run.u0.to_bits())
+        (self.seed, self.index, self.run.as_ref().map_or(u32::MAX, |r| r.u0.to_bits()))
     }
 
     /// Whether laying this run gives exactly the bricks `o` gave.
@@ -379,35 +472,112 @@ impl RunPrep {
         let op = |a: &Opening, b: &Opening| {
             a.c.to_bits() == b.c.to_bits() && a.hw.to_bits() == b.hw.to_bits() && a.arch == b.arch
         };
+        let run = match (&self.run, &o.run) {
+            (Some(a), Some(b)) => {
+                a.u0.to_bits() == b.u0.to_bits() && a.wrap == b.wrap && a.profile.raw == b.profile.raw
+            }
+            (None, None) => true,
+            _ => false,
+        };
         self.index == o.index
-            && self.last == o.last
+            && self.ends == o.ends
             && self.seed == o.seed
             && self.height.to_bits() == o.height.to_bits()
             && self.thick.to_bits() == o.thick.to_bits()
-            && self.run.u0.to_bits() == o.run.u0.to_bits()
+            && self.crown == o.crown
+            && run
             && self.points == o.points
-            && self.run.profile.raw == o.run.profile.raw
+            && self.sig == o.sig
             && self.openings.len() == o.openings.len()
             && self.openings.iter().zip(&o.openings).all(|(a, b)| op(a, b))
     }
 
-    /// Lay the run (its arch rings included).
+    /// Lay the run (its arch rings included), or the roof's tiles.
     pub fn lay(&self, wall: &WallIntent) -> Vec<Brick> {
+        let Some(run) = &self.run else {
+            return self.roof.as_ref().map(|r| r.tiles()).unwrap_or_default();
+        };
         let mut bricks = Vec::new();
-        let ys = course_heights(self.height, self.seed);
+        let mut ys = course_heights(self.height, self.seed);
+        let eave_courses = ys.len() - 1;
+        // Gable walls rise in more courses up to the roof.
+        if let Some(c) = &self.ceiling {
+            let top = c.max();
+            let mut k = ys.len() as u32;
+            while let Some(&last) = ys.last()
+                && last < top - 0.06
+            {
+                ys.push(last + COURSE_H * (0.9 + 0.2 * h01(hk(self.seed, k, 0, 0x6ab1))));
+                k += 1;
+            }
+        }
         let r = self.index;
-        let start = if r == 0 { RunEnd::Free } else { RunEnd::Corner(r) };
-        let end = if self.last { RunEnd::Free } else { RunEnd::Corner(r + 1) };
-        lay_run(&mut bricks, wall, &self.run, (start, end), &ys, self.thick, &self.openings);
+        let lay = Lay {
+            ys: &ys,
+            eave_courses,
+            thick: self.thick,
+            ceiling: self.ceiling.as_ref(),
+            crown: self.crown,
+        };
+        lay_run(&mut bricks, wall, run, self.ends, &lay, &self.openings);
         for (j, o) in self.openings.iter().enumerate() {
-            arch_stones(&mut bricks, wall, &self.run, o, self.thick, 900 + (r as u32) * 16 + j as u32);
+            arch_stones(&mut bricks, wall, run, o, self.thick, 900 + (r as u32) * 16 + j as u32);
         }
         bricks
     }
 }
 
+/// Corners of a closed loop: vertices (any, the first included) turning by more than `CORNER_DEG`.
+fn loop_corner_indices(path: &[[f32; 2]]) -> Vec<usize> {
+    let n = path.len();
+    (0..n)
+        .filter(|&i| {
+            let (a, b, c) = (path[(i + n - 1) % n], path[i], path[(i + 1) % n]);
+            let d0 = [b[0] - a[0], b[1] - a[1]];
+            let d1 = [c[0] - b[0], c[1] - b[1]];
+            let (l0, l1) = (d0[0].hypot(d0[1]), d1[0].hypot(d1[1]));
+            l0 > 1e-4
+                && l1 > 1e-4
+                && ((d0[0] * d1[0] + d0[1] * d1[1]) / (l0 * l1)).clamp(-1.0, 1.0).acos().to_degrees()
+                    > CORNER_DEG
+        })
+        .collect()
+}
+
+/// One run's points, its start along the wall (absolute u) and its ends.
+type RunSpan = (Vec<[f32; 2]>, f32, (RunEnd, RunEnd));
+
+/// The runs of a closed loop: (points, start along the wall, ends). Corner to corner around the loop (the last
+/// run ends at the first corner, with the parity that interlocks it), or one run round a loop without corners.
+fn loop_runs(path: &[[f32; 2]], s0: f32) -> Vec<RunSpan> {
+    let n = path.len();
+    let corners = loop_corner_indices(path);
+    let len =
+        |p: &[[f32; 2]]| -> f32 { p.windows(2).map(|q| (q[1][0] - q[0][0]).hypot(q[1][1] - q[0][1])).sum() };
+    if corners.is_empty() {
+        let mut pts = path.to_vec();
+        pts.push(path[0]);
+        return vec![(pts, s0, (RunEnd::Seam, RunEnd::Seam))];
+    }
+    let m = corners.len();
+    let mut out = Vec::with_capacity(m);
+    let mut u = s0;
+    for c in 0..m {
+        let (a, b) = (corners[c], corners[(c + 1) % m]);
+        let steps = if b > a { b - a } else { b + n - a };
+        let pts: Vec<[f32; 2]> = (0..=steps).map(|k| path[(a + k) % n]).collect();
+        let end = if c + 1 == m { RunEnd::Corner(0) } else { RunEnd::Corner(c + 1) };
+        let l = len(&pts);
+        out.push((pts, u, (RunEnd::Corner(c), end)));
+        u += l + RUN_GAP_U;
+    }
+    out
+}
+
 /// The runs of `wall` on the ground and paths (in parallel). `None` for a degenerate path (fewer than two points or
-/// shorter than a brick).
+/// shorter than a brick). A closed loop with a roof is a building: its courses are level from the lowest ground
+/// around it, its top is level at the highest ground plus the wall height (the eaves), gable walls rise under the
+/// roof, and the roof follows the runs as one more `RunPrep`.
 pub fn wall_runs(
     wall: &WallIntent,
     ground: &(dyn Fn(f32, f32) -> f32 + Sync),
@@ -419,30 +589,151 @@ pub fn wall_runs(
     let seed = wall.seed;
     let height = wall.height.clamp(COURSE_H * 2.0, 12.0);
     let thick = wall.thickness.clamp(0.15, 2.0);
-    let starts = run_starts(&wall.path, wall.s0);
+    let closed = wall.closed && wall.path.len() >= 3;
     let total: f32 = wall.path.windows(2).map(|q| (q[1][0] - q[0][0]).hypot(q[1][1] - q[0][1])).sum();
     if total < BRICK_L * 0.6 || !total.is_finite() {
         return None;
     }
-    let last = starts.len() - 1;
-    let runs: Vec<Option<RunPrep>> = starts
-        .par_iter()
+    let runs: Vec<RunSpan> = if closed {
+        loop_runs(&wall.path, wall.s0)
+    } else {
+        let starts = run_starts(&wall.path, wall.s0);
+        let last = starts.len() - 1;
+        starts
+            .iter()
+            .enumerate()
+            .map(|(r, &(i0, i1, u0))| {
+                let start = if r == 0 { RunEnd::Free } else { RunEnd::Corner(r) };
+                let end = if r == last { RunEnd::Free } else { RunEnd::Corner(r + 1) };
+                (wall.path[i0..=i1].to_vec(), u0, (start, end))
+            })
+            .collect()
+    };
+    // A building: level base and eaves from the ground around the loop (centre and both faces).
+    let building = closed && wall.roof_intent().is_some();
+    let (level, eave) = if building {
+        let n = wall.path.len();
+        let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+        for i in 0..n {
+            let (a, b) = (Vec2::from(wall.path[i]), Vec2::from(wall.path[(i + 1) % n]));
+            let nrm = (b - a).normalize_or(Vec2::X).perp() * (0.5 * thick);
+            let k = ((a.distance(b) / GROUND_STEP).ceil() as usize).max(1);
+            for j in 0..k {
+                let q = a.lerp(b, j as f32 / k as f32);
+                for o in [Vec2::ZERO, nrm, -nrm] {
+                    let g = ground(q.x + o.x, q.y + o.y);
+                    lo = lo.min(g);
+                    hi = hi.max(g);
+                }
+            }
+        }
+        (Some(lo), Some(hi + height))
+    } else {
+        (None, None)
+    };
+    let roof = eave.and_then(|e| crate::roof::plan(wall, e)).map(std::sync::Arc::new);
+    let sig = building.then(|| LoopSig {
+        points: wall.path.clone(),
+        base: level.unwrap_or(0.0).to_bits(),
+        eave: eave.unwrap_or(0.0).to_bits(),
+        roof: wall.roof_intent(),
+        thick: thick.to_bits(),
+    });
+    let crown = roof.is_none();
+    let body = match (level, eave) {
+        (Some(b), Some(e)) => e - b,
+        _ => height,
+    };
+    let nruns = runs.len();
+    let preps: Vec<Option<RunPrep>> = runs
+        .into_par_iter()
         .enumerate()
-        .map(|(r, &(i0, i1, u0))| {
-            let points = wall.path[i0..=i1].to_vec();
+        .map(|(r, (points, u0, ends))| {
             let pts: Vec<Vec3> = points.iter().map(|p| Vec3::new(p[0], 0.0, p[1])).collect();
             let curve = CatmullRom::new(&pts)?;
             let len = curve.length();
             if len < 1e-3 || !len.is_finite() {
                 return None;
             }
-            let profile = GroundProfile::new(&curve, len, ground);
-            let run = Run { curve, len, profile, u0 };
-            let openings = find_openings(&run, path, height);
-            Some(RunPrep { index: r, last: r == last, seed, height, thick, points, run, openings })
+            let wrap = ends.0 == RunEnd::Seam;
+            let profile = if level.is_some() {
+                GroundProfile::new_loop(
+                    &curve,
+                    len,
+                    if wrap { 1.5 * BRICK_L } else { 0.0 },
+                    0.5 * thick,
+                    ground,
+                )
+            } else {
+                GroundProfile::new(&curve, len, ground)
+            };
+            let run = Run { curve, len, profile, u0, wrap, level };
+            let openings = find_openings(&run, path, body.min(height));
+            let ceiling = match (&roof, level) {
+                (Some(rf), Some(base)) => {
+                    let half_t = 0.5 * thick;
+                    let (s_lo, s_hi) =
+                        if wrap { (0.0, len + 1.5 * BRICK_L) } else { (-half_t, len + half_t) };
+                    let n = ((s_hi - s_lo) / CEILING_STEP).ceil() as usize + 1;
+                    let v: Vec<f32> = (0..n)
+                        .map(|i| {
+                            let (p, t) = run.frame(s_lo + i as f32 * CEILING_STEP);
+                            let nrm = Vec2::new(-t.z, t.x).normalize_or(Vec2::Y);
+                            rf.wall_top(Vec2::new(p.x, p.z), nrm, half_t) - base
+                        })
+                        .collect();
+                    let peaks = (1..n.saturating_sub(1))
+                        .filter(|&i| v[i] > v[i - 1] + 1e-4 && v[i] >= v[i + 1] && v[i] > body + 0.06)
+                        .map(|i| u0 + s_lo + i as f32 * CEILING_STEP)
+                        .collect();
+                    Some(Ceiling { u0: u0 + s_lo, v, peaks })
+                }
+                _ => None,
+            };
+            Some(RunPrep {
+                index: r,
+                ends,
+                seed,
+                height: body,
+                thick,
+                points,
+                run: Some(run),
+                openings,
+                sig: sig.clone(),
+                roof: None,
+                ceiling,
+                crown,
+            })
         })
         .collect();
-    Some(runs.into_iter().flatten().collect())
+    let mut out: Vec<RunPrep> = preps.into_iter().flatten().collect();
+    if let Some(rf) = roof {
+        out.push(RunPrep {
+            index: nruns,
+            ends: (RunEnd::Seam, RunEnd::Seam),
+            seed,
+            height: body,
+            thick,
+            points: wall.path.clone(),
+            run: None,
+            openings: Vec::new(),
+            sig,
+            roof: Some(rf),
+            ceiling: None,
+            crown: false,
+        });
+    }
+    Some(out)
+}
+
+/// How to lay a run's courses: the seam heights (above the base), how many reach the eaves (the rest rise under a
+/// roof's ceiling: gable walls), the thickness, and whether a crenellated crown tops the wall.
+struct Lay<'a> {
+    ys: &'a [f32],
+    eave_courses: usize,
+    thick: f32,
+    ceiling: Option<&'a Ceiling>,
+    crown: bool,
 }
 
 /// Lay one run's courses and crown.
@@ -451,10 +742,10 @@ fn lay_run(
     wall: &WallIntent,
     run: &Run,
     (start, end): (RunEnd, RunEnd),
-    ys: &[f32],
-    thick: f32,
+    how: &Lay<'_>,
     openings: &[Opening],
 ) {
+    let (ys, thick) = (how.ys, how.thick);
     let seed = wall.seed;
     let courses = ys.len() - 1;
     let top_course = courses;
@@ -467,6 +758,8 @@ fn lay_run(
             0.0
         }
     };
+    // Round a loop without corners, each course closes at its own point (the run wraps past its end).
+    let seam = |k: usize| BRICK_L * (0.1 + 0.8 * h01(hk(seed, k as u32, 0, 0x5ea)));
     // Extent of course k at each end and whether that end is open (a free end, or the run passing through a corner).
     let ends = |k: usize| -> (f32, bool, f32, bool) {
         let half_t = 0.5 * thick;
@@ -475,11 +768,13 @@ fn lay_run(
             // This run passes through on courses of one parity, the previous run on the other.
             RunEnd::Corner(c) if (k + c) % 2 == 1 => (u_a - half_t, true),
             RunEnd::Corner(_) => (u_a + half_t, false),
+            RunEnd::Seam => (u_a + seam(k), false),
         };
         let (b, ob) = match end {
             RunEnd::Free => (u_b - tooth(k, 1), true),
             RunEnd::Corner(c) if (k + c).is_multiple_of(2) => (u_b + half_t, true),
             RunEnd::Corner(_) => (u_b - half_t, false),
+            RunEnd::Seam => (u_b + seam(k), false),
         };
         (a, oa, b, ob)
     };
@@ -507,6 +802,22 @@ fn lay_run(
                     }
                 })
                 .collect();
+        }
+        // Gable courses are cut where the roof over them peaks, so each brick's top follows one slope.
+        let ceiling = how.ceiling.filter(|_| !crown && k >= how.eave_courses);
+        if let Some(c) = ceiling {
+            for &pk in &c.peaks {
+                segs = segs
+                    .into_iter()
+                    .flat_map(|(a, oa, b, ob)| {
+                        if pk <= a + 0.1 || pk >= b - 0.1 {
+                            vec![(a, oa, b, ob)]
+                        } else {
+                            vec![(a, oa, pk, false), (pk, false, b, ob)]
+                        }
+                    })
+                    .collect();
+            }
         }
         // No slivers: a brick is never much narrower than it is tall (clean room BRICK_SHAPE §4).
         let min_len = if crown { 0.6 * BRICK_L } else { 0.62 * BRICK_L };
@@ -537,8 +848,52 @@ fn lay_run(
                 // (the course above), nor the bottom shows; only its open ends (wall ends, jambs, corners passed
                 // through) and bricks reaching over an arch do. The rest is never laid.
                 let inner = l > 0 && l + 1 < nl && !crown && k + 1 < top_course;
+                // Under a roof, each brick is trimmed to the room under the ceiling (and split where the ceiling
+                // crosses its top): (key course, key index, start, end, top follows the ceiling, start cut, end cut).
+                let mut pieces: Vec<(u32, i32, f32, f32, bool, bool, bool)> = Vec::new();
                 for (i, ua, ub) in course_spans(sl, k as u32, a, b, min_len) {
+                    let Some(c) = ceiling else {
+                        pieces.push((k as u32, i, ua, ub, false, false, false));
+                        continue;
+                    };
+                    let room = |u: f32| c.at(u) - y0(u) - 0.06;
+                    let (ga, gb) = (room(ua), room(ub));
+                    if ga <= 0.0 && gb <= 0.0 {
+                        continue;
+                    }
+                    let cut = |g0: f32, g1: f32| g0 / (g0 - g1);
+                    let pa = if ga < 0.0 { ua + (ub - ua) * cut(ga, gb) } else { ua };
+                    let pb = if gb < 0.0 { ua + (ub - ua) * cut(ga, gb) } else { ub };
+                    if pb - pa < 0.06 {
+                        continue;
+                    }
+                    let over = |u: f32| c.at(u) - y1(u);
+                    let (ha, hb) = (over(pa), over(pb));
+                    let (ca, cb) = (pa > ua + 1e-4, pb < ub - 1e-4);
+                    if (ha >= 0.0) == (hb >= 0.0) {
+                        pieces.push((k as u32, i, pa, pb, ha < 0.0, ca, cb));
+                        continue;
+                    }
+                    let x = pa + (pb - pa) * cut(ha, hb);
+                    if x - pa < 0.06 || pb - x < 0.06 {
+                        // Too short to split: the chord of the lower of the two tops stays under the roof.
+                        pieces.push((k as u32, i, pa, pb, true, ca, cb));
+                    } else {
+                        pieces.push((k as u32, i, pa, x, ha < 0.0, ca, false));
+                        pieces.push((k as u32 + 512, i, x, pb, hb < 0.0, false, cb));
+                    }
+                }
+                for (kk, i, ua, ub, under, cut_a, cut_b) in pieces {
+                    let y1: &dyn Fn(f32) -> f32 = if under {
+                        &move |u: f32| {
+                            let c = ceiling.map_or(f32::MAX, |c| c.at(u));
+                            y1(u).min(c)
+                        }
+                    } else {
+                        y1
+                    };
                     let h = hk(sl, k as u32, i, 0xb1c ^ l as u32);
+                    let h = if kk == k as u32 { h } else { hash_u32(h ^ 0x5b17) };
                     // Crenellations: merlons one or two bricks wide with one-brick gaps, the pattern shifting.
                     if crown && (!merlon_at(seed, k as u32, 0.5 * (ua + ub)) || ub - ua < min_len) {
                         continue;
@@ -579,7 +934,9 @@ fn lay_run(
                         }
                     }
                     let (at_a, at_b) = (ua <= a + 1e-4, ub >= b - 1e-4);
-                    if inner && arch.is_none() && !(at_a && open_a) && !(at_b && open_b) {
+                    let (open_a, open_b) = (open_a || cut_a, open_b || cut_b);
+                    let (at_a, at_b) = (at_a || cut_a, at_b || cut_b);
+                    if inner && arch.is_none() && !under && !(at_a && open_a) && !(at_b && open_b) {
                         continue;
                     }
                     let (sa, sb) = (ua - run.u0, ub - run.u0);
@@ -592,16 +949,17 @@ fn lay_run(
                     let t = chord.normalize_or(Vec3::new(t_mid.x, 0.0, t_mid.z).normalize_or(Vec3::X));
                     let nrm = Vec3::new(-t.z, 0.0, t.x);
                     let um = 0.5 * (ua + ub);
-                    let base = run.profile.base(sm);
+                    let base = run.base(sm);
                     let lowest = run.profile.lowest(sa, sb);
                     let bottom = if k == 0 { lowest - BURY } else { base + y0(um) };
                     let top = base + y1(um);
-                    if top - bottom < 0.05 {
+                    // A level (building) course passing under higher ground is buried: not laid.
+                    if top - bottom < 0.05 || (run.level.is_some() && top < lowest) {
                         continue;
                     }
                     // Bend with the seams and the ground across the brick (sheared, not turned).
                     let slope = |f: &dyn Fn(f32) -> f32| (f(ub) - f(ua)) / (ub - ua);
-                    let ground_slope = (run.profile.base(sb) - run.profile.base(sa)) / (sb - sa).max(1e-3);
+                    let ground_slope = (run.base(sb) - run.base(sa)) / (sb - sa).max(1e-3);
                     let shear = [
                         if k == 0 { 0.0 } else { (slope(y0) + ground_slope).clamp(-1.5, 1.5) },
                         (slope(y1) + ground_slope).clamp(-1.5, 1.5),
@@ -656,7 +1014,7 @@ fn lay_run(
                     let inside = -0.04;
                     let left = if crown || (at_a && open_a) { inside } else { joint };
                     let right = if crown || (at_b && open_b) { inside } else { joint };
-                    let up = if crown || k + 1 == top_course { -0.02 } else { reach };
+                    let up = if crown || under || k + 1 == top_course { -0.02 } else { reach };
                     let down = if k == 0 { 0.0 } else { reach };
                     let mortar = (
                         // Centred on the wall, whatever layer carries it.
@@ -673,7 +1031,7 @@ fn lay_run(
                         if crown || arch.is_some() || l > 0 { (Vec3::ZERO, Vec3::ZERO) } else { mortar };
                     let open = [crown || (at_a && open_a), crown || (at_b && open_b)];
                     out.push(Brick {
-                        key: (k as u32, i * 4 + l as i32),
+                        key: (kk, i * 4 + l as i32),
                         center,
                         half,
                         rot,
@@ -684,7 +1042,7 @@ fn lay_run(
                         // The top course is half covered by the merlons; the crown is open.
                         seam_top: if crown {
                             0.0
-                        } else if k + 1 == top_course {
+                        } else if under || k + 1 == top_course {
                             0.25
                         } else {
                             0.6
@@ -693,6 +1051,8 @@ fn lay_run(
                         open,
                         arch,
                         taper: 1.0,
+                        nudge: Vec3::ONE,
+                        trim: None,
                     });
                 }
             }
@@ -701,8 +1061,9 @@ fn lay_run(
     // The seam wave fades out towards corners, so both runs' courses meet level there.
     let fade = |u: f32| {
         let f = |d: f32| (d / 0.9).clamp(0.0, 1.0);
-        let a = if matches!(start, RunEnd::Corner(_)) { f(u - u_a) } else { 1.0 };
-        let b = if matches!(end, RunEnd::Corner(_)) { f(u_b - u) } else { 1.0 };
+        let joined = |e: RunEnd| matches!(e, RunEnd::Corner(_) | RunEnd::Seam);
+        let a = if joined(start) { f(u - u_a) } else { 1.0 };
+        let b = if joined(end) { f(u_b - u) } else { 1.0 };
         // ... and around openings, so the arch sits in level courses.
         let o = openings.iter().map(|o| f((u - o.c).abs() - o.hw - RING - 0.3)).fold(1.0f32, f32::min);
         a.min(b).min(o)
@@ -712,6 +1073,9 @@ fn lay_run(
         let y0 = |u: f32| ys[k] + wave(k, u);
         let y1 = |u: f32| ys[k + 1] + wave(k + 1, u);
         lay(k, &y0, &y1, false);
+    }
+    if !how.crown {
+        return;
     }
     // Crown: one course of merlons on the top seam.
     let crown_h = COURSE_H * (0.95 + 0.15 * h01(hk(seed, courses as u32, 0, 0xc0)));
@@ -815,7 +1179,7 @@ fn arch_stones(out: &mut Vec<Brick>, wall: &WallIntent, run: &Run, o: &Opening, 
         let len_in = pt(th0, 0.0).distance(pt(th1, 0.0));
         let h = hk(wall.seed, course, i as i32, 0xa7c);
         // On the wall's own curve at this stone, turned to the wall there (curved walls keep the ring in the wall).
-        let base = run.profile.base(c_local + mid.x);
+        let base = run.base(c_local + mid.x);
         let (pw, tw) = run.frame(c_local + mid.x);
         let t = Vec3::new(tw.x, 0.0, tw.z).normalize_or(Vec3::X);
         let nrm = Vec3::new(-t.z, 0.0, t.x);
@@ -849,6 +1213,8 @@ fn arch_stones(out: &mut Vec<Brick>, wall: &WallIntent, run: &Run, o: &Opening, 
                 arch: None,
                 // At least visibly wedge-shaped, even on wide arches (the extra narrowing is a thin inner joint).
                 taper: ((len_in - GAP) / (len_out - GAP).max(1e-3)).clamp(0.3, 0.82),
+                nudge: Vec3::ONE,
+                trim: None,
             });
         }
     }
@@ -898,7 +1264,11 @@ fn edge_index(a: usize, sa: f32, b: usize, sb: f32) -> usize {
 
 impl BlockShape {
     fn new(b: &Brick) -> Self {
-        Self::from_seed(b.seed, [b.half.x, b.half.y, b.half.z])
+        let mut s = Self::from_seed(b.seed, [b.half.x, b.half.y, b.half.z]);
+        if b.nudge != Vec3::ONE {
+            s.corner = s.corner.map(|c| c * b.nudge);
+        }
+        s
     }
 
     /// The block cut for `seed` at half-size `half` (chamfers capped by the half-size).
@@ -1360,6 +1730,9 @@ fn winding_irregular(v: &[[f32; 4]; INSTANCE_ROWS]) -> bool {
                 l.y = l.y.max(arch[2] + (arch[3] - arch[2]) * (1.0 - d * d).sqrt() - arch_mid);
             }
         }
+        if flags & FLAG_TRIM != 0 {
+            l.x = trim_x(&arch, l);
+        }
         l
     };
     let mortar_local = |k: Vec3| {
@@ -1398,8 +1771,9 @@ fn winding_irregular(v: &[[f32; 4]; INSTANCE_ROWS]) -> bool {
 
 /// One brick on the GPU (`INSTANCE_ROWS` × vec4, mirrored by `bricks.wgsl`):
 /// 0 centre, grow · 1 rotation (quaternion) · 2 half-size, taper · 3 shear (bottom, top), ground, seam_top ·
-/// 4 sRGB colour, seed (bits) · 5 arch [centre x, half-width, spring, crown] · 6 arch mid, flags (bits: 1 arch,
-/// 2 open −x, 4 open +x, 8 irregular winding), mortar shade, cut scale · 7 mortar offset · 8 mortar half-size · 9-14 bulge at the eight
+/// 4 sRGB colour, seed (bits) · 5 arch [centre x, half-width, spring, crown] or trim [a0, a1, b0, b1] · 6 arch mid,
+/// flags (bits: 1 arch, 2 open −x, 4 open +x, 8 irregular winding, 16 trim), mortar shade, cut scale · 7 mortar
+/// offset · 8 mortar half-size · 9-14 bulge at the eight
 /// box corners (xyz packed) · 15 pivot (the grown-from point) · 16-21 corner nudges of the block (xyz packed).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
@@ -1431,8 +1805,12 @@ pub fn brick_instance(b: &Brick) -> BrickInstance {
     let bulge = BulgeBox::new(b, &to_world);
     let foot = Vec3::new(0.0, -b.half.y, 0.0);
     let pivot = to_world(foot) + bulge.at(foot);
-    let arch = b.arch.unwrap_or_default();
-    let flags = u32::from(b.arch.is_some()) | u32::from(b.open[0]) << 1 | u32::from(b.open[1]) << 2;
+    let arch = b.arch.map(|a| [a[0], a[1], a[2], a[3]]).or(b.trim).unwrap_or_default();
+    let arch_mid = b.arch.map_or(0.0, |a| a[4]);
+    let flags = u32::from(b.arch.is_some())
+        | u32::from(b.open[0]) << 1
+        | u32::from(b.open[1]) << 2
+        | if b.arch.is_none() && b.trim.is_some() { FLAG_TRIM } else { 0 };
     let mortar_shade = 0.94 + 0.1 * h01(hash_u32(b.seed ^ 0x3077));
     let cut = (0.4 * b.half.min_element() / MAX_CUT).min(1.0);
     let pack = |c: &[Vec3; 8]| -> Vec<f32> { c.iter().flat_map(|d| d.to_array()).collect() };
@@ -1442,15 +1820,16 @@ pub fn brick_instance(b: &Brick) -> BrickInstance {
     v[2] = b.half.extend(b.taper).to_array();
     v[3] = [b.shear[0], b.shear[1], b.ground, b.seam_top];
     v[4] = [b.color[0], b.color[1], b.color[2], f32::from_bits(b.seed)];
-    v[5] = [arch[0], arch[1], arch[2], arch[3]];
-    v[6] = [arch[4], f32::from_bits(flags), mortar_shade, cut];
+    v[5] = arch;
+    v[6] = [arch_mid, f32::from_bits(flags), mortar_shade, cut];
     v[7] = b.mortar.0.extend(0.0).to_array();
     v[8] = b.mortar.1.extend(0.0).to_array();
     for (i, c) in pack(&bulge.d).chunks(4).enumerate() {
         v[9 + i].copy_from_slice(c);
     }
     v[15] = pivot.extend(0.0).to_array();
-    for (i, c) in pack(&BlockShape::corner_nudges(b.seed)).chunks(4).enumerate() {
+    let nudges = BlockShape::corner_nudges(b.seed).map(|c| c * b.nudge);
+    for (i, c) in pack(&nudges).chunks(4).enumerate() {
         v[16 + i].copy_from_slice(c);
     }
     if winding_irregular(&v) {
@@ -1513,6 +1892,9 @@ pub fn brick_mesh(b: &Brick, grow: f32, out: &mut MeshData) {
                 let floor = spring + (crown - spring) * (1.0 - d * d).sqrt() - mid;
                 l.y = l.y.max(floor);
             }
+        }
+        if let Some(t) = &b.trim {
+            l.x = trim_x(t, l);
         }
         l
     };
@@ -1672,7 +2054,15 @@ mod tests {
     use super::*;
 
     fn wall(path: &[[f32; 2]]) -> WallIntent {
-        WallIntent { path: path.to_vec(), height: 1.4, thickness: 0.42, seed: 7, s0: 0.0 }
+        WallIntent {
+            path: path.to_vec(),
+            height: 1.4,
+            thickness: 0.42,
+            seed: 7,
+            s0: 0.0,
+            closed: false,
+            roof: None,
+        }
     }
 
     fn straight(len: f32) -> WallIntent {

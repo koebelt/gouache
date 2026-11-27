@@ -89,6 +89,20 @@ pub struct WallView {
     runs: BTreeMap<(u32, usize, u32), (RunPrep, Vec<Brick>)>,
 }
 
+/// When a new brick springs in, in course delays: walls bottom course first (arch stones, course keys 900+, right
+/// after the wall's courses); a roof after its walls, a wave up from the eaves, then its caps and finial.
+fn spring_order(course_key: u32) -> f32 {
+    use gouache_buildings::roof::{FINIAL_KEY, TILE_KEY};
+    let walls = MAX_DELAY_COURSES as f32;
+    if course_key >= TILE_KEY {
+        walls + 2.0 + 0.6 * ((course_key - TILE_KEY) % 512) as f32
+    } else if course_key >= FINIAL_KEY {
+        walls + 2.0 + 0.6 * 40.0 + if course_key == FINIAL_KEY { 4.0 } else { 0.0 }
+    } else {
+        (course_key % 512).min(MAX_DELAY_COURSES) as f32
+    }
+}
+
 /// Spring with a small overshoot (0 → 1 over about half a second at `SPRING_RATE`).
 fn spring(t: f32) -> f32 {
     crate::sculpt::growth(t * SPRING_RATE)
@@ -201,11 +215,8 @@ impl WallView {
                 }
                 None => {
                     // Bottom courses first; arch stones (course keys 900+) right after the wall's courses.
-                    let born = if animate {
-                        now + COURSE_DELAY * (b.key.0.min(MAX_DELAY_COURSES)) as f32
-                    } else {
-                        f32::NEG_INFINITY
-                    };
+                    let born =
+                        if animate { now + COURSE_DELAY * spring_order(b.key.0) } else { f32::NEG_INFINITY };
                     let slot = self.alloc(inst.grown(Self::grow(born, now).max(0.0)));
                     if !Self::settled(born, now) {
                         self.moving.insert(k);
@@ -306,6 +317,29 @@ pub const WALL_THICKNESS: [f32; 2] = [0.25, 1.2];
 /// Height range of a wall body (m).
 pub const WALL_HEIGHT: [f32; 2] = [0.5, 6.0];
 
+/// Shortest loop a stroke closes into (m of path).
+const MIN_LOOP: f32 = 5.0;
+
+/// If `path` comes back to within `SNAP` of its start after at least `MIN_LOOP` of wall, drop the points at its end
+/// that are still within reach of the start (the overlap) and return true: the path is a loop.
+pub fn close_loop(path: &mut Vec<Vec2>) -> bool {
+    if path.len() < 4 || poly_len(path) < MIN_LOOP {
+        return false;
+    }
+    let start = path[0];
+    if path[path.len() - 1].distance(start) >= SNAP {
+        return false;
+    }
+    // Not just hovering near the start: the stroke went away first.
+    if !path.iter().any(|q| q.distance(start) > 2.0 * SNAP) {
+        return false;
+    }
+    while path.len() > 3 && path[path.len() - 1].distance(start) < 0.6 * SNAP {
+        path.pop();
+    }
+    path.len() >= 3
+}
+
 /// Arc length of a polyline.
 fn poly_len(p: &[Vec2]) -> f32 {
     p.windows(2).map(|w| w[0].distance(w[1])).sum()
@@ -326,10 +360,11 @@ fn simplify(p: &[Vec2], eps: f32) -> Vec<usize> {
         }
         let (pa, pb) = (p[a], p[b]);
         let ab = pb - pa;
-        let len = ab.length().max(1e-6);
         let (mut far, mut fi) = (0.0, a);
         for (k, &q) in p.iter().enumerate().take(b).skip(a + 1) {
-            let d = (ab.perp_dot(q - pa) / len).abs();
+            // Distance to the segment (a stroke that comes back to its start has both ends at one point).
+            let t = ((q - pa).dot(ab) / ab.length_squared().max(1e-12)).clamp(0.0, 1.0);
+            let d = q.distance(pa + ab * t);
             if d > far {
                 far = d;
                 fi = k;
@@ -409,6 +444,28 @@ pub fn wall_path(raw: &[Vec2]) -> Vec<[f32; 2]> {
 /// Cut the parts of `w` within `r` of `c` away. Returns the remaining pieces (bricks keep their places: each
 /// piece's `s0` is where it started along the original wall, counting the run gaps at corners; corners are kept).
 pub fn erase_wall(w: &WallIntent, c: Vec2, r: f32) -> Option<Vec<WallIntent>> {
+    if w.closed {
+        // A loop opens: erase along it as an open wall from its first point round to it again, then join the
+        // pieces on either side of that point (one wall unless the stroke cut it more than once).
+        let mut path = w.path.clone();
+        path.push(w.path[0]);
+        let open = WallIntent { path, closed: false, roof: None, s0: 0.0, ..w.clone() };
+        let mut pieces = erase_wall(&open, c, r)?;
+        let start = Vec2::from(w.path[0]);
+        let joins = pieces.len() >= 2
+            && pieces.first().is_some_and(|p| Vec2::from(p.path[0]).distance(start) < 1e-4)
+            && pieces
+                .last()
+                .and_then(|p| p.path.last())
+                .is_some_and(|q| Vec2::from(*q).distance(start) < 1e-4);
+        if joins {
+            let first = pieces.remove(0);
+            if let Some(last) = pieces.last_mut() {
+                last.path.extend(first.path.into_iter().skip(1));
+            }
+        }
+        return Some(pieces);
+    }
     let pts: Vec<Vec2> = w.path.iter().map(|p| Vec2::new(p[0], p[1])).collect();
     let corners = gouache_buildings::brick_wall::corner_indices(&w.path);
     // Dense polyline with absolute u (runs separated by the corner gap), corner points flagged.
@@ -485,12 +542,37 @@ impl Sculptor {
             return None;
         }
         let near_path = |w: &WallIntent, q: Vec2| {
-            w.path.windows(2).any(|s| {
-                let (a, b) = (Vec2::from(s[0]), Vec2::from(s[1]));
+            w.segments().any(|s| {
+                let (a, b) = (Vec2::from(s.0), Vec2::from(s.1));
                 let ab = b - a;
                 let t = ((q - a).dot(ab) / ab.length_squared().max(1e-8)).clamp(0.0, 1.0);
                 q.distance(a + ab * t) < 0.5 * w.thickness + 0.08
             })
+        };
+        // Buildings: their whole footprint up to about the roof's height picks them.
+        let roofs: Vec<Option<f32>> = self
+            .doc
+            .walls
+            .iter()
+            .map(|w| {
+                w.roof_intent().map(|_| {
+                    let (lo, hi) =
+                        w.path.iter().fold((Vec2::splat(f32::MAX), Vec2::splat(f32::MIN)), |m, q| {
+                            (m.0.min(Vec2::from(*q)), m.1.max(Vec2::from(*q)))
+                        });
+                    w.height + 0.5 * (hi - lo).min_element() * 2.2
+                })
+            })
+            .collect();
+        let inside = |w: &WallIntent, q: Vec2| {
+            let mut c = false;
+            for (a, b) in w.segments() {
+                let (a, b) = (Vec2::from(a), Vec2::from(b));
+                if (a.y > q.y) != (b.y > q.y) && q.x < a.x + (q.y - a.y) / (b.y - a.y) * (b.x - a.x) {
+                    c = !c;
+                }
+            }
+            c
         };
         let mut t = 0.0;
         while t < max_t.min(400.0) {
@@ -500,6 +582,13 @@ impl Sculptor {
             for (i, w) in self.doc.walls.iter().enumerate() {
                 // Body plus the crown.
                 if p.y > g - 0.2 && p.y < g + w.height + 0.35 && near_path(w, q) {
+                    return Some((i, q));
+                }
+                if let Some(top) = roofs[i]
+                    && p.y > g - 0.2
+                    && p.y < g + top
+                    && inside(w, q)
+                {
                     return Some((i, q));
                 }
             }
@@ -514,8 +603,8 @@ impl Sculptor {
             .walls
             .iter()
             .flat_map(|w| {
-                w.path.windows(2).map(move |s| {
-                    let (a, b) = (Vec2::from(s[0]), Vec2::from(s[1]));
+                w.segments().map(move |s| {
+                    let (a, b) = (Vec2::from(s.0), Vec2::from(s.1));
                     let ab = b - a;
                     let t = ((q - a).dot(ab) / ab.length_squared().max(1e-8)).clamp(0.0, 1.0);
                     q.distance(a + ab * t) - 0.5 * w.thickness
@@ -527,7 +616,11 @@ impl Sculptor {
     /// Whether `q` is within reach of one of wall `idx`'s ends (a stroke there continues the wall).
     pub fn near_wall_end(&self, idx: usize, q: Vec2) -> bool {
         self.doc.walls.get(idx).is_some_and(|w| {
-            [w.path.first(), w.path.last()].into_iter().flatten().any(|e| Vec2::from(*e).distance(q) < SNAP)
+            !w.closed
+                && [w.path.first(), w.path.last()]
+                    .into_iter()
+                    .flatten()
+                    .any(|e| Vec2::from(*e).distance(q) < SNAP)
         })
     }
 
@@ -590,10 +683,9 @@ impl Sculptor {
     /// Unit normal (plan) of wall `idx` at the point of its path nearest to `q`.
     pub fn wall_normal_at(&self, idx: usize, q: Vec2) -> Option<Vec2> {
         let w = self.doc.walls.get(idx)?;
-        w.path
-            .windows(2)
+        w.segments()
             .map(|s| {
-                let (a, b) = (Vec2::from(s[0]), Vec2::from(s[1]));
+                let (a, b) = (Vec2::from(s.0), Vec2::from(s.1));
                 let ab = b - a;
                 let t = ((q - a).dot(ab) / ab.length_squared().max(1e-8)).clamp(0.0, 1.0);
                 (q.distance(a + ab * t), ab)
@@ -663,6 +755,7 @@ impl Sculptor {
             .walls
             .iter()
             .enumerate()
+            .filter(|(_, w)| !w.closed)
             .flat_map(|(i, w)| {
                 let a = w.path.first().map(|q| (i, true, Vec2::new(q[0], q[1])));
                 let b = w.path.last().map(|q| (i, false, Vec2::new(q[0], q[1])));
@@ -690,6 +783,8 @@ impl Sculptor {
                     thickness: self.wall_thickness,
                     seed,
                     s0: 0.0,
+                    closed: false,
+                    roof: None,
                 });
                 (self.doc.walls.len() - 1, Vec::new(), false, 0.0, p)
             }
@@ -732,9 +827,13 @@ impl Sculptor {
             s0 -= poly_len(&path) - poly_len(&d.kept)
                 + gouache_buildings::brick_wall::RUN_GAP_U * (corners(&path) - corners(&d.kept));
         }
+        // Back at its start after going round: the wall closes into a loop (a building when tall enough). The
+        // points still within reach of the start are the overlap and go.
+        let closed = close_loop(&mut path);
         let w = &mut self.doc.walls[d.idx];
         w.path = path.iter().map(|q| [q.x, q.y]).collect();
-        w.s0 = s0;
+        w.s0 = if closed { 0.0 } else { s0 };
+        w.closed = closed;
         self.walls_sync(true);
         // The grass gives way live around the growing end (the rest of the wall is unchanged).
         let m = 1.5 + gouache_world::WALL_GRASS_SKIRT;

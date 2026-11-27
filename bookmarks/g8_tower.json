@@ -1,0 +1,17 @@
+{
+ "name": "g8_tower",
+ "scene": "scenes/g8_buildings.json",
+ "camera": {
+  "eye": [
+   3,
+   7,
+   -6
+  ],
+  "target": [
+   -4,
+   4.5,
+   -14
+  ],
+  "fov_y_deg": 42
+ }
+}

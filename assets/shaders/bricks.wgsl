@@ -180,6 +180,10 @@ fn block_local(b: Brick, p: vec3<f32>) -> vec3<f32> {
             l.y = max(l.y, floor_y);
         }
     }
+    // A roof tile meeting a hip or valley: its ends cut along lines in its x-z plane (`Brick::trim`).
+    if ((b.flags & 16u) != 0u) {
+        l.x = min(max(l.x, b.arch.x + b.arch.y * l.z), b.arch.z + b.arch.w * l.z);
+    }
     return l;
 }
 
@@ -306,6 +310,10 @@ fn box_vertex(bi: u32, vid: u32, shade_it: bool) -> BrickVertex {
             if (abs(d) < 1.0) {
                 q.y = max(q.y, a.z + (a.w - a.z) * sqrt(1.0 - d * d) - r6.x);
             }
+        }
+        if ((flags & 16u) != 0u) {
+            let a = bricks[bi][5];
+            q.x = min(max(q.x, a.x + a.y * q.z), a.z + a.w * q.z);
         }
         l[j] = q;
     }

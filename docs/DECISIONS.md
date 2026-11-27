@@ -1999,3 +1999,46 @@ generation): ~0.17 ms whenever the sun is still. Also measured, kept: the per-fr
 1.0 ms (both 4096² cascades); no exact alternative found (a separate animated-caster map combined at sampling time
 changes hardware PCF results; dirty-rect restores cover most of both maps). Tried without gain: depth pyramid level 0
 at 4×4, shadow filter 3×3 through workgroup memory (+0.15 ms).
+
+## ADR-099 G8 stage 1: closed wall loops are buildings; roofs derived from any footprint (accepted, 2026-11-27)
+**Context.** G8 (MASTER_SPEC §G8) starts with "closed loops → rooms/towers" and "roofs from arbitrary footprints
+(straight skeleton → hip/gable/cone/pyramid/crow-step), individual irregular shingles with colour variation and moss
+patches, ridge caps, eaves". Clean room BUILDING_SYSTEM §1-6, §14, §18 (roof tiles are instances with a per-tile
+clipping plane; level-top heights; gable walls rise to the roof).
+**Decision.**
+- Intent: `WallIntent.closed` (the last point joins the first) and `WallIntent.roof: Option<RoofIntent>` {kind:
+  Auto | Gable | Hip | Flat, pitch (None = from the footprint), overhang 0.3 m}. By rule (memory "automatic over
+  parameters"): a closed loop ≥ `BUILDING_MIN_HEIGHT` (2.2 m) is a building with the default roof
+  (`WallIntent::roof_intent`); lower loops are enclosures. `Flat` = no slopes, a level crenellated top.
+- Loops in the brick layer: a loop with corners is laid corner to corner around (the last run ends at the first
+  corner with the interlocking parity); a loop without corners is one run that wraps, each course closing at its own
+  point (`RunEnd::Seam`, seam wave faded) so the seam never lines up. Buildings: courses level from the lowest
+  ground around the loop (centre and both faces), the eaves at the highest ground + the wall height, bricks
+  wholly under higher ground not laid; no crown under a roof. Open walls are unchanged (golden ΔE ≤ 0.006 on four G7
+  bookmarks and perf_heavy_close).
+- Roofs (`gouache_buildings::roof`): the footprint (RDP 12 cm; 2 cm on round loops) grown by half the wall + the
+  overhang is the eave outline; each eave edge (hip) or the two long sides of the footprint's oriented box (gable)
+  is a face rising inward with a slight bell (slope ×0.7 at the eaves, recovering over 0.7 m). Roof height = the
+  lowest face *valid* at a point, valid = between the bisectors at the face's ends: the straight-skeleton roof on
+  convex footprints, straight valleys at reflex corners without the trench a far face would cut (no event
+  simulation). Auto: 4-corner footprints filling ≥ 88 % of their box → gable (pitch 1.45), round (no corners,
+  circularity > 0.75) → steep cone (2.1), otherwise hips (1.45). Gable end walls rise in extra courses under the
+  roof (`Ceiling`: courses cut where the roof peaks, bricks trimmed/split where the ceiling crosses their top).
+- Slates are `Brick`s (the walls' instanced hand-cut blocks; thin blocks get proportionally small chamfers, corner
+  nudges scaled by the new `Brick::nudge`): portrait slates (0.34 × 0.42 exposure, 5 cm, lap 2.15 exposures) in
+  courses that share one jitter across faces, staggered, each resting on the course below; a thin starter course
+  under the eave course; tiles meeting a hip/valley/rake are trimmed exactly along it by a new per-instance trim
+  (`Brick::trim`, instance flag 16: local x clamped between two lines in x-z, mirrored in `bricks.wgsl`, the CPU
+  mesher and the winding replay). Convex creases (ridges, hips) get a ridge roll (square bar turned 45°), a capstone
+  where three or more meet; valleys a liner of thin stones under the slates; round roofs a finial. Palette: one
+  blue-teal family per roof, broad teal patches, gentle per-tile value, moss near the eaves.
+- Editor (wall tool): a stroke that comes back within 0.8 m of its start after ≥ 5 m of wall closes live into a loop
+  (the overlap dropped); erasing a loop opens it into one wall; loops have no ends to continue; picking covers a
+  building's footprint up to its roof; RDP measures distance to the segment (a loop's ends coincide). The roof
+  springs in after the walls, a wave up from the eaves, then caps and finial.
+**Verification.** Tests: gable/cone choice, roof meets the wall top at the outer face, an L keeps a straight
+valley, a roof-closure test (vertical rays: ≤ 0.1 % of plan points under the eaves uncovered on gable/hip/L, ≤ 0.05 %
+on the G8 scene's roofs), determinism/unique keys, editor loop closing/erasing/undo. Scene `g8_buildings`; evidence
+docs/shots/g8/iter02_*. Cost: five buildings 15k bricks+tiles (the heavy scene has 220k bricks); gen 0.1-0.2 s.
+**Not yet.** Plaster/timber walls, openings (doors/windows), dormers, chimneys, crow-step gables, a building tool
+(click tower / drag rectangle), roof gizmos (pitch, kind), the heavy scene's buildings (perf pass at gate end).

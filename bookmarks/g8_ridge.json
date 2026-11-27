@@ -1,0 +1,17 @@
+{
+ "name": "g8_ridge",
+ "scene": "scenes/g8_buildings.json",
+ "camera": {
+  "eye": [
+   -10,
+   10,
+   -2
+  ],
+  "target": [
+   -14,
+   6.5,
+   -7
+  ],
+  "fov_y_deg": 40
+ }
+}
