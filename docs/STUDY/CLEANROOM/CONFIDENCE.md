@@ -286,3 +286,17 @@ text, constants or instruction sequences in the repo; no GPU frame capture.
 ## Compliance checklist, pass 12
 - [x] Rock data file: key names, counts and rounded geometry statistics only; no values copied.
 - [x] Shaders read in the workspace only; 3 `[SKETCH]` blocks written fresh, no constants.
+
+# Pass 13: brick shape (BRICK_SHAPE.md)
+- [CONFIRMED-STATIC] One shared brick mesh: unit cube with irregular, asymmetric chamfers (~300
+  triangles, flat-shaded, per-vertex bevel flag); per-instance basis tangent × length (+ overlap),
+  up × row height, normal × depth; chord orientation on curves; min-size and no-sliver rules;
+  horizontal splitting near holes; half-float basis + full-precision origin.
+- [CONFIRMED-STATIC] Vertex stage: seeded orientation variants, arch wedge taper, jut, world-space
+  horizontal bulge noise, row-wave bend; pixel stage arch/foundation clipping.
+- [CONFIRMED-STATIC] Far LOD: brick SDF grid + normal cubemap generated at startup from the mesh;
+  half-cube proxy with fixed-step march and corrected depth.
+## Compliance checklist, pass 13
+- [x] Brick mesh asset: attribute names, counts and rounded statistics only; no vertex data copied.
+- [x] Three CPU functions decompiled and shaders read in the workspace only; 3 `[SKETCH]` blocks
+      written fresh with no constants.
