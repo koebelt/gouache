@@ -370,6 +370,8 @@ pub struct Renderer {
     shadow_sun: [Option<Vec3>; 2],
     /// Bumped whenever static shadow casters change (meshes, rock drape, trees, shaders).
     static_gen: u64,
+    /// Inputs `sky_buf` was computed from (sun, sky colours as bits; shader generation).
+    sky_key: Option<([u32; 16], u64)>,
     /// Point sampler for gathering depth (a depth texture cannot take the filtering sampler).
     s_point: wgpu::Sampler,
     /// Frame uniforms with the near cascade as `sun_view_proj` (the shadow shaders render it unchanged).
@@ -1041,6 +1043,7 @@ impl Renderer {
             }),
             shadow_sun: [None, None],
             static_gen: 0,
+            sky_key: None,
             s_point: d.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("point"),
                 address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -3289,8 +3292,16 @@ impl Renderer {
         let t = &self.targets;
         let mut enc = d.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
 
-        // Sky SH + sun colour.
-        {
+        // Sky SH + sun colour: only when its inputs (sun, sky colours) or the shaders changed (perf, ADR-098).
+        let sky_key = {
+            let mut k = [0u32; 16];
+            for (i, v) in [u.sun_dir, u.sun_color, u.sky_low, u.sky_high].iter().flatten().enumerate() {
+                k[i] = v.to_bits();
+            }
+            (k, self.static_gen)
+        };
+        if self.sky_key != Some(sky_key) {
+            self.sky_key = Some(sky_key);
             let bg = self.bind(
                 d,
                 &self.pipes.sky_sh.get_bind_group_layout(0),
