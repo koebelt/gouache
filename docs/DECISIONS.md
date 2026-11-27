@@ -1988,3 +1988,14 @@ refresh (close, 3600×2260) 29.3 → 27.0 ms; golden at tod 0.42 and 0.3 within 
 frame: cull dispatches ~1.4 ms, shadow brick draws ~3.2 ms; camera bricks ~3.3 ms (flat facet normals need per-triangle
 vertices, so the camera keeps the non-indexed path). Tried without gain: pyramid level 0 at 4×4 with four levels per
 dispatch (coarser → culls less: camera blocks 17.9k → 21.7k, slower).
+**Amendment 2 (2026-11-27): leaf cards drawn in groups the LOD keeps.** Every near cluster drew all 90 cards' vertices
+(mid 18, shadow 30 hexagons) and dropped cards past its LOD `keep` in the vertex shader; the invocations themselves
+were the cost. canopy_prep now emits one list entry per group of 6 kept cards (`cluster << 4 | group`; regions near
+15n, mid 3n, shadow 5n) and each draw is 36 vertices (72 for shadow hexagons) per entry; card k = group·6 + vid/per,
+the same card function. Close 20.4 → 19.4 ms, overview 19.2 → 18.6, forest 21.8 → 21.1; golden identical (6 tree
+bookmarks, tod 0.42 and 0.3). Tried without gain: the `k >= keep` test hoisted to the top of `card` (0 ms).
+**Amendment 3 (2026-11-27): sky SH cached** on its inputs (sun direction/colour, sky colours as bits, shader
+generation): ~0.17 ms whenever the sun is still. Also measured, kept: the per-frame static → live shadow copies cost
+1.0 ms (both 4096² cascades); no exact alternative found (a separate animated-caster map combined at sampling time
+changes hardware PCF results; dirty-rect restores cover most of both maps). Tried without gain: depth pyramid level 0
+at 4×4, shadow filter 3×3 through workgroup memory (+0.15 ms).

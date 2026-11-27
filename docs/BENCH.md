@@ -285,3 +285,27 @@ Remaining gap to 8.33 ms: ~12 ms at 3600×2260. Next steps, by expected gain:
 3. Per-pixel passes (sun shadow + filter + lighting 3 ms, SSGI 1.8, GTAO 0.9): fewer full-screen passes, cheaper
    formats; each needs a golden check.
 4. Wall tool: partial shadow refresh (1) and per-run instance uploads already in place; measure again.
+
+### Pass 1, second round (ADR-098 am. 1-3, same day) — 3600×2260, 0.75, lowest p50 of 3 (p50 / p95 / p99)
+Measured back to back with the end of the first round (the machine ran ~0.5 ms slower than in the first table).
+
+| view | first round end | now |
+|---|---|---|
+| overview | 19.64 / 20.37 / 20.71 | 19.09 / 19.83 / 20.34 |
+| close | 20.94 / 21.97 / 22.39 | 20.01 / 20.88 / 21.34 |
+| low | 19.92 / 21.35 / 21.76 | 19.33 / 20.68 / 21.11 |
+| forest | 22.20 / 22.84 / 23.73 | 21.53 / 22.35 / 23.14 |
+| water | 21.54 / 22.57 / 22.88 | 20.77 / 21.65 / 21.94 |
+| close, refresh every frame | 29.3 | 26.34 |
+| close, running day | 20.05 / 27.39 / 27.65 | 19.97 / 24.31 / 25.24 |
+| overview, running day | 18.83 / 21.19 / 21.60 | 19.24 / 21.33 / 22.40 |
+
+Editor fullscreen 3600×2260 (rendered 2700×1695), vsync off, smoke test: wall tool 17.3 ms/frame, raise stroke
+19.1 ms/frame (sculpt CPU 5.6 ms, overlapped with the GPU).
+
+GPU time per encoder (Instruments Metal System Trace, `xctrace`, close view, before am. 2): G-buffer vertex 6.0 ms
+(canopy cards, terrain, grass, bricks), shadow vertex 1.9 + fragment 0.9 (animated casters every frame), sun shadow
+PCSS 1.9, TAAU 1.7, SSGI 1.55, GTAO group 1.5, G-buffer fragment 1.3, lighting 1.1, shadow filter 1.0, static → live
+shadow copies 0.8, GI probes 0.6, shadow reduce 0.48, bloom 0.47, brick cull 0.39, tonemap 0.35, grass spawn 0.33.
+Ablation caveat: emptying a producer pass also makes its consumers cheaper (untouched textures stay compressed on
+Apple GPUs), so ablation savings overstate the pass; use the trace for per-pass cost.

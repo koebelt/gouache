@@ -100,8 +100,10 @@ _Last updated: 2026-11-27 (G7 big walls: brick culling + LOD, ADR-097 am. 17). N
 **Perf (standing rule, CLAUDE.md "Performance pass"; ADR-098, docs/BENCH.md last section): 120 fps target NOT met.**
 Heavy scene `scenes/perf_heavy.json` at 3600×2260 (0.75 pinned): p50 19-21 ms, running-day p95 21-27 ms, editor
 21-23 ms/frame, wall tool 31 ms. Pass 1 (after G7): brick occlusion culling in all views, two-level shadow cache
-(close 34 → 21 ms, orbit hitches gone), no visual change. Next pass: partial shadow refresh (edits / running day),
-then the fixed ~9 ms (grass, water, terrain, TAAU) and the per-pixel passes — see docs/BENCH.md.
+(close 34 → 21 ms, orbit hitches gone), no visual change. Round 2: indexed brick shadows, leaf cards in LOD groups,
+sky SH cache (−0.6-0.9 ms p50, running-day p95 close 27.4 → 24.3). Still ~11-12 ms over budget at p50: no single
+pass above 2 ms; next: partial shadow refresh (edits / running day), the per-pixel passes (PCSS 1.9, TAAU 1.7, SSGI
+1.55, GTAO 1.5), terrain/canopy vertex work — see docs/BENCH.md.
 0. **PHASE 1B starts: G7 wall tool** (MASTER_SPEC §G7). G6 waived by the user, nature G1-G5 approved, tags `g5`
    `g6` (ADR-095). Birds and drifting leaves moved to G10; next whole-frame check is G9 (USER STOP).
    Before G7 (user): Plants brush, key P — flowers, cattails, lily pads in (drag) or out (Shift), rules still decide
