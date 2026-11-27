@@ -4114,7 +4114,13 @@ impl Renderer {
             if let Some(tr) = &self.trees {
                 if let Some(prof) = &self.profiler {
                     drop(p);
-                    p = gbuffer_pass(&mut enc, t, wgpu::LoadOp::Load, Some(prof.render(slot::TREES_GBUFFER)));
+                    p = gbuffer_pass(
+                        &mut enc,
+                        t,
+                        "trees_gbuffer",
+                        wgpu::LoadOp::Load,
+                        Some(prof.render(slot::TREES_GBUFFER)),
+                    );
                 }
                 // Bark is opaque: before the canopy cards.
                 let bg = self.bind(
@@ -4271,7 +4277,7 @@ impl Renderer {
         if self.walls.as_ref().is_some_and(|w| w.count > 0) {
             self.build_hzb(d, &mut enc, &t.depth, (w, h), &t.hzb_mips, false);
             self.cull_walls(ctx, &mut enc, WALL_VIEWS, &ub);
-            let mut p = gbuffer_pass(&mut enc, t, wgpu::LoadOp::Load, None);
+            let mut p = gbuffer_pass(&mut enc, t, "bricks_late", wgpu::LoadOp::Load, None);
             self.draw_walls(
                 d,
                 &mut p,
@@ -4951,6 +4957,7 @@ fn depth_pass<'e>(
 fn gbuffer_pass<'e>(
     enc: &'e mut wgpu::CommandEncoder,
     t: &Targets,
+    label: &str,
     load: wgpu::LoadOp<()>,
     timestamps: Option<wgpu::RenderPassTimestampWrites<'_>>,
 ) -> wgpu::RenderPass<'e> {
@@ -4960,7 +4967,7 @@ fn gbuffer_pass<'e>(
     };
     let ops = wgpu::Operations { load: color, store: wgpu::StoreOp::Store };
     enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some("gbuffer"),
+        label: Some(label),
         color_attachments: &[
             Some(wgpu::RenderPassColorAttachment {
                 view: &t.albedo,
