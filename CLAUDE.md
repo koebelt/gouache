@@ -39,6 +39,7 @@ GOUACHE_EDITOR_TOOL=rock GOUACHE_EDITOR_ROCK_MODE=edit GOUACHE_EDITOR_EXIT_AFTER
 GOUACHE_EDITOR_TOOL=plants GOUACHE_EDITOR_EXIT_AFTER=120 ./target/release/gouache_editor  # plants brush (key P, ADR-096)
 GOUACHE_EDITOR_TOOL=wall GOUACHE_EDITOR_EXIT_AFTER=120 ./target/release/gouache_editor  # wall tool (key K, ADR-097)
 GOUACHE_EDITOR_TOOL=path GOUACHE_EDITOR_EXIT_AFTER=120 ./target/release/gouache_editor  # path tool (key H): arches in walls
+GOUACHE_EDITOR_TOOL=building GOUACHE_EDITOR_EXIT_AFTER=120 ./target/release/gouache_editor bookmarks/g8_overview.json  # building tool (key U, ADR-099)
 GOUACHE_WIND_TIME=1.5 GOUACHE_PUSH="x,y,z,r" ./target/release/gouache_cli shot …  # wind moment, grass push (ADR-021)
 GOUACHE_DISTURB="x,z,r,kick" GOUACHE_DISTURB_AT=0.3 ./target/release/gouache_cli shot …  # tool disturbance moment (ADR-030)
 GOUACHE_DAY=320 ./target/release/gouache_cli shot --tod 0.45 …  # season (day of year, ADR-031); editor: GOUACHE_EDITOR_DAY

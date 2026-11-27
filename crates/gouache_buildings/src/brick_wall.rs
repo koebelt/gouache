@@ -357,8 +357,11 @@ struct Run {
     u0: f32,
     /// A whole loop without corners: positions past either end wrap around.
     wrap: bool,
-    /// A building's level course base (the lowest ground around the loop), instead of following the ground.
+    /// A building's level course base (the lowest ground around the loop, plus its elevation), instead of following
+    /// the ground.
     level: Option<f32>,
+    /// A building lifted off the ground: its bottom course starts at the base instead of reaching into the ground.
+    floating: bool,
 }
 
 impl Run {
@@ -627,7 +630,8 @@ pub fn wall_runs(
                 }
             }
         }
-        (Some(lo), Some(hi + height))
+        let e = wall.elevation.clamp(-20.0, 50.0);
+        (Some(lo + e), Some(hi + e + height))
     } else {
         (None, None)
     };
@@ -667,7 +671,15 @@ pub fn wall_runs(
             } else {
                 GroundProfile::new(&curve, len, ground)
             };
-            let run = Run { curve, len, profile, u0, wrap, level };
+            let run = Run {
+                curve,
+                len,
+                profile,
+                u0,
+                wrap,
+                level,
+                floating: level.is_some() && wall.elevation > 0.0,
+            };
             let openings = find_openings(&run, path, body.min(height));
             let ceiling = match (&roof, level) {
                 (Some(rf), Some(base)) => {
@@ -951,7 +963,7 @@ fn lay_run(
                     let um = 0.5 * (ua + ub);
                     let base = run.base(sm);
                     let lowest = run.profile.lowest(sa, sb);
-                    let bottom = if k == 0 { lowest - BURY } else { base + y0(um) };
+                    let bottom = if k == 0 && !run.floating { lowest - BURY } else { base + y0(um) };
                     let top = base + y1(um);
                     // A level (building) course passing under higher ground is buried: not laid.
                     if top - bottom < 0.05 || (run.level.is_some() && top < lowest) {
@@ -2062,6 +2074,7 @@ mod tests {
             s0: 0.0,
             closed: false,
             roof: None,
+            elevation: 0.0,
         }
     }
 

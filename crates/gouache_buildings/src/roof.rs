@@ -831,6 +831,7 @@ mod tests {
             s0: 0.0,
             closed: true,
             roof: Some(RoofIntent { kind, ..Default::default() }),
+            elevation: 0.0,
         }
     }
 
@@ -1003,12 +1004,12 @@ mod tests {
 
 #[cfg(test)]
 mod scene_probe {
-    /// The G8 scene's roofs (a gable house, a round tower, an L, a blob) have no holes.
+    /// The G8 scene's roofs (every building) have no holes.
     #[test]
     fn scene_roofs_are_closed() {
         let doc: gouache_world::SceneDoc =
             gouache_world::load_json(std::path::Path::new("../../scenes/g8_buildings.json")).unwrap();
-        for w in &doc.walls {
+        for w in &doc.all_walls() {
             if let Some(r) = super::plan(w, 3.0) {
                 let (holes, n) = super::tests::uncovered(&r, 0.05);
                 let show: Vec<String> =

@@ -12,8 +12,8 @@ pub mod wind;
 pub use look::{FillLight, GrassLook, Look, RockLook, WindLook};
 pub use query::TerrainQuery;
 pub use scene::{
-    BUILDING_MIN_HEIGHT, Bookmark, CameraSpec, Primitive, RoofIntent, RoofKind, SceneDoc, WALL_GRASS_SKIRT,
-    WallIntent, WallSpec,
+    BUILDING_SIDES, Bookmark, BuildingIntent, CameraSpec, Primitive, RoofIntent, RoofKind, SceneDoc,
+    WALL_GRASS_SKIRT, WallIntent, WallSpec,
 };
 pub use tod::{DayClock, GroundFog, NightSky, TimeOfDay, TodKey, TodSequence, solar_position, sunrise_tod};
 pub use wind::WindState;

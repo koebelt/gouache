@@ -113,13 +113,151 @@ pub struct WallIntent {
     /// of a cut piece stay where they were.
     #[serde(default, skip_serializing_if = "is_zero_f32")]
     pub s0: f32,
-    /// The path is a closed loop (its last point joins its first; the first point is not repeated) (G8).
+    /// The path is a closed loop (its last point joins its first; the first point is not repeated). Buildings are
+    /// laid as closed walls (G8, [`BuildingIntent::wall`]); the wall tool draws open walls.
     #[serde(default, skip_serializing_if = "is_false")]
     pub closed: bool,
-    /// Roof over a closed loop (G8, ADR-099): the loop is a building — its top is level and the roof is derived
-    /// from the footprint. `None`: an enclosure (terrain-following, crenellated).
+    /// Roof over a closed loop (G8, ADR-099): the loop is a building — its courses are level and the roof is
+    /// derived from the footprint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub roof: Option<RoofIntent>,
+    /// A building's lift off the ground (m; negative sinks it): its level base sits this far above the lowest ground
+    /// around it.
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub elevation: f32,
+}
+
+/// A building placed with the building tool (G8, ADR-099): a footprint of `sides` sides (1 = a round tower), each
+/// side at its own distance from the centre, walls of `height` on a level base `elevation` above the ground, and a
+/// roof. Bricks, tiles and roof are derived (laid as a closed [`WallIntent`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BuildingIntent {
+    /// Centre x, z (m).
+    pub center: [f32; 2],
+    /// Number of sides: 1 = round, otherwise 3..=8.
+    pub sides: u32,
+    /// Distance from the centre to each side's wall centre line (m); the radius of a round tower.
+    pub extents: Vec<f32>,
+    /// Turn of the first side's normal from +x (degrees).
+    #[serde(default)]
+    pub yaw_deg: f32,
+    /// Wall height above the base (m).
+    pub height: f32,
+    /// Base above the lowest ground around the footprint (m; negative sinks the building).
+    #[serde(default)]
+    pub elevation: f32,
+    /// Wall thickness (m).
+    #[serde(default = "default_wall_thickness")]
+    pub thickness: f32,
+    /// Roof.
+    #[serde(default)]
+    pub roof: RoofIntent,
+    /// Brick and tile seed.
+    pub seed: u32,
+}
+
+/// Sides a building may have (besides 1, round).
+pub const BUILDING_SIDES: [u32; 2] = [3, 8];
+
+impl BuildingIntent {
+    /// A new building: a round tower (`sides` = 1, radius 2.2 m, 5 m tall) or a regular polygon (3 m tall; a
+    /// rectangle 8 × 6 m for four sides).
+    pub fn new(center: [f32; 2], sides: u32, yaw_deg: f32, seed: u32) -> Self {
+        let sides = Self::clamp_sides(sides);
+        let (extents, height, thickness) = match sides {
+            1 => (vec![2.2], 5.0, 0.5),
+            4 => (vec![4.0, 3.0, 4.0, 3.0], 3.0, 0.42),
+            n => (vec![3.2; n as usize], 3.0, 0.42),
+        };
+        Self {
+            center,
+            sides,
+            extents,
+            yaw_deg,
+            height,
+            elevation: 0.0,
+            thickness,
+            roof: RoofIntent::default(),
+            seed,
+        }
+    }
+
+    /// 1, or within [`BUILDING_SIDES`] (2 becomes 3).
+    pub fn clamp_sides(sides: u32) -> u32 {
+        if sides <= 1 { 1 } else { sides.clamp(BUILDING_SIDES[0], BUILDING_SIDES[1]) }
+    }
+
+    /// Outward unit normal (x, z) of side `i`.
+    pub fn side_normal(&self, i: usize) -> [f32; 2] {
+        let n = self.sides.max(1) as f32;
+        let a = self.yaw_deg.to_radians() + std::f32::consts::TAU * i as f32 / n;
+        [a.cos(), a.sin()]
+    }
+
+    /// Extent of side `i` (the first for a round tower), at least 1 m.
+    pub fn extent(&self, i: usize) -> f32 {
+        self.extents.get(i).or(self.extents.first()).copied().unwrap_or(3.0).max(1.0)
+    }
+
+    /// The corners of the footprint (wall centre line), counter-clockwise; for a round tower, points every ~0.5 m.
+    pub fn corners(&self) -> Vec<[f32; 2]> {
+        let [cx, cz] = self.center;
+        if self.sides <= 1 {
+            let r = self.extent(0);
+            let n = ((std::f32::consts::TAU * r / 0.5).round() as usize).max(12);
+            return (0..n)
+                .map(|k| {
+                    let a = self.yaw_deg.to_radians() + std::f32::consts::TAU * k as f32 / n as f32;
+                    [cx + r * a.cos(), cz + r * a.sin()]
+                })
+                .collect();
+        }
+        let n = self.sides as usize;
+        (0..n)
+            .map(|i| {
+                // Where side i meets side i + 1: p·n_i = e_i and p·n_j = e_j.
+                let j = (i + 1) % n;
+                let (a, b) = (self.side_normal(i), self.side_normal(j));
+                let (ea, eb) = (self.extent(i), self.extent(j));
+                let det = a[0] * b[1] - a[1] * b[0];
+                let x = (ea * b[1] - eb * a[1]) / det;
+                let z = (a[0] * eb - b[0] * ea) / det;
+                [cx + x, cz + z]
+            })
+            .collect()
+    }
+
+    /// The footprint as a closed wall path: corners kept, sides resampled every ~0.5 m.
+    pub fn path(&self) -> Vec<[f32; 2]> {
+        let c = self.corners();
+        if self.sides <= 1 {
+            return c;
+        }
+        let mut out = Vec::new();
+        for i in 0..c.len() {
+            let (a, b) = (c[i], c[(i + 1) % c.len()]);
+            let k = (((b[0] - a[0]).hypot(b[1] - a[1]) / 0.5).round() as usize).max(1);
+            for s in 0..k {
+                let t = s as f32 / k as f32;
+                out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+            }
+        }
+        out
+    }
+
+    /// The closed wall the building is laid as.
+    pub fn wall(&self) -> WallIntent {
+        WallIntent {
+            path: self.path(),
+            height: self.height,
+            thickness: self.thickness,
+            seed: self.seed,
+            s0: 0.0,
+            closed: true,
+            roof: Some(self.roof),
+            elevation: self.elevation,
+        }
+    }
 }
 
 /// Shape family of a roof (G8, ADR-099).
@@ -177,9 +315,6 @@ fn is_zero_f32(v: &f32) -> bool {
     *v == 0.0
 }
 
-/// A closed loop at least this tall (m) is a building and gets a roof (unless its roof intent is `Flat`).
-pub const BUILDING_MIN_HEIGHT: f32 = 2.2;
-
 impl WallIntent {
     /// The path's segments, the closing one of a loop included.
     pub fn segments(&self) -> impl Iterator<Item = ([f32; 2], [f32; 2])> + '_ {
@@ -190,14 +325,10 @@ impl WallIntent {
         self.path.windows(2).map(|w| (w[0], w[1])).chain(closing)
     }
 
-    /// The roof over this wall, by rule: only a closed loop has one; its own intent if it has one, otherwise the
-    /// default roof when the loop is tall enough to be a building (G8, ADR-099). `Flat` means no slopes (a level,
+    /// The roof over this wall: only a closed loop (a building) has one. `Flat` means no slopes (a level,
     /// crenellated top).
     pub fn roof_intent(&self) -> Option<RoofIntent> {
-        if !self.closed || self.path.len() < 3 {
-            return None;
-        }
-        self.roof.or_else(|| (self.height >= BUILDING_MIN_HEIGHT).then(RoofIntent::default))
+        if !self.closed || self.path.len() < 3 { None } else { self.roof }
     }
 
     /// Ground footprints of the wall (one oriented rectangle per path segment, `margin` m wider on each side).
@@ -270,6 +401,9 @@ pub struct SceneDoc {
     /// Walls (G7, ADR-097).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub walls: Vec<WallIntent>,
+    /// Buildings placed with the building tool (G8).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub buildings: Vec<BuildingIntent>,
     /// Default look.
     #[serde(default)]
     pub look: Look,
@@ -287,7 +421,15 @@ impl SceneDoc {
         for w in &self.walls {
             pads.extend(w.footprints(0.04).into_iter().map(|f| (f, WALL_GRASS_SKIRT)));
         }
+        for b in &self.buildings {
+            pads.extend(b.wall().footprints(0.04).into_iter().map(|f| (f, WALL_GRASS_SKIRT)));
+        }
         pads
+    }
+
+    /// Every wall to lay: the drawn walls, then the buildings' (G8).
+    pub fn all_walls(&self) -> Vec<WallIntent> {
+        self.walls.iter().cloned().chain(self.buildings.iter().map(BuildingIntent::wall)).collect()
     }
 
     /// Set the terrain palette's season from `look` (the effective look: a bookmark or CLI may override the scene's;
@@ -297,5 +439,31 @@ impl SceneDoc {
         let changed = self.terrain.season != w;
         self.terrain.season = w;
         changed
+    }
+}
+
+#[cfg(test)]
+mod building_tests {
+    use super::*;
+
+    #[test]
+    fn building_footprints_follow_their_sides() {
+        let b = BuildingIntent::new([10.0, -5.0], 4, 0.0, 1);
+        let c = b.corners();
+        assert_eq!(c.len(), 4);
+        // 8 × 6 m about the centre.
+        let (xs, zs): (Vec<f32>, Vec<f32>) = c.iter().map(|p| (p[0] - 10.0, p[1] + 5.0)).unzip();
+        assert!((xs.iter().copied().fold(f32::MIN, f32::max) - 4.0).abs() < 1e-4);
+        assert!((zs.iter().copied().fold(f32::MIN, f32::max) - 3.0).abs() < 1e-4);
+        let t = BuildingIntent::new([0.0, 0.0], 3, 0.0, 1);
+        assert_eq!(t.corners().len(), 3);
+        // Every corner of a regular triangle is twice the side distance from the centre.
+        for p in t.corners() {
+            assert!((p[0].hypot(p[1]) - 2.0 * 3.2).abs() < 1e-3);
+        }
+        assert_eq!(BuildingIntent::clamp_sides(2), 3);
+        assert_eq!(BuildingIntent::clamp_sides(40), 8);
+        let w = b.wall();
+        assert!(w.closed && w.roof_intent().is_some() && w.path.len() > 20);
     }
 }

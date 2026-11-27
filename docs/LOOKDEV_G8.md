@@ -1,9 +1,10 @@
 # LOOKDEV G8 — buildings
 
 Reference: the local Phase 0.4 capture `docs/reference/captured/default_house_noon_tiltshift/frame_000.jpg` (TG
-default house; never committed), ref 01 roofs. Scene `g8_buildings` (G7 terrain: a gable house on a slope, a round
-tower, an L-shaped hip house, an irregular blob, a flat crenellated tower); bookmarks `g8_overview`, `g8_house`,
-`g8_house_ref` (≈ the capture's framing), `g8_tower`, `g8_hip`, `g8_ridge`, `g8_l_valley`.
+default house; never committed), ref 01 roofs. Scene `g8_buildings` (G7 terrain; since ADR-099 am. 1 built from
+`BuildingIntent`s: a rectangle on a slope, a round tower, a triangle, a hexagon, a flat crenellated square, a raised
+house — iter00-02 used closed walls incl. an L and a blob); bookmarks `g8_overview`, `g8_house`, `g8_house_ref` (≈
+the capture's framing), `g8_tower`, `g8_hip`, `g8_ridge`.
 
 ## Stage 1 (2026-11-27, ADR-099): loops → buildings, roofs from any footprint
 - iter00: first render worked end to end (gable walls rising, cone, L valley, flat crenellated top). Slates small

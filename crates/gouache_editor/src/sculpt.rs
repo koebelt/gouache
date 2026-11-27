@@ -16,7 +16,10 @@ use gouache_procgen::{
 use gouache_render::volume::SceneVolume;
 use gouache_world::{SceneDoc, WallIntent};
 
+mod buildings;
 mod walls;
+
+pub use buildings::Handle as BuildingHandle;
 
 /// Brush presets (keys 1-9, 0 or the panel).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +57,9 @@ pub enum Tool {
     Path,
     /// Select a tree, rock or wall by clicking it and edit it with its gizmo; Delete removes it (key V).
     Select,
+    /// Place a building of N sides (1 = a round tower); its gizmos push sides in or out, set the wall height and
+    /// raise or sink it (key U; G8, ADR-099).
+    Building,
 }
 
 /// Rock tool mode (ADR-089).
@@ -116,6 +122,8 @@ enum Edit {
     RockRemove(usize, RockIntent),
     /// The walls changed (all walls before the edit; G7).
     Walls(Vec<WallIntent>),
+    /// The buildings changed (all buildings before the edit; G8).
+    Buildings(Vec<gouache_world::BuildingIntent>),
 }
 
 /// One redoable edit.
@@ -129,6 +137,7 @@ enum Redo {
     RockModify(usize, RockIntent),
     RockRemove(usize),
     Walls(Vec<WallIntent>),
+    Buildings(Vec<gouache_world::BuildingIntent>),
 }
 
 /// Spring growth of a newly placed tree (scale over seconds since placement): overshoots a little and settles.
@@ -155,7 +164,7 @@ fn spacing_factor(s: Species) -> f32 {
 
 impl Tool {
     /// All tools in panel/key order.
-    pub const ALL: [Tool; 16] = [
+    pub const ALL: [Tool; 17] = [
         Tool::Raise,
         Tool::Lower,
         Tool::Smooth,
@@ -172,6 +181,7 @@ impl Tool {
         Tool::Wall,
         Tool::Path,
         Tool::Select,
+        Tool::Building,
     ];
 
     /// Default strength per dab and flat-core hardness.
@@ -186,7 +196,7 @@ impl Tool {
             Tool::Water => (1.0, 0.3),
             Tool::Paint | Tool::Grass | Tool::Plants => (0.25, 0.4),
             Tool::Path => (0.6, 0.7),
-            Tool::Tree | Tool::Rock | Tool::Wall | Tool::Select => (1.0, 0.0),
+            Tool::Tree | Tool::Rock | Tool::Wall | Tool::Select | Tool::Building => (1.0, 0.0),
         }
     }
 
@@ -209,6 +219,7 @@ impl Tool {
             Tool::Wall => "K",
             Tool::Path => "H",
             Tool::Select => "V",
+            Tool::Building => "U",
         }
     }
 
@@ -239,6 +250,7 @@ impl Tool {
             Tool::Wall => "Wall",
             Tool::Path => "Path",
             Tool::Select => "Select",
+            Tool::Building => "Building",
         }
     }
 
@@ -282,6 +294,10 @@ impl Tool {
             Tool::Plants => {
                 "Brush flowers, cattails or lily pads in; Shift brushes them out. They still only grow where they \
                  belong: flowers in grass (none in winter), pads on still water, cattails in the shallows."
+            }
+            Tool::Building => {
+                "Choose the number of sides (1 = round tower) and click to place a building. Click a building to \
+                 select it; drag its arrows: the sides in or out, the height, and up or down into the ground."
             }
             Tool::Grass => {
                 "Brush blade height and density: mow a lawn, grow a tall meadow, thin a patch. Rock, \
@@ -442,6 +458,12 @@ pub struct Sculptor {
     wall_lift: Option<walls::WallLift>,
     /// The wall selected with the select tool (its height gizmo shows).
     wall_selected: Option<usize>,
+    /// Building tool (G8): sides of new buildings (1 = round), their turn (degrees), the selected building and a
+    /// running gizmo drag.
+    pub building_sides: u32,
+    pub building_yaw: f32,
+    building_selected: Option<usize>,
+    building_drag: Option<buildings::BuildingDrag>,
 }
 
 impl Sculptor {
@@ -522,6 +544,10 @@ impl Sculptor {
             wall_erase: None,
             wall_lift: None,
             wall_selected: None,
+            building_sides: 4,
+            building_yaw: 0.0,
+            building_selected: None,
+            building_drag: None,
         };
         s.walls_follow_terrain(false);
         s
@@ -612,7 +638,7 @@ impl Sculptor {
                 BrushKind::Plants { plant: self.plant_kind, amount: if invert { -1.0 } else { 1.0 } }
             }
             // Routed to `tree_begin` / the rock tool by the editor; a neutral grass stroke if called anyway.
-            Tool::Tree | Tool::Rock | Tool::Wall | Tool::Select => {
+            Tool::Tree | Tool::Rock | Tool::Wall | Tool::Select | Tool::Building => {
                 BrushKind::Grass { height: 1.0, density: 1.0 }
             }
             Tool::Water => BrushKind::Water { depth: self.water_depth.max(0.2) },
@@ -955,6 +981,11 @@ impl Sculptor {
                 self.redo.push(Redo::RockRemove(i));
                 None
             }
+            Edit::Buildings(before) => {
+                let now = self.buildings_swap(before);
+                self.redo.push(Redo::Buildings(now));
+                None
+            }
             Edit::Walls(before) => {
                 let now = self.walls_swap(before);
                 self.redo.push(Redo::Walls(now));
@@ -1014,6 +1045,11 @@ impl Sculptor {
             Redo::RockRemove(i) => {
                 let r = self.remove_rock(i);
                 self.history.push(Edit::RockRemove(i, r));
+                None
+            }
+            Redo::Buildings(b) => {
+                let before = self.buildings_swap(b);
+                self.history.push(Edit::Buildings(before));
                 None
             }
             Redo::Walls(w) => {
@@ -1844,50 +1880,55 @@ mod tests {
     }
 
     #[test]
-    fn a_stroke_back_to_its_start_closes_into_a_building_and_erasing_opens_it() {
+    fn the_building_tool_places_and_its_gizmos_edit_with_undo() {
         let mut s = sculptor();
-        s.set_tool(Tool::Wall);
-        s.wall_height = 3.0;
-        let c = [Vec2::new(-4.0, -3.0), Vec2::new(4.0, -3.0), Vec2::new(4.0, 3.0), Vec2::new(-4.0, 3.0)];
-        let drag_loop = |s: &mut Sculptor| {
-            s.wall_begin(c[0], false);
-            for k in 0..4 {
-                let (a, b) = (c[k], c[(k + 1) % 4]);
-                let n = (a.distance(b) / 0.4).round() as usize;
-                for i in 1..=n {
-                    s.wall_drag(a.lerp(b, i as f32 / n as f32));
-                }
-            }
-            s.wall_end();
+        s.set_tool(Tool::Building);
+        s.building_sides = 4;
+        s.building_place(Vec2::new(0.0, 0.0));
+        assert_eq!(s.doc.buildings.len(), 1);
+        assert_eq!(s.building_selected(), Some(0));
+        assert!(s.doc.walls.is_empty(), "a building is not a wall");
+        let tiles = |s: &Sculptor| {
+            let hf = &s.hf;
+            let w = s.doc.buildings[0].wall();
+            let b = gouache_buildings::brick_wall::wall_bricks(&w, &|x, z| hf.sample(x, z)).expect("laid");
+            b.iter().filter(|b| b.key.0 >= gouache_buildings::roof::TILE_KEY).count()
         };
-        drag_loop(&mut s);
-        assert_eq!(s.doc.walls.len(), 1);
-        let w = s.doc.walls[0].clone();
-        assert!(w.closed, "the loop closed");
-        assert_eq!(
-            gouache_buildings::brick_wall::corner_indices(&w.path).len(),
-            3,
-            "corners kept (the 4th is the seam): {:?}",
-            w.path
-        );
-        assert!(w.roof_intent().is_some(), "3 m tall: a building");
-        let hf = &s.hf;
-        let bricks = gouache_buildings::brick_wall::wall_bricks(&w, &|x, z| hf.sample(x, z)).expect("laid");
-        let tiles = bricks.iter().filter(|b| b.key.0 >= gouache_buildings::roof::TILE_KEY).count();
-        assert!(tiles > 300, "a roof: {tiles} tiles");
-        // Erasing a stretch opens the loop into one wall with two free ends, without a roof.
-        let pieces = super::walls::erase_wall(&w, Vec2::new(0.0, -3.0), 0.6).expect("cut");
-        assert_eq!(pieces.len(), 1, "{:?}", pieces.iter().map(|p| p.path.len()).collect::<Vec<_>>());
-        assert!(!pieces[0].closed && pieces[0].roof_intent().is_none());
-        // A lower loop is an enclosure: closed, no roof.
-        s.wall_height = 1.4;
-        let mut s2 = sculptor();
-        s2.set_tool(Tool::Wall);
-        drag_loop(&mut s2);
-        assert!(s2.doc.walls[0].closed && s2.doc.walls[0].roof_intent().is_none());
-        // Undo removes the building.
+        assert!(tiles(&s) > 200, "a roof");
+        // Handles: one per side, height, level.
+        let h = s.building_handles(0);
+        assert_eq!(h.len(), 6);
+        // Push side 0 out, raise the walls, lift the building: three history entries.
+        for (handle, v) in
+            [(BuildingHandle::Side(0), 6.0), (BuildingHandle::Height, 4.5), (BuildingHandle::Level, 1.5)]
+        {
+            s.building_drag_begin(0, handle);
+            s.building_drag_to(v);
+            s.building_drag_end();
+        }
+        let b = s.doc.buildings[0].clone();
+        assert_eq!((b.extent(0), b.height, b.elevation), (6.0, 4.5, 1.5));
+        assert_eq!(b.extent(2), 4.0, "the opposite side stays");
         s.undo();
-        assert!(s.doc.walls.is_empty());
+        s.undo();
+        assert_eq!((s.doc.buildings[0].height, s.doc.buildings[0].elevation), (3.0, 0.0));
+        s.redo();
+        assert_eq!(s.doc.buildings[0].height, 4.5);
+        // Picking from above lands inside the footprint; Delete removes it, undo brings it back.
+        let g = s.hf.sample(0.0, 0.0);
+        let o = glam::Vec3::new(0.5, g + 30.0, 0.5);
+        assert_eq!(s.building_pick(o, glam::Vec3::NEG_Y, 60.0), Some(0));
+        s.delete_selected_building();
+        assert!(s.doc.buildings.is_empty());
+        s.undo();
+        assert_eq!(s.doc.buildings.len(), 1);
+        // A round tower and a triangle.
+        s.building_sides = 1;
+        s.building_place(Vec2::new(20.0, 0.0));
+        s.building_sides = 3;
+        s.building_place(Vec2::new(-20.0, 0.0));
+        assert!(s.doc.buildings[1].corners().len() >= 12);
+        assert_eq!(s.doc.buildings[2].corners().len(), 3);
     }
 
     #[test]

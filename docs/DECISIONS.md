@@ -2042,3 +2042,23 @@ on the G8 scene's roofs), determinism/unique keys, editor loop closing/erasing/u
 docs/shots/g8/iter02_*. Cost: five buildings 15k bricks+tiles (the heavy scene has 220k bricks); gen 0.1-0.2 s.
 **Not yet.** Plaster/timber walls, openings (doors/windows), dormers, chimneys, crow-step gables, a building tool
 (click tower / drag rectangle), roof gizmos (pitch, kind), the heavy scene's buildings (perf pass at gate end).
+**Amendment 1 (2026-11-27, user: "the building tool is a separate tool and has nothing to do with the wall tool";
+one tool with the number of sides as its parameter, a timber-frame ghost on the cursor, gizmos per side, height and
+Y):** the wall tool is back to G7 (no loop closing, no loop erase, no roof picking; the "≥ 2.2 m loop is a building"
+rule is removed). Buildings are their own intent, `SceneDoc.buildings: Vec<BuildingIntent>` {centre, sides (1 = round
+tower, 3..=8), per-side distance from the centre (`extents`; a radius for a tower), turn, wall height, elevation,
+thickness, roof, seed}; the footprint is the intersection of the side lines (corners kept, sides resampled every 0.5
+m) and the building is laid as a closed `WallIntent` (`BuildingIntent::wall`, `SceneDoc::all_walls`), so bricks,
+tiles, roof, culling and spring-in are shared. `WallIntent.elevation` lifts or sinks the level base (base = lowest
+ground + elevation, eaves = highest ground + elevation + height; a lifted building's bottom course starts at its base
+instead of reaching into the ground; bricks under the ground are not laid). Building tool (key U): Sides 1-8 and Turn
+in the panel; a timber frame of the building (sills, plates, corner posts, a brace and a rail per side) follows the
+cursor; a click on the ground places it (selected), a click on a building selects it, Delete removes it. Gizmos of the
+selected building: one arrow out of each side half way up (drag in/out: that side's distance, the opposite side
+stays; a round tower's four arrows all drag its radius), one upright on the first side's top (wall height 1-14 m),
+one upright at the first corner's foot (elevation −6..12 m); one history entry per drag/place/delete
+(`Edit::Buildings`). Defaults: tower r 2.2 m, 5 m; rectangle 8 × 6 m, 3 m; other polygons 3.2 m from the centre.
+Scene `g8_buildings` rebuilt from buildings (a rectangle, a round tower, a triangle, a hexagon, a flat crenellated
+square, a raised house); docs/shots/g8/iter03_buildings_overview.png. Tests: footprints from sides, the tool's place /
+gizmo drags / undo / redo / pick / delete. L-shaped and other combined footprints come from gluing buildings (later).
+

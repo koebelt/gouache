@@ -46,6 +46,8 @@ pub struct Stats {
     /// Wall gizmos (G7: height, thickness): arrow ends in window pixels, and whether each is hot (hovered or
     /// dragged).
     pub gizmo: Vec<([f32; 2], [f32; 2], bool)>,
+    /// Timber-frame ghost of the building the building tool would place (window-pixel segments; G8).
+    pub ghost: Vec<([f32; 2], [f32; 2])>,
 }
 
 /// egui context + winit input state + wgpu renderer.
@@ -119,6 +121,7 @@ impl Panel {
                     wind_ui(ui, wind);
                 });
             render_ui(ctx, &mut render, stats, &mut actions);
+            draw_ghost(ctx, &stats.ghost);
             for &(a, b, hot) in &stats.gizmo {
                 draw_height_gizmo(ctx, a, b, hot);
             }
@@ -174,6 +177,23 @@ impl Panel {
         for id in &delta.free {
             self.renderer.free_texture(id);
         }
+    }
+}
+
+/// The building tool's ghost: timber beams (warm brown, with a soft dark edge) of the building a click places.
+fn draw_ghost(ctx: &egui::Context, segs: &[([f32; 2], [f32; 2])]) {
+    if segs.is_empty() {
+        return;
+    }
+    let ppp = ctx.pixels_per_point();
+    let painter =
+        ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("building_ghost")));
+    let p = |v: [f32; 2]| egui::pos2(v[0] / ppp, v[1] / ppp);
+    for &(a, b) in segs {
+        painter.line_segment([p(a), p(b)], egui::Stroke::new(5.0, egui::Color32::from_black_alpha(60)));
+    }
+    for &(a, b) in segs {
+        painter.line_segment([p(a), p(b)], egui::Stroke::new(3.0, egui::Color32::from_rgb(196, 150, 98)));
     }
 }
 
@@ -248,7 +268,7 @@ fn world_ui(ui: &mut egui::Ui, stats: &Stats, new_name: &mut String, actions: &m
 }
 
 fn brush_ui(ui: &mut egui::Ui, s: &mut Sculptor, stats: &Stats, actions: &mut Vec<Action>) {
-    ui.label("Brush (keys 1-9, 0, G, B, P, K, H, V)");
+    ui.label("Brush (keys 1-9, 0, G, B, P, K, H, V, U)");
     for tool in Tool::ALL.iter() {
         let selected = s.tool == *tool;
         if ui.selectable_label(selected, format!("{}  {}", tool.key(), tool.label())).clicked() {
@@ -290,6 +310,18 @@ fn brush_ui(ui: &mut egui::Ui, s: &mut Sculptor, stats: &Stats, actions: &mut Ve
         } else {
             ui.small("Nothing selected.");
         }
+    }
+    if s.tool == Tool::Building {
+        ui.add(egui::Slider::new(&mut s.building_sides, 1..=8).text("Sides"));
+        ui.small(match s.building_sides {
+            1 => "1: a round tower",
+            2 => "2 is read as 3: a triangle",
+            3 => "3: a triangular house",
+            4 => "4: a rectangular house",
+            _ => "a polygonal tower",
+        });
+        ui.add(egui::Slider::new(&mut s.building_yaw, -180.0..=180.0).text("Turn").suffix("°"));
+        ui.small(format!("{} buildings · Delete removes the selected one", s.doc.buildings.len()));
     }
     if s.tool == Tool::Path {
         ui.add(egui::Slider::new(&mut s.path_width, 0.8..=4.0).text("Path width").suffix(" m"));

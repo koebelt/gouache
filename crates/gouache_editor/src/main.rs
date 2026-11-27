@@ -30,7 +30,7 @@ use glam::{Vec2, Vec3};
 use gouache_render::{GpuContext, RenderSettings, Renderer, ShaderLibrary, ViewMode};
 use gouache_world::{Bookmark, CameraSpec, DayClock, Look, SceneDoc, TimeOfDay, load_json};
 use panel::{Action, Panel, RenderUi, Stats};
-use sculpt::{RockMode, Sculptor, Tool, TreeMode};
+use sculpt::{BuildingHandle, RockMode, Sculptor, Tool, TreeMode};
 use settings::{RenderPrefs, Upscale};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, Modifiers, MouseButton, MouseScrollDelta, WindowEvent};
@@ -169,6 +169,12 @@ struct Running {
     /// pixels this frame (base, tip).
     wall_gizmo_at: Option<(usize, Vec2)>,
     wall_gizmo_px: Vec<([f32; 2], [f32; 2])>,
+    /// Building tool (G8): the selected building's gizmos (handle and metres per pixel along its arrow, in the order
+    /// of `wall_gizmo_px`), a running gizmo drag (cursor at the start, the arrow's unit direction on screen, metres
+    /// per pixel), and the timber-frame ghost under the cursor (window-pixel segments).
+    building_gizmo: Vec<(BuildingHandle, f32)>,
+    building_drag_px: Option<(Vec2, Vec2, f32)>,
+    ghost_px: Vec<([f32; 2], [f32; 2])>,
     /// A tree growth animation is running (ADR-033).
     trees_growing: bool,
     look: Look,
@@ -436,6 +442,9 @@ impl EditorApp {
             wall_lift_drag: None,
             wall_gizmo_at: None,
             wall_gizmo_px: Vec::new(),
+            building_gizmo: Vec::new(),
+            building_drag_px: None,
+            ghost_px: Vec::new(),
             sculpt_ms: 0.0,
             modifiers: Modifiers::default(),
             panel,
@@ -537,6 +546,58 @@ impl Running {
         out
     }
 
+    /// The selected building's gizmos (G8) as window-pixel arrows; fills `building_gizmo` in the same order.
+    fn building_gizmos(&mut self, cam: &CameraSpec) -> Vec<([f32; 2], [f32; 2])> {
+        let Some(i) = self.sculptor.building_selected() else { return Vec::new() };
+        let mut out = Vec::new();
+        for (h, base, dir) in self.sculptor.building_handles(i) {
+            let dist = (Vec3::from(cam.eye) - base).length();
+            let len = (0.08 * dist).clamp(0.5, 6.0);
+            if let (Some(a), Some(b)) = (self.project(cam, base), self.project(cam, base + dir * len)) {
+                let px = a.distance(b).max(4.0);
+                out.push((a.to_array(), b.to_array()));
+                self.building_gizmo.push((h, len / px));
+            }
+        }
+        out
+    }
+
+    /// The timber frame of a building placed at `p` (window-pixel segments): sills and plates round the footprint,
+    /// posts at the corners, a brace across each side.
+    fn building_ghost(&self, cam: &CameraSpec, p: Vec2) -> Vec<([f32; 2], [f32; 2])> {
+        let b = self.sculptor.building_preview(p);
+        let (base, eave) = self.sculptor.building_levels(&b);
+        let corners = b.corners();
+        // A round tower: eight posts round it.
+        let posts: Vec<[f32; 2]> = if b.sides <= 1 {
+            let step = (corners.len() / 8).max(1);
+            corners.iter().step_by(step).copied().collect()
+        } else {
+            corners
+        };
+        let mut out = Vec::new();
+        let mut seg = |a: Vec3, c: Vec3| {
+            if let (Some(a), Some(c)) = (self.project(cam, a), self.project(cam, c)) {
+                out.push((a.to_array(), c.to_array()));
+            }
+        };
+        let n = posts.len();
+        for k in 0..n {
+            let (a, c) = (posts[k], posts[(k + 1) % n]);
+            let ga = self.sculptor.hf.sample(a[0], a[1]).max(base);
+            let gc = self.sculptor.hf.sample(c[0], c[1]).max(base);
+            let (a0, a1) = (Vec3::new(a[0], ga, a[1]), Vec3::new(a[0], eave, a[1]));
+            let (c0, c1) = (Vec3::new(c[0], gc, c[1]), Vec3::new(c[0], eave, c[1]));
+            seg(a0, a1);
+            seg(a0, c0);
+            seg(a1, c1);
+            seg(a0, c1);
+            let mid = |u: Vec3, v: Vec3| u.lerp(v, 0.5);
+            seg(mid(a0, a1), mid(c0, c1));
+        }
+        out
+    }
+
     /// Picking, brush ring, stroke dabs and vertex uploads. Returns whether terrain changed this frame.
     fn sculpt(&mut self, cam: &CameraSpec) -> bool {
         let t0 = Instant::now();
@@ -549,14 +610,33 @@ impl Running {
             self.sculptor.hf.raycast(o, d, 600.0)
         });
         // Wall height gizmo (G7).
-        let gizmo = self.wall_gizmo(cam, cursor, hit);
+        let mut gizmo = self.wall_gizmo(cam, cursor, hit);
+        let building_tool = self.sculptor.tool == Tool::Building;
+        self.building_gizmo.clear();
+        self.ghost_px.clear();
+        if building_tool {
+            gizmo = self.building_gizmos(cam);
+            // The timber frame of the building a click would place (not over a gizmo or a building).
+            let over_gizmo = cursor.is_some_and(|c| gizmo.iter().any(|&(a, b)| near_segment(c, a, b, 26.0)));
+            let over_building = cursor.is_some_and(|c| {
+                let (o, d) = self.cursor_ray(cam, c);
+                self.sculptor.building_pick(o, d, hit.map_or(400.0, |p| (p - o).length())).is_some()
+            });
+            if let Some(p) = hit.filter(|_| !over_gizmo && !over_building && self.building_drag_px.is_none())
+            {
+                self.ghost_px = self.building_ghost(cam, Vec2::new(p.x, p.z));
+            }
+        }
         self.wall_gizmo_px = gizmo.clone();
         // The ring shows the brush, or (placing single trees) roughly the crown a tree will have.
         // Edit mode: the ring is the selected tree's gizmo (drag inside to move, drag the ring to resize).
         let edit_mode = self.sculptor.tool == Tool::Tree && self.sculptor.tree_mode == TreeMode::Edit;
         let rock_tool = self.sculptor.tool == Tool::Rock;
         let rock_edit = rock_tool && self.sculptor.rock_mode == RockMode::Edit;
-        if self.sculptor.tool == Tool::Select {
+        if building_tool {
+            // The building tool shows its timber frame and gizmos instead of a ring.
+            self.renderer.set_brush(None);
+        } else if self.sculptor.tool == Tool::Select {
             // The selected tree's or rock's ring (walls show their arrow instead).
             self.renderer.set_brush(self.sculptor.selected_ring().or(self.sculptor.rock_ring()));
         } else if edit_mode {
@@ -631,6 +711,44 @@ impl Running {
                     }
                 }
             }
+            // Building tool (G8): a gizmo drag follows the cursor along its arrow.
+            (true, _) if building_tool && self.building_drag_px.is_some() => {
+                if let (Some((c0, dir, k)), Some(c), Some(v0)) =
+                    (self.building_drag_px, cursor, self.sculptor.building_drag_start())
+                {
+                    self.sculptor.building_drag_to(v0 + (c - c0).dot(dir) * k);
+                }
+            }
+            // A press on a gizmo starts a drag; on a building selects it; on the ground places a building.
+            (true, _) if building_tool && !self.edit_pressed => {
+                self.edit_pressed = true;
+                let on_gizmo = cursor.and_then(|c| {
+                    gizmo
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, (a, b))| near_segment(c, *a, *b, 26.0))
+                        .min_by(|x, y| seg_dist(c, x.1.0, x.1.1).total_cmp(&seg_dist(c, y.1.0, y.1.1)))
+                        .map(|(k, &(a, b))| (k, c, a, b))
+                });
+                let picked = cursor.and_then(|c| {
+                    let (o, d) = self.cursor_ray(cam, c);
+                    self.sculptor.building_pick(o, d, hit.map_or(400.0, |p| (p - o).length()))
+                });
+                match (on_gizmo, self.sculptor.building_selected()) {
+                    (Some((k, c, a, b)), Some(i)) if k < self.building_gizmo.len() => {
+                        let (h, mpp) = self.building_gizmo[k];
+                        self.sculptor.building_drag_begin(i, h);
+                        self.building_drag_px =
+                            Some((c, (Vec2::from(b) - Vec2::from(a)).normalize_or(Vec2::Y), mpp));
+                    }
+                    _ => match (picked, hit) {
+                        (Some(i), _) => self.sculptor.select_building(Some(i)),
+                        (None, Some(p)) => self.sculptor.building_place(Vec2::new(p.x, p.z)),
+                        _ => {}
+                    },
+                }
+            }
+            (true, _) if building_tool => {}
             // Select tool: a press grabs the current selection's ring (trees, rocks), else picks what is under the
             // cursor — a wall (the ray meets it first), a rock, a tree — or clears the selection.
             (true, Some(p)) if select_tool => {
@@ -695,6 +813,8 @@ impl Running {
             }
             (false, _) if self.edit_pressed || self.wall_lift_drag.is_some() => {
                 self.edit_pressed = false;
+                self.sculptor.building_drag_end();
+                self.building_drag_px = None;
                 self.sculptor.edit_release();
                 self.sculptor.rock_release();
                 self.sculptor.wall_end();
@@ -881,6 +1001,7 @@ impl Running {
             trees: Vec::new(),
             rocks: Vec::new(),
             walls: Vec::new(),
+            buildings: Vec::new(),
             look: cur.look.clone(),
         };
         doc.terrain.seed = (gouache_math::rng::hash_u64(seed) >> 32) as u32;
@@ -969,6 +1090,7 @@ impl Running {
                     (a, b, hot)
                 })
                 .collect(),
+            ghost: self.ghost_px.clone(),
         };
         let wind_before = self.look.wind;
         let time_before = self.look.time.clone();
@@ -1480,6 +1602,10 @@ impl ApplicationHandler for EditorApp {
                     KeyCode::KeyK => r.sculptor.set_tool(Tool::Wall),
                     KeyCode::KeyH => r.sculptor.set_tool(Tool::Path),
                     KeyCode::KeyV => r.sculptor.set_tool(Tool::Select),
+                    KeyCode::KeyU => r.sculptor.set_tool(Tool::Building),
+                    KeyCode::Delete | KeyCode::Backspace if r.sculptor.tool == Tool::Building => {
+                        r.sculptor.delete_selected_building();
+                    }
                     KeyCode::Delete | KeyCode::Backspace if r.sculptor.tool == Tool::Select => {
                         r.sculptor.delete_selected_wall();
                         r.sculptor.rock_delete_selected();
