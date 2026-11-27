@@ -331,3 +331,6 @@ Tried without gain: coarse filter 2×2 loads → one `textureGather` per tap on 
 pass is not load-bound; probably occupancy, needs GPU counters, which the CLI trace does not record).
 Next pass candidates: per-frame shadow work (copies 1.1, reduce 0.66, animated casters ~2), PCSS occupancy (split the
 two cascades' paths), TAAU 1.65, brick cull scan (0.36: scan only the seen list in the early phase).
+Pass 1 continuation, tried without gain (all bit-exact): PCSS far-cascade code removed (register-pressure test, 0 ms);
+PCSS tap loops with a constant bound of 8 and a guard (unrollable: +0.3 ms); min-depth chain split into r32float
+min + centre chains (shadow_reduce 0.66 → 0.51 ms GPU time, but 0 ms wall: it overlaps other work).
