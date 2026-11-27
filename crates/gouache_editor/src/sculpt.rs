@@ -297,8 +297,9 @@ impl Tool {
             }
             Tool::Building => {
                 "Choose the number of sides (1 = round tower) and click to place a building. Click a building to \
-                 select it; drag its arrows: the sides in or out, the wall height, up or down into the ground, and \
-                 the roof's height (the arrow on its top)."
+                 select it; drag its arrows: the sides in or out, the wall height, up or down into the ground, \
+                 the roof's height (the arrow on its top) and its curve (the arrow out of the slope: out = convex, in = \
+                 concave)."
             }
             Tool::Grass => {
                 "Brush blade height and density: mow a lawn, grow a tall meadow, thin a patch. Rock, \
@@ -1896,9 +1897,24 @@ mod tests {
             b.iter().filter(|b| b.key.0 >= gouache_buildings::roof::TILE_KEY).count()
         };
         assert!(tiles(&s) > 200, "a roof");
-        // Handles: one per side, height, level, roof.
+        // Handles: one per side, height, level, roof, curvature.
         let h = s.building_handles(0);
-        assert_eq!(h.len(), 7);
+        assert_eq!(h.len(), 8);
+        // The curvature arrow bends the slope out (convex) and back; the roof's height stays.
+        let top0 = s.building_handles(0).into_iter().find(|h| h.0 == BuildingHandle::Roof).unwrap().1.y;
+        s.building_drag_begin(0, BuildingHandle::Curve);
+        s.building_drag_to(0.6);
+        s.building_drag_end();
+        assert!(s.doc.buildings[0].roof.curve > 0.3, "{}", s.doc.buildings[0].roof.curve);
+        let top1 = s.building_handles(0).into_iter().find(|h| h.0 == BuildingHandle::Roof).unwrap().1.y;
+        assert!((top1 - top0).abs() < 0.1);
+        s.building_drag_begin(0, BuildingHandle::Curve);
+        s.building_drag_to(-50.0);
+        s.building_drag_end();
+        assert_eq!(s.doc.buildings[0].roof.curve, gouache_world::ROOF_CURVE[0], "clamped");
+        s.undo();
+        s.undo();
+        assert_eq!(s.doc.buildings[0].roof.curve, 0.0);
         // The roof arrow raises the roof by what it is dragged (the rise above the eaves).
         let apex = |s: &Sculptor| {
             let b = &s.doc.buildings[0];

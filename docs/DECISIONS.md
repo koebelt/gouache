@@ -2066,4 +2066,13 @@ on the roof's apex (`RoofPlan::apex`: the middle of the highest points — a con
 drags the roof's rise above the eaves; the rise is linear in the pitch (`c + pitch·k`, measured at the drag's start),
 so the dragged rise maps exactly back to `RoofIntent.pitch` (0.3-4). Stored as a pitch, the roof keeps its slope when
 sides are dragged. None on flat tops. Test: a +1.5 m drag raises the apex 1.5 m; undo restores it.
+**Amendment 3 (2026-11-27, user: gizmos "to make the roof more or less convex/concave"):** `RoofIntent.curve`
+(−1.2..1.2): the roof's cross-section gets a parabola across the slope, zero at the outer wall face and at the apex
+(the apex depth found once per plan: 15 cm grid, refined at 2 cm), `curve` × an eighth of that span × the pitch at
+mid-slope — negative sags the slopes (concave, flaring eaves; a tower becomes a witch's hat), positive bulges them
+(convex, domed). Eaves and roof height stay; tiles, caps, gable walls and the closure follow (all use the plan's
+`rise`/`slope`). One curvature gizmo per roof (the value is global): an arrow out of the first slope half way up,
+square to it; dragged as the bend at mid-slope in metres (`RoofPlan::curve_scale`). Tests: apex and eaves fixed,
+mid-slope moved by the scale, roofs closed at both extremes, the gizmo drag/clamp/undo. Evidence
+docs/shots/g8/iter03_roof_curve.png (concave house and tower, convex hexagon).
 

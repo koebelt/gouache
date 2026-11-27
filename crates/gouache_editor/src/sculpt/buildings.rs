@@ -1,7 +1,7 @@
 //! Building tool (G8, ADR-099): one tool, a number of sides (1 = a round tower, 3 a triangle, 4 a rectangle, …). A
 //! timber frame of the building follows the cursor; a click places it. A placed building is edited with gizmos: one
 //! arrow per side (drag it in or out), one for the wall height, one for its level (up into the air or down into the
-//! ground) and one on the roof's apex for the roof height. Buildings are laid like walls (`BuildingIntent::wall`): the same bricks, roof tiles and spring-in.
+//! ground), one on the roof's apex for the roof height and one out of the slope for its curvature (convex/concave). Buildings are laid like walls (`BuildingIntent::wall`): the same bricks, roof tiles and spring-in.
 
 use glam::{Vec2, Vec3};
 use gouache_world::BuildingIntent;
@@ -19,6 +19,8 @@ pub enum Handle {
     Level,
     /// Roof height (its rise above the eaves; stored as the roof's pitch).
     Roof,
+    /// Roof curvature: out of the slope half way up, out = convex, in = concave (stored as `RoofIntent::curve`).
+    Curve,
 }
 
 /// Range of a side's distance from the centre (m).
@@ -184,6 +186,10 @@ impl Sculptor {
         if let Some((at, top)) = self.building_roof(b).and_then(|(r, _)| r.apex()) {
             out.push((Handle::Roof, Vec3::new(at.x, top + 0.45, at.y), Vec3::Y));
         }
+        // The curvature arrow stands out of the first slope half way up, square to it.
+        if let Some((p, n)) = self.building_roof(b).and_then(|(r, _)| r.mid_slope()) {
+            out.push((Handle::Curve, p + n * 0.25, n));
+        }
         out
     }
 
@@ -206,6 +212,13 @@ impl Sculptor {
                 let k = ((r1 - r0) / (p1 - p0)).max(1e-3);
                 roof_line = (r0 - p0 * k, k);
                 r0
+            }
+            Handle::Curve => {
+                // Dragged as the bend at mid-slope (m): curve × the roof's curvature scale.
+                let Some((r, _)) = self.building_roof(b) else { return };
+                let k = r.curve_scale().max(1e-3);
+                roof_line = (0.0, k);
+                r.curve() * k
             }
         };
         self.redo.clear();
@@ -233,6 +246,9 @@ impl Sculptor {
             Handle::Height => b.height = v.clamp(HEIGHT[0], HEIGHT[1]),
             Handle::Level => b.elevation = v.clamp(ELEVATION[0], ELEVATION[1]),
             Handle::Roof => b.roof.pitch = Some(((v - c) / k).clamp(PITCH[0], PITCH[1])),
+            Handle::Curve => {
+                b.roof.curve = (v / k).clamp(gouache_world::ROOF_CURVE[0], gouache_world::ROOF_CURVE[1]);
+            }
         }
         if self.doc.buildings != before {
             self.buildings_changed(&before);
