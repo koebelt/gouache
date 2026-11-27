@@ -1,7 +1,8 @@
 //! Building tool (G8, ADR-099): one tool, a number of sides (1 = a round tower, 3 a triangle, 4 a rectangle, …). A
 //! timber frame of the building follows the cursor; a click places it. A placed building is edited with gizmos: one
 //! arrow per side (drag it in or out), one for the wall height, one for its level (up into the air or down into the
-//! ground), one on the roof's apex for the roof height and one out of the slope for its curvature (convex/concave). Buildings are laid like walls (`BuildingIntent::wall`): the same bricks, roof tiles and spring-in.
+//! ground), one on the roof's apex for the roof height, one out of the slope for its curvature (convex/concave) and,
+//! on a gable, one on the ridge end to hip its ends back (the roof then slopes every way). Buildings are laid like walls (`BuildingIntent::wall`): the same bricks, roof tiles and spring-in.
 
 use glam::{Vec2, Vec3};
 use gouache_world::BuildingIntent;
@@ -21,6 +22,8 @@ pub enum Handle {
     Roof,
     /// Roof curvature: out of the slope half way up, out = convex, in = concave (stored as `RoofIntent::curve`).
     Curve,
+    /// A gable's ends sloping back (in along the ridge from its end: 0 = gable, 1 = the roof slopes every way).
+    Hip,
 }
 
 /// Range of a side's distance from the centre (m).
@@ -190,6 +193,10 @@ impl Sculptor {
         if let Some((p, n)) = self.building_roof(b).and_then(|(r, _)| r.mid_slope()) {
             out.push((Handle::Curve, p + n * 0.25, n));
         }
+        // Gables: the hip arrow lies on the ridge at its end, pointing in along it.
+        if let Some((p, dir, _)) = self.building_roof(b).and_then(|(r, _)| r.ridge_end()) {
+            out.push((Handle::Hip, p + Vec3::Y * 0.35, dir));
+        }
         out
     }
 
@@ -220,6 +227,13 @@ impl Sculptor {
                 roof_line = (0.0, k);
                 r.curve() * k
             }
+            Handle::Hip => {
+                // Dragged as how far the ridge end moves in (m): the hip × its full retreat.
+                let Some((r, _)) = self.building_roof(b) else { return };
+                let (Some(hip), Some((_, _, full))) = (r.hip(), r.ridge_end()) else { return };
+                roof_line = (0.0, full.max(0.1));
+                hip * full.max(0.1)
+            }
         };
         self.redo.clear();
         self.building_drag =
@@ -249,6 +263,7 @@ impl Sculptor {
             Handle::Curve => {
                 b.roof.curve = (v / k).clamp(gouache_world::ROOF_CURVE[0], gouache_world::ROOF_CURVE[1]);
             }
+            Handle::Hip => b.roof.hip = (v / k).clamp(0.0, 1.0),
         }
         if self.doc.buildings != before {
             self.buildings_changed(&before);

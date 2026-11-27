@@ -280,7 +280,8 @@ impl Tool {
                  resize it; turn and reshape it in the panel."
             }
             Tool::Select => {
-                "Click a tree, rock or wall to select it. Trees and rocks: drag inside the ring to move, drag the ring \
+                "Click a tree, rock, wall or building to select it. Buildings: drag their arrows (sides, height, \
+                 level, roof height, curve, hip). Trees and rocks: drag inside the ring to move, drag the ring \
                  to resize. Walls: drag the arrow up or down for the height. Delete removes the selection."
             }
             Tool::Path => {
@@ -1897,9 +1898,16 @@ mod tests {
             b.iter().filter(|b| b.key.0 >= gouache_buildings::roof::TILE_KEY).count()
         };
         assert!(tiles(&s) > 200, "a roof");
-        // Handles: one per side, height, level, roof, curvature.
+        // Handles: one per side, height, level, roof, curvature, hip (a gable).
         let h = s.building_handles(0);
-        assert_eq!(h.len(), 8);
+        assert_eq!(h.len(), 9);
+        // The hip arrow tilts the gable ends back to a full hip (and is clamped there).
+        s.building_drag_begin(0, BuildingHandle::Hip);
+        s.building_drag_to(100.0);
+        s.building_drag_end();
+        assert_eq!(s.doc.buildings[0].roof.hip, 1.0);
+        s.undo();
+        assert_eq!(s.doc.buildings[0].roof.hip, 0.0);
         // The curvature arrow bends the slope out (convex) and back; the roof's height stays.
         let top0 = s.building_handles(0).into_iter().find(|h| h.0 == BuildingHandle::Roof).unwrap().1.y;
         s.building_drag_begin(0, BuildingHandle::Curve);

@@ -612,10 +612,15 @@ impl Running {
         // Wall height gizmo (G7).
         let mut gizmo = self.wall_gizmo(cam, cursor, hit);
         let building_tool = self.sculptor.tool == Tool::Building;
+        // The select tool edits a selected building with the same gizmos.
+        let building_gizmos = building_tool
+            || (self.sculptor.tool == Tool::Select && self.sculptor.building_selected().is_some());
         self.building_gizmo.clear();
         self.ghost_px.clear();
-        if building_tool {
+        if building_gizmos {
             gizmo = self.building_gizmos(cam);
+        }
+        if building_tool {
             // The timber frame of the building a click would place (not over a gizmo or a building).
             let over_gizmo = cursor.is_some_and(|c| gizmo.iter().any(|&(a, b)| near_segment(c, a, b, 26.0)));
             let over_building = cursor.is_some_and(|c| {
@@ -679,6 +684,7 @@ impl Running {
             // Pressing the gizmo arrow starts a height drag even where the ray misses the wall.
             (true, _)
                 if (wall_tool || select_tool)
+                    && self.building_gizmo.is_empty()
                     && !self.edit_pressed
                     && !self.sculptor.wall_active()
                     && cursor.is_some_and(|c| gizmo.iter().any(|&(a, b)| near_segment(c, a, b, 26.0))) =>
@@ -712,7 +718,7 @@ impl Running {
                 }
             }
             // Building tool (G8): a gizmo drag follows the cursor along its arrow.
-            (true, _) if building_tool && self.building_drag_px.is_some() => {
+            (true, _) if self.building_drag_px.is_some() => {
                 if let (Some((c0, dir, k)), Some(c), Some(v0)) =
                     (self.building_drag_px, cursor, self.sculptor.building_drag_start())
                 {
@@ -749,6 +755,28 @@ impl Running {
                 }
             }
             (true, _) if building_tool => {}
+            // Select tool: a press on the selected building's gizmo starts a drag.
+            (true, _)
+                if select_tool
+                    && !self.edit_pressed
+                    && cursor.is_some_and(|c| gizmo.iter().any(|&(a, b)| near_segment(c, a, b, 26.0))) =>
+            {
+                self.edit_pressed = true;
+                if let (Some(c), Some(i)) = (cursor, self.sculptor.building_selected()) {
+                    let k = gizmo
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, (a, b))| near_segment(c, *a, *b, 26.0))
+                        .min_by(|x, y| seg_dist(c, x.1.0, x.1.1).total_cmp(&seg_dist(c, y.1.0, y.1.1)))
+                        .map(|(k, _)| k);
+                    if let Some(k) = k.filter(|&k| k < self.building_gizmo.len()) {
+                        let (h, mpp) = self.building_gizmo[k];
+                        let (a, b) = (Vec2::from(gizmo[k].0), Vec2::from(gizmo[k].1));
+                        self.sculptor.building_drag_begin(i, h);
+                        self.building_drag_px = Some((c, (b - a).normalize_or(Vec2::Y), mpp));
+                    }
+                }
+            }
             // Select tool: a press grabs the current selection's ring (trees, rocks), else picks what is under the
             // cursor — a wall (the ray meets it first), a rock, a tree — or clears the selection.
             (true, Some(p)) if select_tool => {
@@ -763,15 +791,20 @@ impl Running {
                     } else if in_ring(self.sculptor.rock_ring()) {
                         self.sculptor.rock_press(q);
                     } else {
-                        let wall = cursor.and_then(|c| {
+                        let building = cursor.and_then(|c| {
+                            let (o, d) = self.cursor_ray(cam, c);
+                            self.sculptor.building_pick(o, d, (p - o).length())
+                        });
+                        let wall = cursor.filter(|_| building.is_none()).and_then(|c| {
                             let (o, d) = self.cursor_ray(cam, c);
                             self.sculptor.wall_pick(o, d, (p - o).length())
                         });
                         self.sculptor.select(None);
                         self.sculptor.rock_select(None);
+                        self.sculptor.select_building(building);
                         self.sculptor.select_wall(wall.map(|w| w.0));
                         self.wall_gizmo_at = wall;
-                        if wall.is_none() {
+                        if wall.is_none() && building.is_none() {
                             if self.sculptor.rock_at(q).is_some() {
                                 self.sculptor.rock_press(q);
                             } else if self.sculptor.tree_at(q).is_some() {
@@ -1607,6 +1640,7 @@ impl ApplicationHandler for EditorApp {
                         r.sculptor.delete_selected_building();
                     }
                     KeyCode::Delete | KeyCode::Backspace if r.sculptor.tool == Tool::Select => {
+                        r.sculptor.delete_selected_building();
                         r.sculptor.delete_selected_wall();
                         r.sculptor.rock_delete_selected();
                         r.sculptor.delete_selected();

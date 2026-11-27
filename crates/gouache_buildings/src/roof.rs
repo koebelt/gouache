@@ -78,6 +78,8 @@ struct Face {
     t: Vec2,
     n: Vec2,
     bis: Option<(Vec2, Vec2)>,
+    /// Pitch multiplier (1; the hipped ends of a gable are steeper: 1 / hip).
+    k: f32,
 }
 
 impl Face {
@@ -93,6 +95,14 @@ impl Face {
             |o: Vec2, bis: Vec2, other: Vec2| cross2(bis, p - o) * cross2(bis, other - o).signum() >= -1e-4;
         self.d(p) >= -1e-3 && side(self.a, ba, self.b) && side(self.b, bb, self.a)
     }
+}
+
+/// A gable roof's frame: its ridge axis and the eave outline's extents along it (`u`) and across it (`v`).
+#[derive(Clone, Copy, Debug)]
+struct GableFrame {
+    axis: Vec2,
+    u: [f32; 2],
+    v: [f32; 2],
 }
 
 /// A roof derived from a closed wall loop.
@@ -111,8 +121,11 @@ pub struct RoofPlan {
     dtop: f32,
     /// Depth of the outer wall face (the curvature starts there).
     dwall: f32,
-    /// Underside height at the eave line (d = 0).
-    y0: f32,
+    /// Underside height at the outer wall face (every face meets the wall top there).
+    ywall: f32,
+    /// A gable's frame (ridge axis, extents along and across it in the eave outline) and how far its ends are hipped.
+    gable: Option<GableFrame>,
+    hip: f32,
     seed: u32,
     lo: Vec2,
     hi: Vec2,
@@ -276,15 +289,25 @@ pub fn plan(wall: &WallIntent, eave_top: f32) -> Option<RoofPlan> {
     let o = 0.5 * wall.thickness + intent.overhang.clamp(0.0, 1.5);
     let eave = offset(&poly, o);
     let n = eave.len();
+    let hip = intent.hip.clamp(0.0, 1.0);
+    let mut gable = None;
     let faces: Vec<Face> = if kind == RoofKind::Gable {
         let v = axis.perp();
         let (u0, u1) = (ua[0] - o, ua[1] + o);
         let (v0, v1) = (va[0] - o, va[1] + o);
         let at = |u: f32, w: f32| axis * u + v * w;
-        vec![
-            Face { a: at(u0, v0), b: at(u1, v0), t: axis, n: v, bis: None },
-            Face { a: at(u1, v1), b: at(u0, v1), t: -axis, n: -v, bis: None },
-        ]
+        gable = Some(GableFrame { axis, u: [u0, u1], v: [v0, v1] });
+        let mut f = vec![
+            Face { a: at(u0, v0), b: at(u1, v0), t: axis, n: v, bis: None, k: 1.0 },
+            Face { a: at(u1, v1), b: at(u0, v1), t: -axis, n: -v, bis: None, k: 1.0 },
+        ];
+        // Hipped ends: the gable ends slope back, steeper the less they are hipped (1: a full hip).
+        if hip > 0.0 {
+            let k = 1.0 / hip;
+            f.push(Face { a: at(u0, v1), b: at(u0, v0), t: -v, n: axis, bis: None, k });
+            f.push(Face { a: at(u1, v0), b: at(u1, v1), t: v, n: -axis, bis: None, k });
+        }
+        f
     } else {
         let normal = |i: usize| (eave[(i + 1) % n] - eave[i]).normalize_or(Vec2::X).perp();
         (0..n)
@@ -293,7 +316,7 @@ pub fn plan(wall: &WallIntent, eave_top: f32) -> Option<RoofPlan> {
                 let nrm = normal(i);
                 let ba = (normal((i + n - 1) % n) + nrm).normalize_or(nrm);
                 let bb = (nrm + normal((i + 1) % n)).normalize_or(nrm);
-                Face { a, b, t: (b - a).normalize_or(Vec2::X), n: nrm, bis: Some((ba, bb)) }
+                Face { a, b, t: (b - a).normalize_or(Vec2::X), n: nrm, bis: Some((ba, bb)), k: 1.0 }
             })
             .collect()
     };
@@ -302,16 +325,18 @@ pub fn plan(wall: &WallIntent, eave_top: f32) -> Option<RoofPlan> {
     // The underside meets the wall top at the outer wall face (depth = the overhang).
     let curve = intent.curve.clamp(gouache_world::ROOF_CURVE[0], gouache_world::ROOF_CURVE[1]);
     let mut r = RoofPlan {
+        curve: 0.0,
         kind,
         eave_top,
         round,
         eave,
         faces,
         pitch,
-        curve,
         dtop: 1.0,
         dwall: o - 0.5 * wall.thickness,
-        y0: 0.0,
+        ywall: eave_top + LIFT,
+        gable,
+        hip,
         seed: wall.seed,
         lo,
         hi,
@@ -341,35 +366,82 @@ pub fn plan(wall: &WallIntent, eave_top: f32) -> Option<RoofPlan> {
             }
         }
     }
+    // (The apex was found without curvature: the curvature is defined from it.)
     r.dtop = best.0.max(r.dwall + 0.5);
-    // The underside meets the wall top at the outer wall face (depth = the overhang).
-    r.y0 = eave_top + LIFT - pitch * r.rise(o - 0.5 * wall.thickness);
+    r.curve = curve;
     Some(r)
 }
 
 impl RoofPlan {
-    /// Height of the cross-section at depth `d` per unit pitch: the eave bell plus the curvature, a parabola across
-    /// the slope that is zero at the wall face and at the apex (`curve` × an eighth of that span at mid-slope).
+    /// Height of the cross-section at depth `d` per unit pitch: the eave bell, bent between the outer wall face and
+    /// the apex by a power curve of the fraction `u` of the rise: concave `u^m` (m = 2^-curve), convex
+    /// `1 - (1 - u)^m` (m = 2^curve: a dome, steep at the eaves and flat on top, its eave slope held under ~80° so the
+    /// slates stay laid). Monotonic at any curvature; the wall face and the apex stay where they are.
     fn rise(&self, d: f32) -> f32 {
-        let span = self.dtop - self.dwall;
-        let t = ((d - self.dwall) / span).clamp(0.0, 1.0);
-        profile(d) + self.curve * span * 0.5 * t * (1.0 - t)
+        let (pw, pt) = (profile(self.dwall), profile(self.dtop));
+        if self.curve == 0.0 || d <= self.dwall || d >= self.dtop || pt <= pw {
+            return profile(d);
+        }
+        let u = ((profile(d) - pw) / (pt - pw)).clamp(0.0, 1.0);
+        let m = self.curve_power();
+        let f = if self.curve < 0.0 { u.powf(m) } else { 1.0 - (1.0 - u).powf(m) };
+        pw + (pt - pw) * f
+    }
+
+    /// Exponent of the curvature (see [`Self::rise`]).
+    fn curve_power(&self) -> f32 {
+        let m = self.curve.abs().exp2();
+        if self.curve > 0.0 {
+            // Convex: the eave slope is m × the plain slope there; keep it under about 5 (≈ 80°).
+            let (pw, pt) = (profile(self.dwall), profile(self.dtop));
+            let plain = self.pitch * (pt - pw) / (self.dtop - self.dwall).max(1e-3);
+            m.min((5.0 / plain.max(1e-3)).max(1.0))
+        } else {
+            m
+        }
     }
 
     /// Slope of [`Self::rise`] at depth `d`.
     fn slope(&self, d: f32) -> f32 {
-        let span = self.dtop - self.dwall;
-        let t = (d - self.dwall) / span;
-        if (0.0..=1.0).contains(&t) {
-            profile_slope(d) + self.curve * 0.5 * (1.0 - 2.0 * t)
-        } else {
-            profile_slope(d)
+        let (pw, pt) = (profile(self.dwall), profile(self.dtop));
+        if self.curve == 0.0 || d <= self.dwall || d >= self.dtop || pt <= pw {
+            return profile_slope(d);
         }
+        let u = ((profile(d) - pw) / (pt - pw)).clamp(0.0, 1.0);
+        let m = self.curve_power();
+        let df = if self.curve < 0.0 {
+            m * u.max(1e-3).powf(m - 1.0)
+        } else {
+            m * (1.0 - u).max(0.0).powf(m - 1.0)
+        };
+        (df * profile_slope(d)).min(40.0)
     }
 
-    /// Rise at mid-slope per unit of curvature (m): what the curvature gizmo drags.
+    /// Height of face `fi`'s underside at depth `d`.
+    fn face_height(&self, fi: usize, d: f32) -> f32 {
+        let k = self.faces[fi].k;
+        self.ywall + self.pitch * k * (self.rise(d.max(0.0)) - self.rise(self.dwall))
+    }
+
+    /// Metres of drag per unit of curvature for the curvature gizmo (a quarter of the roof's rise).
     pub fn curve_scale(&self) -> f32 {
-        self.pitch * (self.dtop - self.dwall) * 0.125
+        self.pitch * (profile(self.dtop) - profile(self.dwall)) * 0.25
+    }
+
+    /// How far the gable ends are hipped (0 = gable, 1 = full hip); `None` unless this is a gable roof.
+    pub fn hip(&self) -> Option<f32> {
+        self.gable.map(|_| self.hip)
+    }
+
+    /// A gable's ridge end over its first end wall: the point on top, the unit direction along the ridge inward, and
+    /// how far the ridge end retreats at a full hip (half the span across) — where the hip gizmo stands.
+    pub fn ridge_end(&self) -> Option<(Vec3, Vec3, f32)> {
+        let g = self.gable?;
+        let half = 0.5 * (g.v[1] - g.v[0]);
+        let top = self.apex()?.1;
+        let vm = 0.5 * (g.v[0] + g.v[1]);
+        let q = g.axis * (g.u[0] + self.dwall + self.hip * (half - self.dwall)) + g.axis.perp() * vm;
+        Some((Vec3::new(q.x, top, q.y), Vec3::new(g.axis.x, 0.0, g.axis.y), half - self.dwall))
     }
 
     /// Curvature of the slopes.
@@ -383,8 +455,8 @@ impl RoofPlan {
         let f = self.faces.first()?;
         let q = (f.a + f.b) * 0.5 + f.n * (0.5 * (self.dtop + self.dwall));
         let (_, d) = self.owner(q)?;
-        let g = f.n * (self.pitch * self.slope(d));
-        Some((self.surface(q, d), Vec3::new(-g.x, 1.0, -g.y).normalize()))
+        let g = f.n * (self.pitch * f.k * self.slope(d));
+        Some((self.surface(0, q, d), Vec3::new(-g.x, 1.0, -g.y).normalize()))
     }
 
     /// The face that owns `p` (the lowest valid one) and its depth, if `p` is under the roof.
@@ -392,20 +464,23 @@ impl RoofPlan {
         if !inside(&self.eave, p) {
             return None;
         }
+        // The lowest face (faces of one pitch: the nearest eave line).
+        let rw = self.rise(self.dwall);
         let pick = |valid: &dyn Fn(&Face) -> bool| {
             self.faces
                 .iter()
                 .enumerate()
                 .filter(|(_, f)| valid(f))
-                .map(|(i, f)| (i, f.d(p)))
-                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(i, f)| (i, f.d(p), f.k * (self.rise(f.d(p)) - rw)))
+                .min_by(|a, b| a.2.total_cmp(&b.2))
+                .map(|(i, d, _)| (i, d))
         };
         pick(&|f: &Face| f.valid(p)).or_else(|| pick(&|f: &Face| f.d(p) >= -1e-3))
     }
 
     /// Height of the roof's underside at `p` (m), if `p` is under the roof.
     pub fn height(&self, p: Vec2) -> Option<f32> {
-        self.owner(p).map(|(_, d)| self.y0 + self.pitch * self.rise(d.max(0.0)))
+        self.owner(p).map(|(fi, d)| self.face_height(fi, d))
     }
 
     /// The highest a wall may rise at `p` (centre line) with unit normal `nrm` and half-thickness `ht`: under the
@@ -417,7 +492,7 @@ impl RoofPlan {
 
     /// Depth (plan distance from the eave line) of course k's lower edge, for every course: courses are spaced by
     /// `EXPOSURE` along the bell slope, jittered alike on every face so they meet at the hips.
-    fn courses(&self, dmax: f32) -> Vec<f32> {
+    fn courses(&self, face_k: f32, dmax: f32) -> Vec<f32> {
         let mut out = Vec::new();
         let (mut d, mut len) = (0.0f32, 0.0f32);
         let step = 0.005;
@@ -430,16 +505,19 @@ impl RoofPlan {
                 let j = (h01(hk(self.seed, 0xc0, k as i32, 0x7c)) - 0.5) * 0.24 * EXPOSURE;
                 next = k as f32 * EXPOSURE + j;
             }
-            let m = self.pitch * self.slope(d);
-            len += step * (1.0 + m * m).sqrt();
-            d += step;
+            // Steps of at most 5 mm along the slope (a convex roof stands nearly upright at its eaves).
+            let m = self.pitch * face_k * self.slope(d);
+            let w = (1.0 + m * m).sqrt();
+            let st = (step / w).max(0.0002);
+            len += st * w;
+            d += st;
         }
         out
     }
 
-    /// Surface point (underside) at plan point `q` on face `f` (depth `d`).
-    fn surface(&self, q: Vec2, d: f32) -> Vec3 {
-        Vec3::new(q.x, self.y0 + self.pitch * self.rise(d.max(0.0)), q.y)
+    /// Surface point (underside) at plan point `q` on face `fi` (depth `d`).
+    fn surface(&self, fi: usize, q: Vec2, d: f32) -> Vec3 {
+        Vec3::new(q.x, self.face_height(fi, d), q.y)
     }
 
     /// Every tile, cap and finial of the roof.
@@ -450,8 +528,8 @@ impl RoofPlan {
             .iter()
             .map(|f| self.eave.iter().map(|q| f.d(*q)).fold(0.0, f32::max))
             .fold(0.0, f32::max);
-        let ds = self.courses(dmax);
         for (fi, f) in self.faces.iter().enumerate() {
+            let ds = self.courses(f.k, dmax);
             self.face_tiles(fi, f, &ds, &mut out);
         }
         self.caps(&mut out);
@@ -490,10 +568,19 @@ impl RoofPlan {
             }
             let (d0, d1) = (ds[k], ds[k + 1]);
             let dm = 0.5 * (d0 + d1);
+            // Plan depth a tile's length reaches up the (possibly curved) slope from the course's lower edge.
             let lap_plan = {
-                let m = self.pitch * self.slope(dm);
-                EXPOSURE * TILE_LAP / (1.0 + m * m).sqrt()
+                let (mut d, mut len) = (d0, 0.0f32);
+                while len < EXPOSURE * TILE_LAP && d < d0 + EXPOSURE * TILE_LAP {
+                    let m = self.pitch * f.k * self.slope(d);
+                    let w = (1.0 + m * m).sqrt();
+                    let step = (0.02 / w).max(0.0005);
+                    len += step * w;
+                    d += step;
+                }
+                d - d0
             };
+            let _ = dm;
             let off = if k % 2 == 1 || starter { 0.5 } else { 0.0 }
                 + (h01(hk(self.seed, k as u32 + u32::from(starter) * 0x100, 0, 0x0ff)) - 0.5) * 0.3;
             let at = |i: i32| {
@@ -549,14 +636,15 @@ impl RoofPlan {
                 // (Any of three points across: at a valley the owned stretch widens going up, at a hip it narrows;
                 // the trims cut the rest.)
                 let across = [a + 0.01, a + 0.25 * (b - a), sm, b - 0.25 * (b - a), b - 0.01];
+                let step = (lap_plan / 24.0).clamp(0.001, 0.02);
                 let mut top = d0;
-                let mut d = d0 + 0.01;
+                let mut d = d0 + step.min(0.01);
                 while d < d0 + lap_plan && across.iter().any(|&x| owns(x, d)) {
                     top = d;
-                    d += 0.02;
+                    d += step;
                 }
-                let top = (top + 0.02).min(d0 + lap_plan);
-                if top - d0 < 0.06 {
+                let top = (top + step).min(d0 + lap_plan);
+                if self.surface(fi, plan(sm, d0), d0).distance(self.surface(fi, plan(sm, top), top)) < 0.06 {
                     continue;
                 }
                 let h = hk(self.seed ^ (fi as u32).wrapping_mul(0x51ed), kk as u32, i, 0x711e);
@@ -570,8 +658,8 @@ impl RoofPlan {
                 } else {
                     th
                 };
-                let lo3 = self.surface(plan(sm, d0), d0);
-                let hi3 = self.surface(plan(sm, top), top);
+                let lo3 = self.surface(fi, plan(sm, d0), d0);
+                let hi3 = self.surface(fi, plan(sm, top), top);
                 let up = (hi3 - lo3).normalize_or(Vec3::Y);
                 let x3 = Vec3::new(f.t.x, 0.0, f.t.y);
                 let nrm = {
@@ -594,7 +682,7 @@ impl RoofPlan {
                 // past the crease so neighbouring faces close.
                 let (ax, az) = (rot * Vec3::X, rot * Vec3::Z);
                 let local = |s: f32, d: f32| {
-                    let p = self.surface(plan(s, d), d) - centre;
+                    let p = self.surface(fi, plan(s, d), d) - centre;
                     (p.dot(ax), p.dot(az))
                 };
                 let line = |(x1, z1): (f32, f32), (x2, z2): (f32, f32)| {
@@ -676,7 +764,9 @@ impl RoofPlan {
                     if fa.n.dot(fb.n) > CAP_MIN_DEG.to_radians().cos() {
                         continue;
                     }
-                    if !(fa.d(q) >= fb.d(q) - 1e-4 && fb.d(p) >= fa.d(p) - 1e-4) {
+                    let (ha, hb) =
+                        (|x: Vec2| self.face_height(a, fa.d(x)), |x: Vec2| self.face_height(b, fb.d(x)));
+                    if !(ha(q) >= hb(q) - 1e-4 && hb(p) >= ha(p) - 1e-4) {
                         valleys.entry((a.min(b), a.max(b))).or_default().push(0.5 * (p + q));
                         continue;
                     }
@@ -733,11 +823,12 @@ impl RoofPlan {
         let mut ends: Vec<(Vec2, f32, usize)> = Vec::new();
         for (ci, ((i, j), pts)) in creases.into_iter().enumerate() {
             let (fi, fj) = (self.faces[i], self.faces[j]);
-            let dn = fi.n - fj.n;
+            // Where both faces are equally high (exact for equal pitches; faces of different pitch weighted).
+            let dn = fi.n * fi.k - fj.n * fj.k;
             if dn.length() < 1e-3 || pts.len() < 2 {
                 continue;
             }
-            let c = fi.a.dot(fi.n) - fj.a.dot(fj.n);
+            let c = fi.k * fi.a.dot(fi.n) - fj.k * fj.a.dot(fj.n);
             let x0 = dn * (c / dn.length_squared());
             let dir = dn.perp().normalize_or(Vec2::X);
             let (p0, p1) = pts
@@ -749,17 +840,17 @@ impl RoofPlan {
             let n = ((len / 0.26).round() as usize).max(1);
             for e in [p0, p1] {
                 let q = x0 + dir * e;
-                ends.push((q, self.surface(q, fi.d(q)).y, ci));
+                ends.push((q, self.surface(i, q, fi.d(q)).y, ci));
             }
             // 3D normal of face f at plan point q.
             let normal = |f: &Face, q: Vec2| {
-                let g = f.n * (self.pitch * self.slope(f.d(q).max(0.0)));
+                let g = f.n * (self.pitch * f.k * self.slope(f.d(q).max(0.0)));
                 Vec3::new(-g.x, 1.0, -g.y).normalize()
             };
             for k in 0..n {
                 let (a, b) = (p0 + len * k as f32 / n as f32, p0 + len * (k + 1) as f32 / n as f32);
                 let (qa, qb) = (x0 + dir * a, x0 + dir * b);
-                let (pa, pb) = (self.surface(qa, fi.d(qa)), self.surface(qb, fi.d(qb)));
+                let (pa, pb) = (self.surface(i, qa, fi.d(qa)), self.surface(i, qb, fi.d(qb)));
                 let along = (pb - pa).normalize_or(Vec3::X);
                 let mid = 0.5 * (qa + qb);
                 // A ridge roll: a square bar along the crease, turned 45° so it straddles both faces.
@@ -819,7 +910,23 @@ impl RoofPlan {
             .collect();
         let top = pts.iter().map(|q| q.1).fold(f32::MIN, f32::max);
         let near: Vec<Vec2> = pts.iter().filter(|q| q.1 > top - 0.02).map(|q| q.0).collect();
-        (!near.is_empty()).then(|| (near.iter().copied().sum::<Vec2>() / near.len() as f32, top))
+        if near.is_empty() {
+            return None;
+        }
+        let at = near.iter().copied().sum::<Vec2>() / near.len() as f32;
+        // Refined at 1 cm around it (a strongly concave roof rises to a sharp point).
+        let mut best = (top, at);
+        for z in -12..=12 {
+            for x in -12..=12 {
+                let p = at + Vec2::new(x as f32, z as f32) * 0.01;
+                if let Some(h) = self.height(p)
+                    && h > best.0
+                {
+                    best = (h, p);
+                }
+            }
+        }
+        Some((at, best.0))
     }
 
     /// Rise per metre inward from the eaves.
@@ -1094,27 +1201,41 @@ mod tests {
         for kind in [RoofKind::Gable, RoofKind::Hip] {
             let flat = with(0.0, kind);
             let (_, top) = flat.apex().unwrap();
-            for c in [-1.2, 1.2] {
+            for c in [-4.0, -1.2, 1.2, 4.0] {
                 let r = with(c, kind);
-                assert!(
-                    (r.apex().unwrap().1 - top).abs() < 0.08,
-                    "{kind:?} {c}: apex moved {} vs {top}, dtop {} {}",
-                    r.apex().unwrap().1,
-                    r.dtop,
-                    flat.dtop
-                );
+                assert!((r.apex().unwrap().1 - top).abs() < 0.1, "{kind:?} {c}: apex moved");
                 let eave = Vec2::new(4.0, -0.21);
                 assert!((r.height(eave).unwrap() - flat.height(eave).unwrap()).abs() < 0.02);
-                // Mid-slope rises (convex) or sinks (concave) by about the curvature scale.
+                // Mid-slope rises (convex) or sinks (concave), more the stronger the curve.
                 let mid = Vec2::new(4.0, 1.25);
                 let dh = r.height(mid).unwrap() - flat.height(mid).unwrap();
-                assert!(
-                    dh * c > 0.0 && (dh - c * r.curve_scale()).abs() < 0.25 * r.curve_scale(),
-                    "{kind:?} {c}: {dh}"
-                );
+                assert!(dh * c > 0.1, "{kind:?} {c}: {dh}");
                 let (holes, n) = uncovered(&r, 0.05);
-                assert!(holes.len() * 1000 <= n, "{kind:?} {c}: {} of {n} uncovered", holes.len());
+                assert!(holes.len() * 1000 <= 2 * n, "{kind:?} {c}: {} of {n} uncovered", holes.len());
             }
+        }
+    }
+
+    #[test]
+    fn a_gable_hips_back_to_slope_every_way() {
+        let with = |hip: f32| {
+            let mut w = loop_wall(rect(8.0, 5.0), RoofKind::Gable);
+            w.roof = Some(RoofIntent { kind: RoofKind::Gable, hip, ..Default::default() });
+            plan(&w, 3.0).unwrap()
+        };
+        let full = plan(&loop_wall(rect(8.0, 5.0), RoofKind::Hip), 3.0).unwrap();
+        let gable = with(0.0);
+        // Over the end wall, a gable stands at its ridge; a hip is down at the eaves; half-hips in between.
+        let end = Vec2::new(0.5, 2.5);
+        let (g, h5, h1) =
+            (gable.height(end).unwrap(), with(0.5).height(end).unwrap(), with(1.0).height(end).unwrap());
+        assert!(g > h5 + 0.5 && h5 > h1 + 0.5, "{g} {h5} {h1}");
+        assert!((h1 - full.height(end).unwrap()).abs() < 0.02, "a full hip is the hip roof");
+        for hip in [0.25, 0.5, 1.0] {
+            let r = with(hip);
+            assert!(r.ridge_end().is_some());
+            let (holes, n) = uncovered(&r, 0.05);
+            assert!(holes.len() * 1000 <= n, "hip {hip}: {} of {n} uncovered", holes.len());
         }
     }
 

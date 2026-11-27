@@ -2075,4 +2075,23 @@ mid-slope — negative sags the slopes (concave, flaring eaves; a tower becomes 
 square to it; dragged as the bend at mid-slope in metres (`RoofPlan::curve_scale`). Tests: apex and eaves fixed,
 mid-slope moved by the scale, roofs closed at both extremes, the gizmo drag/clamp/undo. Evidence
 docs/shots/g8/iter03_roof_curve.png (concave house and tower, convex hexagon).
+**Amendment 4 (2026-11-27, user: fewer limits on convex/concave; buildings selectable with the select tool; "a way to
+make the roof slope every way (on a gizmo) on a 4 side building"):**
+- Curvature range −4..4, bent as a power curve of the fraction `u` of the rise between the outer wall face and the
+  apex (replaces am. 3's parabola, which turned the slope over past ±1.2): concave `u^m`, m = 2^−curve (to a needle
+  spire); convex `1 − (1 − u)^m`, m = 2^curve (a dome: steep at the eaves, flat on top), its eave slope held under ≈ 5
+  (~80°) — an upright skirt has no width in plan, where the slates are laid. Monotonic at any value; eaves and apex
+  stay. Slate courses and tile lengths are walked along the curved slope (adaptive steps), so steep stretches keep
+  their slate size. The curvature gizmo drags a quarter of the roof's rise per unit.
+- Hipped gable ends: `RoofIntent.hip` 0..1 adds two end faces to a gable (pitch × 1/hip): 0 = upright gable ends,
+  0.5 = half-hips, 1 = a full hip (the roof slopes every way; identical to the hip roof on a rectangle). Faces now
+  carry a pitch multiplier; the roof at a point is the lowest face *by height* (unchanged for equal pitches); caps
+  follow the weighted crease. Gizmo (gables only, so 4-sided buildings): an arrow lying on the ridge at its end,
+  pointing in along it; dragging it in moves the ridge end in (hip × half the span).
+- Select tool: a click picks a building first (then walls, rocks, trees); the selected building shows all its gizmos
+  and Delete removes it.
+- Tests: curvature ±1.2/±4 keeps eaves and apex, bends mid-slope the right way, roofs closed; hip 0 / 0.5 / 1 heights
+  over the end wall, hip 1 = the hip roof, closed; the gizmo drags. Evidence docs/shots/g8/iter04_hip_curve_range.png
+  (half-hip, full hip, needle spires, dome). Known: `GOUACHE_EDITOR_TOOL=select` smoke runs never exit (also on the
+  previous commit; the harness, not this change).
 

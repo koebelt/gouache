@@ -287,18 +287,21 @@ pub struct RoofIntent {
     /// Eave overhang past the wall face (m).
     #[serde(default = "default_overhang")]
     pub overhang: f32,
-    /// Curvature of the slopes, -1.2..1.2: negative sags them (concave, flaring eaves), positive bulges them (convex);
-    /// eaves and apex stay where they are.
+    /// Curvature of the slopes, -4..4: negative sags them (concave, flaring eaves), positive bulges them (convex, up to
+    /// a dome); eaves and apex stay where they are.
     #[serde(default, skip_serializing_if = "is_zero_f32")]
     pub curve: f32,
+    /// A gable's ends sloping back (0 = upright gable ends, 1 = a full hip: the roof slopes every way).
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub hip: f32,
 }
 
 /// Curvature range of a roof (`RoofIntent::curve`).
-pub const ROOF_CURVE: [f32; 2] = [-1.2, 1.2];
+pub const ROOF_CURVE: [f32; 2] = [-4.0, 4.0];
 
 impl Default for RoofIntent {
     fn default() -> Self {
-        Self { kind: RoofKind::Auto, pitch: None, overhang: default_overhang(), curve: 0.0 }
+        Self { kind: RoofKind::Auto, pitch: None, overhang: default_overhang(), curve: 0.0, hip: 0.0 }
     }
 }
 
