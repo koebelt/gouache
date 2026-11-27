@@ -1,7 +1,7 @@
 //! Building tool (G8, ADR-099): one tool, a number of sides (1 = a round tower, 3 a triangle, 4 a rectangle, …). A
 //! timber frame of the building follows the cursor; a click places it. A placed building is edited with gizmos: one
 //! arrow per side (drag it in or out), one for the wall height, one for its level (up into the air or down into the
-//! ground). Buildings are laid like walls (`BuildingIntent::wall`): the same bricks, roof tiles and spring-in.
+//! ground) and one on the roof's apex for the roof height. Buildings are laid like walls (`BuildingIntent::wall`): the same bricks, roof tiles and spring-in.
 
 use glam::{Vec2, Vec3};
 use gouache_world::BuildingIntent;
@@ -17,6 +17,8 @@ pub enum Handle {
     Height,
     /// Level of the base (elevation).
     Level,
+    /// Roof height (its rise above the eaves; stored as the roof's pitch).
+    Roof,
 }
 
 /// Range of a side's distance from the centre (m).
@@ -31,8 +33,13 @@ pub struct BuildingDrag {
     idx: usize,
     handle: Handle,
     v0: f32,
+    /// Roof drags: the rise is `c + pitch * k` (linear in the pitch), so a rise maps back to a pitch.
+    roof_line: (f32, f32),
     before: Vec<BuildingIntent>,
 }
+
+/// Pitch range of a roof dragged by its gizmo (rise per metre).
+pub const PITCH: [f32; 2] = [0.3, 4.0];
 
 /// Whether `q` is inside polygon `p` (even-odd).
 fn inside(p: &[[f32; 2]], q: Vec2) -> bool {
@@ -47,6 +54,22 @@ fn inside(p: &[[f32; 2]], q: Vec2) -> bool {
 }
 
 impl Sculptor {
+    /// The roof over building `b` (none for a flat top) and its eave height.
+    fn building_roof(&self, b: &BuildingIntent) -> Option<(gouache_buildings::roof::RoofPlan, f32)> {
+        let (_, eave) = self.building_levels(b);
+        gouache_buildings::roof::plan(&b.wall(), eave).map(|r| (r, eave))
+    }
+
+    /// Rise of building `b`'s roof above its eaves at `pitch` (None: no sloped roof).
+    fn roof_rise(&self, b: &BuildingIntent, pitch: Option<f32>) -> Option<f32> {
+        let mut b = b.clone();
+        if pitch.is_some() {
+            b.roof.pitch = pitch;
+        }
+        let (r, eave) = self.building_roof(&b)?;
+        r.apex().map(|(_, top)| top - eave)
+    }
+
     /// A new building at `p` with the tool's number of sides (not placed).
     pub fn building_preview(&self, p: Vec2) -> BuildingIntent {
         BuildingIntent::new([p.x, p.y], self.building_sides, self.building_yaw, 0)
@@ -157,6 +180,10 @@ impl Sculptor {
         let q = c0 + (c0 - c).normalize_or(n0) * (0.5 * b.thickness + 0.45);
         let g = self.hf.sample(q.x, q.y).max(base);
         out.push((Handle::Level, Vec3::new(q.x, g + 0.1, q.y), Vec3::Y));
+        // The roof arrow stands on the apex (the middle of a ridge, the tip of a cone).
+        if let Some((at, top)) = self.building_roof(b).and_then(|(r, _)| r.apex()) {
+            out.push((Handle::Roof, Vec3::new(at.x, top + 0.45, at.y), Vec3::Y));
+        }
         out
     }
 
@@ -164,13 +191,26 @@ impl Sculptor {
     pub fn building_drag_begin(&mut self, i: usize, h: Handle) {
         self.anim_step(f32::INFINITY);
         let Some(b) = self.doc.buildings.get(i) else { return };
+        let mut roof_line = (0.0, 1.0);
         let v0 = match h {
             Handle::Side(k) => b.extent(k),
             Handle::Height => b.height,
             Handle::Level => b.elevation,
+            Handle::Roof => {
+                let Some((r, _)) = self.building_roof(b) else { return };
+                let p0 = r.pitch();
+                let p1 = p0 + 0.5;
+                let (Some(r0), Some(r1)) = (self.roof_rise(b, Some(p0)), self.roof_rise(b, Some(p1))) else {
+                    return;
+                };
+                let k = ((r1 - r0) / (p1 - p0)).max(1e-3);
+                roof_line = (r0 - p0 * k, k);
+                r0
+            }
         };
         self.redo.clear();
-        self.building_drag = Some(BuildingDrag { idx: i, handle: h, v0, before: self.doc.buildings.clone() });
+        self.building_drag =
+            Some(BuildingDrag { idx: i, handle: h, v0, roof_line, before: self.doc.buildings.clone() });
     }
 
     /// The dragged value when the drag started.
@@ -181,7 +221,7 @@ impl Sculptor {
     /// Set the dragged value (clamped); bricks spring in or shrink away.
     pub fn building_drag_to(&mut self, v: f32) {
         let Some(d) = &self.building_drag else { return };
-        let (i, h) = (d.idx, d.handle);
+        let (i, h, (c, k)) = (d.idx, d.handle, d.roof_line);
         let before = self.doc.buildings.clone();
         let Some(b) = self.doc.buildings.get_mut(i) else { return };
         match h {
@@ -192,6 +232,7 @@ impl Sculptor {
             }
             Handle::Height => b.height = v.clamp(HEIGHT[0], HEIGHT[1]),
             Handle::Level => b.elevation = v.clamp(ELEVATION[0], ELEVATION[1]),
+            Handle::Roof => b.roof.pitch = Some(((v - c) / k).clamp(PITCH[0], PITCH[1])),
         }
         if self.doc.buildings != before {
             self.buildings_changed(&before);

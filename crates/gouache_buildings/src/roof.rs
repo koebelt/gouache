@@ -718,25 +718,32 @@ impl RoofPlan {
         }
     }
 
+    /// The top of the roof: the middle of its highest points (a cone's tip, the middle of a ridge) and its height.
+    pub fn apex(&self) -> Option<(Vec2, f32)> {
+        let cell = 0.1;
+        let nx = (((self.hi.x - self.lo.x) / cell).ceil() as usize).min(600);
+        let nz = (((self.hi.y - self.lo.y) / cell).ceil() as usize).min(600);
+        let pts: Vec<(Vec2, f32)> = (0..nz)
+            .flat_map(|z| (0..nx).map(move |x| (x, z)))
+            .filter_map(|(x, z)| {
+                let p = self.lo + Vec2::new(x as f32 + 0.5, z as f32 + 0.5) * cell;
+                self.height(p).map(|h| (p, h))
+            })
+            .collect();
+        let top = pts.iter().map(|q| q.1).fold(f32::MIN, f32::max);
+        let near: Vec<Vec2> = pts.iter().filter(|q| q.1 > top - 0.02).map(|q| q.0).collect();
+        (!near.is_empty()).then(|| (near.iter().copied().sum::<Vec2>() / near.len() as f32, top))
+    }
+
+    /// Rise per metre inward from the eaves.
+    pub fn pitch(&self) -> f32 {
+        self.pitch
+    }
+
     /// A stone finial on the apex of a round roof.
     fn finial(&self, out: &mut Vec<Brick>) {
-        let cell = 0.1;
-        let mut best = (f32::MIN, Vec2::ZERO);
-        let nx = ((self.hi.x - self.lo.x) / cell).ceil() as usize;
-        let nz = ((self.hi.y - self.lo.y) / cell).ceil() as usize;
-        for z in 0..nz.min(600) {
-            for x in 0..nx.min(600) {
-                let p = self.lo + Vec2::new(x as f32 + 0.5, z as f32 + 0.5) * cell;
-                if let Some(h) = self.height(p)
-                    && h > best.0
-                {
-                    best = (h, p);
-                }
-            }
-        }
-        if best.0 == f32::MIN {
-            return;
-        }
+        let Some((at, top)) = self.apex() else { return };
+        let best = (top, at);
         // A broad capstone over the apex and a slim spike on it.
         let h = hk(self.seed, 0xf1, 0, 0xf1);
         let turn = Quat::from_rotation_y(h01(h) * 1.5);

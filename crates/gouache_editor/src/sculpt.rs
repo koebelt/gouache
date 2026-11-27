@@ -297,7 +297,8 @@ impl Tool {
             }
             Tool::Building => {
                 "Choose the number of sides (1 = round tower) and click to place a building. Click a building to \
-                 select it; drag its arrows: the sides in or out, the height, and up or down into the ground."
+                 select it; drag its arrows: the sides in or out, the wall height, up or down into the ground, and \
+                 the roof's height (the arrow on its top)."
             }
             Tool::Grass => {
                 "Brush blade height and density: mow a lawn, grow a tall meadow, thin a patch. Rock, \
@@ -1895,9 +1896,23 @@ mod tests {
             b.iter().filter(|b| b.key.0 >= gouache_buildings::roof::TILE_KEY).count()
         };
         assert!(tiles(&s) > 200, "a roof");
-        // Handles: one per side, height, level.
+        // Handles: one per side, height, level, roof.
         let h = s.building_handles(0);
-        assert_eq!(h.len(), 6);
+        assert_eq!(h.len(), 7);
+        // The roof arrow raises the roof by what it is dragged (the rise above the eaves).
+        let apex = |s: &Sculptor| {
+            let b = &s.doc.buildings[0];
+            s.building_handles(0).into_iter().find(|h| h.0 == BuildingHandle::Roof).map(|h| h.1.y).unwrap()
+                - s.building_levels(b).1
+        };
+        let rise0 = apex(&s);
+        s.building_drag_begin(0, BuildingHandle::Roof);
+        let v0 = s.building_drag_start().unwrap();
+        s.building_drag_to(v0 + 1.5);
+        s.building_drag_end();
+        assert!((apex(&s) - rise0 - 1.5).abs() < 0.08, "{rise0} -> {}", apex(&s));
+        s.undo();
+        assert!((apex(&s) - rise0).abs() < 1e-3);
         // Push side 0 out, raise the walls, lift the building: three history entries.
         for (handle, v) in
             [(BuildingHandle::Side(0), 6.0), (BuildingHandle::Height, 4.5), (BuildingHandle::Level, 1.5)]

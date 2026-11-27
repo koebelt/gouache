@@ -2061,4 +2061,9 @@ one upright at the first corner's foot (elevation −6..12 m); one history entry
 Scene `g8_buildings` rebuilt from buildings (a rectangle, a round tower, a triangle, a hexagon, a flat crenellated
 square, a raised house); docs/shots/g8/iter03_buildings_overview.png. Tests: footprints from sides, the tool's place /
 gizmo drags / undo / redo / pick / delete. L-shaped and other combined footprints come from gluing buildings (later).
+**Amendment 2 (2026-11-27, user: "add one gizmo to control the roof height"):** a fifth kind of gizmo, an arrow standing
+on the roof's apex (`RoofPlan::apex`: the middle of the highest points — a cone's tip, the middle of a ridge). It
+drags the roof's rise above the eaves; the rise is linear in the pitch (`c + pitch·k`, measured at the drag's start),
+so the dragged rise maps exactly back to `RoofIntent.pitch` (0.3-4). Stored as a pitch, the roof keeps its slope when
+sides are dragged. None on flat tops. Test: a +1.5 m drag raises the apex 1.5 m; undo restores it.
 
