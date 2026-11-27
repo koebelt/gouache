@@ -160,7 +160,8 @@ fn card_color(species: u32, cseed: u32, h: u32) -> vec4<f32> {
     return vec4(col, f32(flags));
 }
 
-fn card(vid: u32, iid: u32, for_shadow: bool) -> VsOut {
+// Card `k` of cluster `iid`, vertex `corner` of it.
+fn card(k: u32, corner: u32, iid: u32, for_shadow: bool) -> VsOut {
     var o: VsOut;
     o.clip = vec4(0.0, 0.0, -1.0, 1.0);
     var c = clusters[iid];
@@ -170,10 +171,6 @@ fn card(vid: u32, iid: u32, for_shadow: bool) -> VsOut {
     c.center = anim.xyz + (c.center - anim.xyz) * anim.w;
     c.radius *= anim.w;
     if (anim.w <= 0.001) { return o; }
-    // Shadow cards are hexagons (12 vertices, no fragment shader: the depth-only fast path, ADR-042).
-    let per = select(6u, 12u, for_shadow);
-    let k = vid / per;
-    let corner = vid % per;
     let h = ghash(c.seed ^ (k * 0x9e3779b9u));
     // Handing over to the merged mass (dithered per card).
     if (g01(ghash(h ^ 0x6a55u)) < mass_fade(tree)) { return o; }
@@ -262,23 +259,33 @@ fn card(vid: u32, iid: u32, for_shadow: bool) -> VsOut {
 }
 
 // Cluster draws read through the prep pass's lists: region 0 near (all cards), 1 mid (≤ MID_CARDS), 2 shadow.
-fn listed(region: u32, iid: u32) -> u32 {
-    return lists[region * arrayLength(&clusters) + iid];
+// Draw lists (canopy_prep.wgsl): one entry per group of GROUP_CARDS cards of a cluster (cluster << 4 | group), so a
+// cluster costs the vertices of the cards its LOD keeps, not of all CARDS (perf, ADR-098). Regions: near (up to 15
+// groups per cluster), mid (3), shadow (5).
+const GROUP_CARDS: u32 = 6u;
+
+fn group_card(region: u32, vid: u32, iid: u32, for_shadow: bool) -> VsOut {
+    let n = arrayLength(&clusters);
+    let start = select(select(0u, 15u * n, region == 1u), 18u * n, region == 2u);
+    let e = lists[start + iid];
+    // Shadow cards are hexagons (12 vertices, no fragment shader: the depth-only fast path, ADR-042).
+    let per = select(6u, 12u, for_shadow);
+    return card((e & 15u) * GROUP_CARDS + vid / per, vid % per, e >> 4u, for_shadow);
 }
 
 @vertex
 fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsOut {
-    return card(vid, listed(0u, iid), false);
+    return group_card(0u, vid, iid, false);
 }
 
 @vertex
 fn vs_mid(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsOut {
-    return card(vid, listed(1u, iid), false);
+    return group_card(1u, vid, iid, false);
 }
 
 @vertex
 fn vs_shadow(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsOut {
-    return card(vid, listed(2u, iid), true);
+    return group_card(2u, vid, iid, true);
 }
 
 // ---- Merged crown masses (ADR-038): a far tree is MASS_CARDS big soft lumps spread over its crown's ellipsoid,

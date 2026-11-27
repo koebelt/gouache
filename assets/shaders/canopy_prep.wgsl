@@ -36,6 +36,7 @@ struct Cluster {
 };
 
 const CARDS: f32 = 90.0;      // canopy.wgsl CARDS
+const GROUP_CARDS: u32 = 6u;  // canopy.wgsl GROUP_CARDS
 const SHADOW_EVERY: u32 = 3u; // canopy.wgsl SHADOW_EVERY
 
 @compute @workgroup_size(64)
@@ -73,12 +74,19 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let mdist = max(distance(frame.camera_pos.xyz, m.center), 0.1);
     let mpx = max(m.rx, m.ry) * anim.w / mdist * frame.resolution.y * 0.9;
     let n = arrayLength(&clusters);
+    // One entry per group of GROUP_CARDS cards the LOD keeps (canopy.wgsl `group_card`); regions: near (15 groups
+    // per cluster), mid (3), shadow (5).
     if (smoothstep(MASS_PX.x, MASS_PX.y, mpx) < 0.999 && anim.w > 0.001) {
-        lists[2u * n + atomicAdd(&args[9], 1u)] = i;
+        let gs = (max(u32(keep_shadow), 1u) + GROUP_CARDS - 1u) / GROUP_CARDS;
+        let bs = atomicAdd(&args[9], gs);
+        for (var g = 0u; g < gs; g++) { lists[18u * n + bs + g] = (i << 4u) | g; }
+        let gk = (u32(keep) + GROUP_CARDS - 1u) / GROUP_CARDS;
         if (keep > MID_CARDS) {
-            lists[atomicAdd(&args[1], 1u)] = i;
+            let b = atomicAdd(&args[1], gk);
+            for (var g = 0u; g < gk; g++) { lists[b + g] = (i << 4u) | g; }
         } else if (keep > 0.0) {
-            lists[n + atomicAdd(&args[5], 1u)] = i;
+            let b = atomicAdd(&args[5], gk);
+            for (var g = 0u; g < gk; g++) { lists[15u * n + b + g] = (i << 4u) | g; }
         }
     }
     cstate[i * 2u + 1u] = vec4(w.gust, select(keep_shadow, 0.0, anim.w <= 0.001), 0.0, 0.0);

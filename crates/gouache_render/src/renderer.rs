@@ -600,8 +600,8 @@ const LEAF_ATLAS: [u32; 2] = [9 * 64, 8 * 64];
 
 /// Vertices per merged crown mass (canopy.wgsl MASS_CARDS × 6, ADR-038).
 const MASS_VERTS: u32 = 26 * 6;
-/// Vertices per leaf cluster (canopy.wgsl CARDS × 6).
-const CANOPY_VERTS: u32 = 90 * 6;
+/// Vertices of one draw-list entry: a group of 6 leaf cards (canopy.wgsl `GROUP_CARDS`, ADR-098).
+const CANOPY_GROUP_VERTS: u32 = 6 * 6;
 /// Far grass tuft capacity (blades; two per tuft).
 const TUFT_CAP: u32 = 240_000;
 /// Far grass rings and base spacing (grass_spawn.wgsl TUFT_RINGS, TUFT_S0).
@@ -2943,7 +2943,8 @@ impl Renderer {
             n_clusters: clusters.len() as u32,
             lists: d.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("canopy_lists"),
-                size: clusters.len() as u64 * 12,
+                // Card groups per cluster: near 15, mid 3, shadow 5 (canopy_prep.wgsl).
+                size: clusters.len() as u64 * 23 * 4,
                 usage: U::STORAGE,
                 mapped_at_creation: false,
             }),
@@ -3573,11 +3574,25 @@ impl Renderer {
             };
             ctx.queue.write_buffer(&self.canopy_uniforms, 0, bytemuck::bytes_of(&u));
             if let Some(tr) = &self.trees {
-                // Indirect args: 90 cards (near), 18 (mid) × 6 vertices, 30 shadow hexagons × 12; the prep pass counts instances.
+                // Indirect args, one instance per group of 6 cards (ADR-098): 6 cards × 6 vertices (near, mid), 6
+                // shadow hexagons × 12; the prep pass counts instances.
                 ctx.queue.write_buffer(
                     &tr.largs,
                     0,
-                    bytemuck::cast_slice(&[CANOPY_VERTS, 0, 0, 0, 18 * 6, 0, 0, 0, 30 * 12, 0, 0, 0u32]),
+                    bytemuck::cast_slice(&[
+                        CANOPY_GROUP_VERTS,
+                        0,
+                        0,
+                        0,
+                        CANOPY_GROUP_VERTS,
+                        0,
+                        0,
+                        0,
+                        6 * 12,
+                        0,
+                        0,
+                        0u32,
+                    ]),
                 );
                 let bg = self.bind(
                     d,
