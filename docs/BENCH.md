@@ -320,3 +320,14 @@ Render-scale sweep after pass 1 (3600×2260 output, p50 / p95 ms):
 ~8-9 ms does not scale with the internal resolution (output-resolution TAAU/bloom/tonemap ~2.5 ms, geometry and
 shadow maps, copies, probes). Tried without gain (am. 4 candidate, not kept): static-scene chunk frustum culling
 (16×16 cells per mesh): 0.0 ms steady, −0.1 ms on a full shadow refresh.
+
+### Pass 1, closing notes (user chose the strict rule: 0.75 pinned, no visual change)
+Per-encoder GPU times are measured with `xcrun xctrace record --template 'Metal System Trace'` (keep `--frames` ≤ 40
+at 3600×2260 or the trace stalls) and the per-label sum of `metal-gpu-intervals` (only compute encoders are reliable:
+a render encoder's vertex time includes waiting on earlier passes — emptying the terrain or brick vertex shaders left
+the G-buffer "vertex" time at 4.7 ms). Lighting group 3.8 ms: PCSS filter taps ~1.15 (wide penumbrae take the coarse
+min-map path almost everywhere; hardware compare everywhere would be 7.7 ms), blocker search ~0.15, Vogel trig ~0.06.
+Tried without gain: coarse filter 2×2 loads → one `textureGather` per tap on per-level views (bit-exact, 0 ms: the
+pass is not load-bound; probably occupancy, needs GPU counters, which the CLI trace does not record).
+Next pass candidates: per-frame shadow work (copies 1.1, reduce 0.66, animated casters ~2), PCSS occupancy (split the
+two cascades' paths), TAAU 1.65, brick cull scan (0.36: scan only the seen list in the early phase).
