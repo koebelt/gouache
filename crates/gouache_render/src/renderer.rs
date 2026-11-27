@@ -2859,7 +2859,7 @@ impl Renderer {
                 p.draw_indirect(&c.args, 16 * k as u64);
             }
             // A cascade's regular near bricks, indexed over the block's corner slots (ADR-098).
-            if set % WALL_VIEWS != 0 {
+            if !set.is_multiple_of(WALL_VIEWS) {
                 for (k, pipe) in self.pipes.shadow_brick_idx.iter().enumerate() {
                     let bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
                         label: Some("shadow_brick_idx"),
